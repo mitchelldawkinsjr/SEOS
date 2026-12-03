@@ -627,7 +627,8 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         const result = store.appendRemoteLaunchStream(
           decodeURIComponent(launchEvents[1]),
           body.events || body.lines || [],
-          { workerId: body.workerId || body.id || null }
+          // Workers send each line twice (summary + `.full` twin), so keep a longer tail.
+          { workerId: body.workerId || body.id || null, keep: 1200 }
         );
         return send(res, 200, result);
       }

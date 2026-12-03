@@ -9,24 +9,40 @@ type Props = {
   dependencies?: EpicDependency[];
 };
 
-/** Compact horizontal DAG for epic workstreams (SVG, no chart lib). */
+/**
+ * Layered DAG for epic workstreams (SVG, no chart lib). Columns are dependency
+ * depth: streams that don't depend on each other share a column and stack,
+ * so work that runs in parallel looks parallel instead of a single A → B → C line.
+ */
 export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
   if (!workstreams.length) {
     return <p className="muted">No workstreams to map.</p>;
   }
 
   const order = topologicalOrder(workstreams, dependencies);
-  const n = order.length;
+  const columns = layerColumns(order, dependencies);
+  const maxRows = Math.max(...columns.map((c) => c.length));
   const nodeW = 112;
-  const gap = 36;
+  const nodeH = 56;
+  const gap = 44;
+  const rowGap = 14;
   const padX = 16;
-  const width = padX * 2 + n * nodeW + Math.max(0, n - 1) * gap;
-  const height = 118;
-  const cy = 52;
+  const padTop = 26; // room for the "N parallel" caption
+  const padBottom = 8;
+  const width = padX * 2 + columns.length * nodeW + Math.max(0, columns.length - 1) * gap;
+  const height = padTop + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap + padBottom;
 
   const positions = new Map<string, { x: number; y: number }>();
-  order.forEach((w, i) => {
-    positions.set(w.id, { x: padX + i * (nodeW + gap) + nodeW / 2, y: cy });
+  columns.forEach((col, c) => {
+    // Center shorter columns vertically against the tallest one.
+    const colH = col.length * nodeH + (col.length - 1) * rowGap;
+    const top = padTop + (maxRows * nodeH + (maxRows - 1) * rowGap - colH) / 2;
+    col.forEach((w, r) => {
+      positions.set(w.id, {
+        x: padX + c * (nodeW + gap) + nodeW / 2,
+        y: top + r * (nodeH + rowGap) + nodeH / 2,
+      });
+    });
   });
 
   const edges = dependencies
@@ -71,17 +87,30 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
             <path d="M0,0 L6,3 L0,6 Z" className="dag-arrowhead" />
           </marker>
         </defs>
+        {columns.map((col, c) =>
+          col.length > 1 ? (
+            <text
+              key={`cap-${c}`}
+              className="dag-caption"
+              x={padX + c * (nodeW + gap) + nodeW / 2}
+              y={16}
+              textAnchor="middle"
+            >
+              {col.length} parallel
+            </text>
+          ) : null,
+        )}
         {order.map((w) => {
           const p = positions.get(w.id)!;
           const status = String(w.status || "").toLowerCase();
           const model = w.checkpoint?.model?.split("/").pop();
           const active = ["running", "leased", "validating"].includes(status);
           return (
-            <g key={w.id} transform={`translate(${p.x - nodeW / 2}, ${p.y - 28})`}>
+            <g key={w.id} transform={`translate(${p.x - nodeW / 2}, ${p.y - nodeH / 2})`}>
               <rect
                 className={`dag-node ${active ? "dag-node-active" : ""}`}
                 width={nodeW}
-                height={56}
+                height={nodeH}
                 rx={6}
               />
               <text className="dag-key" x={12} y={20}>
@@ -123,6 +152,28 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
       </ul>
     </div>
   );
+}
+
+/** Group topologically ordered streams into columns by longest dependency path from a root. */
+export function layerColumns(order: Workstream[], deps: EpicDependency[]): Workstream[][] {
+  const depth = new Map<string, number>();
+  const parents = new Map<string, string[]>();
+  for (const d of deps) {
+    if (!parents.has(d.to)) parents.set(d.to, []);
+    parents.get(d.to)!.push(d.from);
+  }
+  for (const w of order) {
+    const ps = (parents.get(w.id) || []).filter((id) => depth.has(id));
+    depth.set(w.id, ps.length ? Math.max(...ps.map((id) => depth.get(id)!)) + 1 : 0);
+  }
+  const columns: Workstream[][] = [];
+  for (const w of order) {
+    const c = depth.get(w.id) || 0;
+    (columns[c] ||= []).push(w);
+  }
+  return columns
+    .filter(Boolean)
+    .map((col) => col.sort((a, b) => String(a.key).localeCompare(String(b.key))));
 }
 
 function topologicalOrder(workstreams: Workstream[], deps: EpicDependency[]) {

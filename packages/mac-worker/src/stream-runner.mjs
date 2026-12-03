@@ -40,6 +40,46 @@ function clip(value, max = 220) {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
+// Full view: keep line breaks and length up to the plane's per-line cap.
+const FULL_MAX = 2000;
+function fullClip(value) {
+  const t = String(value ?? "").trim();
+  if (!t) return "";
+  return t.length > FULL_MAX ? `${t.slice(0, FULL_MAX - 1)}…` : t;
+}
+
+function blockText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((b) => (typeof b === "string" ? b : b?.text || "")).filter(Boolean).join("\n");
+}
+
+/** Claude `--output-format stream-json`: assistant/user messages carry content blocks. */
+function formatClaudeMessage(j, full, c) {
+  const blocks = Array.isArray(j.message?.content) ? j.message.content : [];
+  const lines = [];
+  for (const b of blocks) {
+    if (b?.type === "text") {
+      const t = c(b.text, 500);
+      if (t) lines.push(t);
+    } else if (b?.type === "thinking") {
+      const t = c(b.thinking, 180);
+      if (t) lines.push(`thinking · ${t}`);
+    } else if (b?.type === "tool_use") {
+      const input = b.input || {};
+      const what = c(input.description || toolTarget(input), 200);
+      lines.push(`${b.name || "tool"}${what ? ` · ${what}` : ""}`);
+      if (full && input.content) lines.push(c(input.content));
+      if (full && input.new_string) lines.push(c(input.new_string));
+    } else if (b?.type === "tool_result") {
+      const out = blockText(b.content);
+      if (b.is_error) lines.push(`error · ${c(out, 300)}`);
+      else if (full && out.trim()) lines.push(c(out));
+    }
+  }
+  return lines.length ? lines.join("\n") : null;
+}
+
 function toolTarget(input) {
   if (!input || typeof input !== "object") return "";
   return (
@@ -56,23 +96,24 @@ function toolTarget(input) {
 }
 
 /** One attach line for an OpenCode `tool_use` (or Claude/Codex tool-shaped) event. */
-function formatToolLine(j) {
+function formatToolLine(j, full = false, c = clip) {
   const part = j.part || j;
   const state = part.state || {};
   const input = state.input || j.input || {};
   const tool = part.tool || j.name || j.tool || "tool";
-  const title = clip(state.title || input.description, 140);
-  const where = clip(toolTarget(input), 160);
+  const title = c(state.title || input.description, 140);
+  const where = c(toolTarget(input), 160);
   const status = state.status && state.status !== "completed" ? state.status : "";
   const errRaw = state.error;
   const err = errRaw
-    ? clip(typeof errRaw === "string" ? errRaw : errRaw.message || errRaw.data?.message, 180)
+    ? c(typeof errRaw === "string" ? errRaw : errRaw.message || errRaw.data?.message, 180)
     : "";
   let line = title ? `${tool} · ${title}` : `${tool}${where ? ` · ${where}` : ""}`;
   if (title && where && !title.includes(where.slice(0, 40))) line += ` — ${where}`;
   if (status) line += ` (${status})`;
   if (err) line += ` — ${err}`;
-  return clip(line, 500);
+  if (full && state.output) line += `\n${c(state.output)}`;
+  return c(line, 500);
 }
 
 function formatStepFinish(j) {
@@ -85,9 +126,12 @@ function formatStepFinish(j) {
 /**
  * One human line from a CLI stdout record.
  * OpenCode `run --format json` is NDJSON (`text`, `tool_use`, `step_finish`, …).
+ * Claude `--output-format stream-json` and Codex `exec --json` are handled too.
  * Model-catalog probes and empty step markers are dropped.
+ * `full: true` keeps line breaks, tool output and long text (up to 2000 chars).
  */
-export function formatStreamLine(raw) {
+export function formatStreamLine(raw, { full = false } = {}) {
+  const c = full ? fullClip : clip;
   const s = String(raw || "").trim();
   if (!s) return null;
   if (s[0] === "{") {
@@ -101,17 +145,29 @@ export function formatStreamLine(raw) {
         return out ? `turn finished · ${out} tokens out` : "turn finished";
       }
       if (t === "thread.started") return "session started";
-      if (t === "tool_use" || t === "tool_call" || t === "tool") return formatToolLine(j);
+      if (t === "system") return j.subtype === "init" ? `session started${j.model ? ` · ${j.model}` : ""}` : null;
+      if ((t === "assistant" || t === "user") && Array.isArray(j.message?.content)) {
+        return formatClaudeMessage(j, full, c);
+      }
+      if (t === "user") return null;
+      if (t === "result" && (j.subtype || j.usage)) {
+        const out = Number(j.usage?.output_tokens) || 0;
+        const head = j.is_error ? "error" : "done";
+        const tail = out ? ` · ${out} tokens out` : "";
+        const body = j.is_error || full ? c(j.result, 500) : "";
+        return `${head}${tail}${body ? `\n${body}` : ""}`;
+      }
+      if (t === "tool_use" || t === "tool_call" || t === "tool") return formatToolLine(j, full, c);
       if (t === "text" || t === "assistant") {
-        return clip(j.part?.text || j.text || j.delta || j.message?.content, 500) || null;
+        return c(j.part?.text || j.text || j.delta || j.message?.content, 500) || null;
       }
       if (t === "reasoning") {
-        const text = clip(j.part?.text || j.text, 180);
+        const text = c(j.part?.text || j.text, 180);
         return text ? `thinking · ${text}` : null;
       }
       if (t === "error") {
         const err = j.error;
-        const msg = clip(
+        const msg = c(
           (err && (err.data?.message || err.message)) || j.message || err,
           400,
         );
@@ -119,12 +175,14 @@ export function formatStreamLine(raw) {
       }
       if (t === "item.completed" || t === "item.started") {
         const item = j.item || {};
-        const body = clip(item.text || item.command || item.aggregated_output, 300);
+        const body = c(item.text || item.command || item.aggregated_output, 300);
         const name = item.type || "item";
-        return body ? `${name} · ${body}` : null;
+        if (!body) return null;
+        const output = full && item.command && t === "item.completed" ? c(item.aggregated_output) : "";
+        return `${name} · ${body}${output ? `\n${output}` : ""}`;
       }
-      if (j.result || j.message) return clip(j.result || j.message, 500);
-      if (j.error) return `error · ${clip(typeof j.error === "string" ? j.error : j.error.message, 400)}`;
+      if (j.result || j.message) return c(j.result || j.message, 500);
+      if (j.error) return `error · ${c(typeof j.error === "string" ? j.error : j.error.message, 400)}`;
       return null;
     } catch {
       /* plain text */
@@ -132,7 +190,15 @@ export function formatStreamLine(raw) {
   }
   if (/^(opencode\/|opencode-go\/)\S+$/.test(s)) return null;
   if (/^opencode v\d/i.test(s)) return null;
-  return s.slice(0, 500);
+  return s.slice(0, full ? FULL_MAX : 500);
+}
+
+/** Emit the short summary line plus its full-view twin (`<kind>.full`) so the full view is complete. */
+function emitLine(line, onLine, kind) {
+  const text = formatStreamLine(line);
+  if (text) onLine({ kind, text });
+  const fullText = formatStreamLine(line, { full: true });
+  if (fullText) onLine({ kind: `${kind}.full`, text: fullText });
 }
 
 function attachLineReader(stream, onLine, kind) {
@@ -145,14 +211,10 @@ function attachLineReader(stream, onLine, kind) {
     while ((i = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, i);
       buf = buf.slice(i + 1);
-      const text = formatStreamLine(line);
-      if (text) onLine({ kind, text });
+      emitLine(line, onLine, kind);
     }
   });
-  stream.on("end", () => {
-    const text = formatStreamLine(buf);
-    if (text) onLine({ kind, text });
-  });
+  stream.on("end", () => emitLine(buf, onLine, kind));
 }
 
 /**

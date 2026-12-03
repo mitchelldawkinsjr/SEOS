@@ -929,6 +929,13 @@ code {
   font-weight: 600;
 }
 
+.dag-caption {
+  fill: var(--on-surface-variant);
+  font-family: var(--font-body);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
 .dag-state {
   fill: var(--on-surface-variant);
   font-family: var(--font-body);
@@ -1021,6 +1028,13 @@ code {
   border: 1px solid var(--outline-variant);
   background: var(--surface);
   color: inherit;
+}
+
+.attach-full-toggle {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+  cursor: pointer;
 }
 
 .attach-stream {

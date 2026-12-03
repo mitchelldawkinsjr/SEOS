@@ -19,6 +19,37 @@ test("formatStreamLine summarizes opencode json", () => {
   assert.equal(formatStreamLine("  "), null);
 });
 
+test("formatStreamLine renders Claude stream-json messages", () => {
+  const line = (o) => JSON.stringify(o);
+  assert.equal(formatStreamLine(line({ type: "system", subtype: "init", model: "claude-sonnet-5-5" })), "session started · claude-sonnet-5-5");
+  const assistant = line({
+    type: "assistant",
+    message: { content: [
+      { type: "text", text: "Reading the rules." },
+      { type: "tool_use", name: "Read", input: { file_path: "src/orders/orders-rules.mjs" } },
+    ] },
+  });
+  assert.equal(formatStreamLine(assistant), "Reading the rules.\nRead · src/orders/orders-rules.mjs");
+  const result = line({ type: "user", message: { content: [{ type: "tool_result", content: "line 1\nline 2" }] } });
+  assert.equal(formatStreamLine(result), null, "summary hides successful tool output");
+  assert.equal(formatStreamLine(result, { full: true }), "line 1\nline 2", "full view keeps it, line breaks included");
+  const failed = line({ type: "user", message: { content: [{ type: "tool_result", is_error: true, content: "ENOENT" }] } });
+  assert.equal(formatStreamLine(failed), "error · ENOENT");
+  const done = line({ type: "result", subtype: "success", result: "All checks pass.", usage: { output_tokens: 812 } });
+  assert.equal(formatStreamLine(done), "done · 812 tokens out");
+  assert.equal(formatStreamLine(done, { full: true }), "done · 812 tokens out\nAll checks pass.");
+});
+
+test("full view does not clip long text and shows Codex command output", () => {
+  const long = "x".repeat(1500);
+  const msg = JSON.stringify({ type: "text", part: { text: long } });
+  assert.ok(formatStreamLine(msg).length <= 500);
+  assert.equal(formatStreamLine(msg, { full: true }), long);
+  const cmd = JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "npm test", aggregated_output: "# pass 5" } });
+  assert.equal(formatStreamLine(cmd), "command_execution · npm test");
+  assert.equal(formatStreamLine(cmd, { full: true }), "command_execution · npm test\n# pass 5");
+});
+
 test("createLogBatcher flushes on maxBatch and flush()", async () => {
   const seen = [];
   const batcher = createLogBatcher(
