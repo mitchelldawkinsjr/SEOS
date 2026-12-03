@@ -43,6 +43,23 @@ Jobs are **chained in one workflow** (bot-added labels do not trigger other work
 
 Tier 2 (CI gates, Bugbot/Ponytail/Intent review, deploy health) is documented in [docs/recipes/](docs/recipes/) and proven on [Fasted](docs/06-case-studies/FASTED.md).
 
+## SEOS V2 (mock-first, opt-in)
+
+V2 adds a transactional SQLite control plane, managed epics, dependency-aware claims, and mock execution adapters. Spec and contracts live in [`docs/specs/seos-v2/`](docs/specs/seos-v2/). Feasibility gate: [`docs/adr/0001-seos-v2-a0-feasibility.md`](docs/adr/0001-seos-v2-a0-feasibility.md). Legacy Cursor/`cursor-only` path stays the default for consumers.
+
+```bash
+npm run start:v2
+# → http://127.0.0.1:8787/healthz  (v2: true)
+# Auth: Authorization: Bearer dev
+curl -s -H "Authorization: Bearer dev" http://127.0.0.1:8787/v1/portfolio | jq .
+
+# Command Center (separate terminal)
+cd packages/console && npm install && npm run dev -- --port 5174
+# → http://127.0.0.1:5174
+```
+
+Default mode is `SEOS_V2_MODE=mock` (no provider spend). Live Cezar probes remain blocked until a pinned release is approved. Details: [`docs/SETUP-V2.md`](docs/SETUP-V2.md).
+
 ## Install SEOS
 
 ### Option A — CLI (fastest)

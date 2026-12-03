@@ -1,0 +1,110 @@
+{
+  "note": "Synthetic inputs; proposed normalization acceptance vectors, not provider API payloads. null is unknown. Cache writes disjoint.",
+  "cases": [
+    {
+      "id": "exclusive",
+      "raw": {
+        "uncached": 100,
+        "read": 900,
+        "write": {
+          "5m": 50
+        },
+        "output": 40,
+        "reasoningSubset": 10
+      },
+      "expected": {
+        "inputTotal": 1050,
+        "total": 1090,
+        "reasoningSubset": 10
+      }
+    },
+    {
+      "id": "inclusive",
+      "raw": {
+        "inputTotal": 1000,
+        "read": 900,
+        "write": {},
+        "output": 40
+      },
+      "expected": {
+        "uncachedInput": 100,
+        "total": 1040
+      }
+    },
+    {
+      "id": "unknown",
+      "raw": {
+        "inputTotal": 1000,
+        "read": null,
+        "write": null,
+        "output": 40
+      },
+      "expected": {
+        "inputTotal": 1000,
+        "total": 1040,
+        "inputHit": null
+      }
+    },
+    {
+      "id": "cumulative-duplicate",
+      "raw": {
+        "snapshots": [
+          {
+            "sequence": 1,
+            "inputTotal": 1000
+          },
+          {
+            "sequence": 2,
+            "inputTotal": 1400
+          },
+          {
+            "sequence": 2,
+            "inputTotal": 1400
+          }
+        ]
+      },
+      "expected": {
+        "inputTotal": 1400,
+        "dedupedEvents": 2
+      }
+    },
+    {
+      "id": "counter-reset-unproven",
+      "raw": {
+        "snapshots": [
+          {
+            "sequence": 1,
+            "inputTotal": 1000
+          },
+          {
+            "sequence": 2,
+            "inputTotal": 100
+          }
+        ]
+      },
+      "expected": {
+        "status": "reconciliation_required",
+        "inputTotal": 1000
+      }
+    },
+    {
+      "id": "overlapping-collector",
+      "raw": {
+        "sameRequestId": "test-1",
+        "observations": [
+          {
+            "source": "runtime",
+            "inputTotal": 1000
+          },
+          {
+            "source": "provider",
+            "inputTotal": 1000
+          }
+        ]
+      },
+      "expected": {
+        "inputTotal": 1000
+      }
+    }
+  ]
+}

@@ -1,0 +1,2873 @@
+import { copyFileSync } from "node:fs";
+import {
+  EpicState,
+  WorkstreamState,
+  AttemptState,
+  DeliveryState,
+  planDigest,
+  newId,
+  loadExamplePolicy,
+  validateUsageObservation,
+} from "@seos/execution-contracts";
+import {
+  admitPaidSpend,
+  loadOwnerBudgetPolicy,
+  summarizeOwnerBudget,
+} from "@seos/economics";
+import { reviewAttempt } from "@seos/validation";
+import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
+
+export { restoreV2Db };
+
+function now() {
+  return new Date().toISOString();
+}
+
+function parseJson(s, fallback = null) {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return fallback;
+  }
+}
+
+export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" } = {}) {
+  const db = openV2Db(dbPath);
+  const policy = loadExamplePolicy();
+  let ownerBudget = null;
+  try {
+    ownerBudget = loadOwnerBudgetPolicy();
+  } catch {
+    ownerBudget = null;
+  }
+
+  seedIfEmpty(db, orgId, orgName, policy);
+
+  function nextEventSequence(epicId) {
+    const row = db
+      .prepare("SELECT COALESCE(MAX(sequence), 0) AS m FROM events WHERE epic_id = ?")
+      .get(epicId);
+    return row.m + 1;
+  }
+
+  function appendEvent(txFields) {
+    const sequence = nextEventSequence(txFields.epicId);
+    const id = txFields.id || newId("evt");
+    db.prepare(
+      `INSERT INTO events(id, org_id, epic_id, workstream_id, sequence, type, visibility, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      txFields.orgId,
+      txFields.epicId,
+      txFields.workstreamId || null,
+      sequence,
+      txFields.type,
+      txFields.visibility || "epic",
+      JSON.stringify(txFields.payload || {}),
+      now()
+    );
+    return { id, sequence };
+  }
+
+  function enqueueOutbox(kind, dedupeKey, payload) {
+    db.prepare(
+      `INSERT INTO outbox(id, kind, dedupe_key, payload_json, state, attempts, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
+       ON CONFLICT(dedupe_key) DO NOTHING`
+    ).run(newId("out"), kind, dedupeKey, JSON.stringify(payload), now(), now());
+  }
+
+  return {
+    db,
+    policy,
+    orgId,
+
+    getCapabilities() {
+      const mode = process.env.SEOS_V2_MODE || "mock";
+      const runtime =
+        mode === "cezar" ? "cezar" : mode === "opencode" ? "opencode" : "mock";
+      const githubLive =
+        process.env.SEOS_V2_GITHUB_LIVE === "1" &&
+        Boolean(process.env.GITHUB_TOKEN || process.env.GH_TOKEN) &&
+        Boolean(process.env.GITHUB_WEBHOOK_SECRET);
+      return {
+        mode,
+        contractVersion: "2.0.0-0",
+        autoMerge: false,
+        meteredEnabled: Boolean(policy.meteredEnabled),
+        warmingEnabled: Boolean(policy.context?.warming?.enabled),
+        adapters: {
+          runtime,
+          github: githubLive ? "github-live" : "mock",
+        },
+        cezar: {
+          pin: "cezar-run@0.20.0",
+          live: process.env.SEOS_V2_CEZAR_LIVE === "1" && Boolean(process.env.CEZAR_BASE_URL),
+          start: "pinned",
+          resume: "pinned",
+          cancel: "pinned",
+          nativeInbox: "messages",
+          usageBreakdown: "tokens_cost_cache_unknown",
+          auth: "perimeter_only",
+          modeFlipBlockedOn: ["cez_dry_run_cockpit"],
+          correlation: "seos_durable_ledger",
+        },
+        opencode: {
+          live: process.env.SEOS_V2_OPENCODE_LIVE === "1",
+          paidRoutesAuthorized: false,
+          bedrockRoutesAuthorized: false,
+          goCatalog: ["GLM 5.3", "DeepSeek Flash"],
+        },
+        subscriptions: {
+          claudePro: {
+            live: process.env.SEOS_V2_CLAUDE_LIVE === "1",
+            models: ["Sonnet 5.5", "Opus 5.5"],
+          },
+          chatGptPlus: {
+            live: process.env.SEOS_V2_CODEX_LIVE === "1",
+            models: ["GPT-6.2 Sol", "GPT-6.2 Astra", "Codex"],
+            defaultModel: "gpt-6.2-sol",
+          },
+        },
+        ownerBudget: ownerBudget ? summarizeOwnerBudget(ownerBudget) : policy.ownerBudget || null,
+        notes: [
+          "A10 approved 2026-12-01. Owner matrix runtime routes OpenCode Go / Claude Pro / ChatGPT Plus by role.",
+          "Cezar pin locked (ADR 0002); dry cockpit live; mode flip waits on CEZ_DRY_RUN=0.",
+          "Claude Pro wired via Claude Code CLI when SEOS_V2_CLAUDE_LIVE=1.",
+          "ChatGPT Plus / Codex live when SEOS_V2_CODEX_LIVE=1 + CODEX_HOME auth mount.",
+          "Bedrock/Ergo and metered reserve remain OFF.",
+          "Intentional OFF: auto-merge, warming, paid auto-enable.",
+        ],
+      };
+    },
+
+    getPortfolio() {
+      const epics = db
+        .prepare(
+          `SELECT e.*, r.full_name AS repo
+           FROM epics e JOIN repositories r ON r.id = e.repo_id
+           WHERE e.org_id = ?
+           ORDER BY e.updated_at DESC`
+        )
+        .all(orgId);
+      const budget = db.prepare("SELECT * FROM budget_ledger WHERE org_id = ?").get(orgId);
+      return {
+        orgId,
+        epics: epics.map(serializeEpic),
+        budget: {
+          meteredRemainingUsd: (budget?.metered_remaining_micros || 0) / 1_000_000,
+          unknownExposureUsd: (budget?.unknown_exposure_micros || 0) / 1_000_000,
+          freshness: "local",
+          observedAt: budget?.updated_at || null,
+        },
+        capabilities: this.getCapabilities(),
+      };
+    },
+
+    listEpics() {
+      return db
+        .prepare(
+          `SELECT e.*, r.full_name AS repo FROM epics e
+           JOIN repositories r ON r.id = e.repo_id
+           WHERE e.org_id = ? ORDER BY e.updated_at DESC`
+        )
+        .all(orgId)
+        .map(serializeEpic);
+    },
+
+    getEpic(epicId) {
+      const epic = db
+        .prepare(
+          `SELECT e.*, r.full_name AS repo FROM epics e
+           JOIN repositories r ON r.id = e.repo_id WHERE e.id = ? AND e.org_id = ?`
+        )
+        .get(epicId, orgId);
+      if (!epic) return null;
+      const plans = db
+        .prepare(
+          `SELECT * FROM plan_revisions WHERE epic_id = ? ORDER BY revision DESC`
+        )
+        .all(epicId)
+        .map((p) => ({
+          id: p.id,
+          revision: p.revision,
+          digest: p.digest,
+          approved: Boolean(p.approved),
+          approvedBy: p.approved_by,
+          approvedAt: p.approved_at,
+          plan: parseJson(p.plan_json, {}),
+          createdAt: p.created_at,
+        }));
+      const workstreams = db
+        .prepare(`SELECT * FROM workstreams WHERE epic_id = ? ORDER BY key`)
+        .all(epicId)
+        .map(serializeWorkstream);
+      const deps = db
+        .prepare(`SELECT * FROM dependency_edges WHERE epic_id = ?`)
+        .all(epicId)
+        .map((d) => ({
+          from: d.from_workstream_id,
+          to: d.to_workstream_id,
+          condition: d.condition,
+        }));
+      return {
+        ...serializeEpic(epic),
+        plans,
+        workstreams,
+        dependencies: deps,
+      };
+    },
+
+    getTimeline(epicId) {
+      return db
+        .prepare(
+          `SELECT * FROM events WHERE epic_id = ? AND org_id = ? ORDER BY sequence ASC`
+        )
+        .all(epicId, orgId)
+        .map((e) => ({
+          id: e.id,
+          sequence: e.sequence,
+          type: e.type,
+          visibility: e.visibility,
+          workstreamId: e.workstream_id,
+          payload: parseJson(e.payload_json, {}),
+          createdAt: e.created_at,
+          publication: "local",
+        }));
+    },
+
+    createEpic({
+      title,
+      objective,
+      repoFullName = "local/sandbox",
+      githubIssueRef = null,
+    }) {
+      return withTransaction(db, () => {
+        const repo = ensureRepo(db, orgId, repoFullName);
+        const id = newId("epic");
+        const ts = now();
+        db.prepare(
+          `INSERT INTO epics(id, org_id, repo_id, title, objective, state, github_issue_ref, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          id,
+          orgId,
+          repo.id,
+          title,
+          objective,
+          EpicState.draft,
+          githubIssueRef || null,
+          ts,
+          ts
+        );
+        appendEvent({
+          orgId,
+          epicId: id,
+          type: "progress",
+          payload: { summary: "Managed epic created; awaiting plan." },
+        });
+        db.prepare(
+          `INSERT INTO audit_log(id, org_id, actor, action, details_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        ).run(newId("aud"), orgId, "owner", "epic.create", JSON.stringify({ id }), ts);
+        return this.getEpic(id);
+      });
+    },
+
+    proposePlan(epicId, plan, actor = "planner") {
+      return withTransaction(db, () => {
+        const epic = db
+          .prepare("SELECT * FROM epics WHERE id = ? AND org_id = ?")
+          .get(epicId, orgId);
+        if (!epic) throw Object.assign(new Error("epic not found"), { status: 404 });
+        if ([EpicState.cancelled, EpicState.completed].includes(epic.state)) {
+          throw Object.assign(new Error("epic not editable"), { status: 409 });
+        }
+        validatePlanDag(plan);
+        const digest = planDigest(plan);
+        const same = db
+          .prepare(
+            `SELECT id FROM plan_revisions WHERE epic_id = ? AND digest = ? ORDER BY revision DESC LIMIT 1`
+          )
+          .get(epicId, digest);
+        if (same) {
+          // Idempotent re-request of identical seed/plan.
+          return this.getEpic(epicId);
+        }
+        const last = db
+          .prepare(
+            "SELECT COALESCE(MAX(revision), 0) AS m FROM plan_revisions WHERE epic_id = ?"
+          )
+          .get(epicId);
+        const revision = last.m + 1;
+        const planId = newId("plan");
+        const ts = now();
+        db.prepare(
+          `INSERT INTO plan_revisions(id, epic_id, revision, digest, plan_json, approved, created_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?)`
+        ).run(planId, epicId, revision, digest, JSON.stringify(plan), ts);
+
+        // Replace draft workstreams for unapproved plans
+        db.prepare("DELETE FROM dependency_edges WHERE epic_id = ?").run(epicId);
+        db.prepare(
+          `DELETE FROM workstreams WHERE epic_id = ? AND state IN ('planned','awaiting_approval','blocked_dependency','ready')`
+        ).run(epicId);
+
+        const keyToId = {};
+        for (const ws of plan.workstreams) {
+          const wsId = newId("ws");
+          keyToId[ws.key] = wsId;
+          db.prepare(
+            `INSERT INTO workstreams(id, epic_id, org_id, key, title, role, state, scope_globs, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            wsId,
+            epicId,
+            orgId,
+            ws.key,
+            ws.title || ws.key,
+            ws.role || "implementer",
+            WorkstreamState.awaiting_approval,
+            JSON.stringify(ws.scopeGlobs || ws.scope || []),
+            ts,
+            ts
+          );
+        }
+        for (const edge of plan.dependencies || []) {
+          const from = keyToId[edge.from];
+          const to = keyToId[edge.to];
+          if (!from || !to) {
+            throw Object.assign(new Error(`unknown dependency edge ${edge.from}->${edge.to}`), {
+              status: 400,
+            });
+          }
+          db.prepare(
+            `INSERT INTO dependency_edges(id, epic_id, from_workstream_id, to_workstream_id, condition)
+             VALUES (?, ?, ?, ?, ?)`
+          ).run(newId("dep"), epicId, from, to, edge.condition || "merged");
+        }
+
+        db.prepare(
+          `UPDATE epics SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(EpicState.awaiting_approval, ts, epicId);
+
+        appendEvent({
+          orgId,
+          epicId,
+          type: "decision_proposed",
+          payload: {
+            summary: `Plan revision ${revision} proposed`,
+            digest,
+            actor,
+          },
+        });
+
+        return this.getEpic(epicId);
+      });
+    },
+
+    approvePlan(epicId, { digest, actor = "owner", authorized = true } = {}) {
+      return withTransaction(db, () => {
+        if (!authorized || actor === "agent" || actor.startsWith("agent:")) {
+          throw Object.assign(new Error("unauthorized approval"), { status: 403 });
+        }
+        const plan = db
+          .prepare(
+            `SELECT * FROM plan_revisions WHERE epic_id = ? ORDER BY revision DESC LIMIT 1`
+          )
+          .get(epicId);
+        if (!plan) throw Object.assign(new Error("no plan"), { status: 404 });
+        if (digest && digest !== plan.digest) {
+          throw Object.assign(new Error("stale plan digest"), { status: 409 });
+        }
+        if (plan.approved) {
+          return this.getEpic(epicId);
+        }
+        const ts = now();
+        db.prepare(
+          `UPDATE plan_revisions SET approved = 1, approved_by = ?, approved_at = ? WHERE id = ?`
+        ).run(actor, ts, plan.id);
+        db.prepare(`UPDATE epics SET state = ?, updated_at = ? WHERE id = ?`).run(
+          EpicState.active,
+          ts,
+          epicId
+        );
+
+        // Only advance streams awaiting approval for this revision — never reset merged/completed.
+        const workstreams = db
+          .prepare(
+            `SELECT * FROM workstreams WHERE epic_id = ? AND state = ?`
+          )
+          .all(epicId, WorkstreamState.awaiting_approval);
+        for (const ws of workstreams) {
+          const blocked = hasUnmetDependencies(db, ws.id);
+          db.prepare(
+            `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+          ).run(
+            blocked ? WorkstreamState.blocked_dependency : WorkstreamState.ready,
+            ts,
+            ws.id
+          );
+        }
+
+        appendEvent({
+          orgId,
+          epicId,
+          type: "decision_approved",
+          payload: {
+            summary: `Plan digest ${plan.digest.slice(0, 12)} approved`,
+            digest: plan.digest,
+            actor,
+          },
+        });
+        enqueueOutbox(
+          "github.comment",
+          `approve:${plan.digest}`,
+          { epicId, digest: plan.digest, marker: `seos:event:approve_${plan.id}` }
+        );
+
+        return this.getEpic(epicId);
+      });
+    },
+
+    /**
+     * Atomic claim: lease + scope locks + optional budget reservation.
+     * Concurrent callers: exactly one winner per workstream; overlapping scope blocks.
+     */
+    claimWorkstream(
+      workstreamId,
+      {
+        holder = "scheduler",
+        paidCapMicros = null,
+        provider = "Metered API reserve",
+        pilotSlice = false,
+      } = {}
+    ) {
+      return withTransaction(db, () => {
+        const ws = db
+          .prepare("SELECT * FROM workstreams WHERE id = ? AND org_id = ?")
+          .get(workstreamId, orgId);
+        if (!ws) throw Object.assign(new Error("workstream not found"), { status: 404 });
+
+        const epic = db.prepare("SELECT * FROM epics WHERE id = ?").get(ws.epic_id);
+        const plan = db
+          .prepare(
+            `SELECT * FROM plan_revisions WHERE epic_id = ? AND approved = 1 ORDER BY revision DESC LIMIT 1`
+          )
+          .get(ws.epic_id);
+        if (!plan) {
+          throw Object.assign(new Error("execution blocked: plan not approved"), {
+            status: 409,
+            code: "E01",
+          });
+        }
+        const existing = db
+          .prepare("SELECT * FROM leases WHERE workstream_id = ?")
+          .get(ws.id);
+        if (existing || ws.state === WorkstreamState.leased) {
+          throw Object.assign(new Error("already leased"), { status: 409, code: "E04" });
+        }
+        if (hasUnmetDependencies(db, ws.id)) {
+          throw Object.assign(new Error("blocked on dependency"), {
+            status: 409,
+            code: "E02",
+          });
+        }
+        if (
+          ![WorkstreamState.ready, WorkstreamState.queued, WorkstreamState.changes_requested].includes(
+            ws.state
+          )
+        ) {
+          throw Object.assign(new Error(`workstream not claimable (${ws.state})`), {
+            status: 409,
+          });
+        }
+
+        // Reviewers are read-only (spec §4/§7: one active *writer* per scope), so they
+        // take no scope locks and can run beside the implementer they review.
+        const scopeGlobs =
+          String(ws.role || "").toLowerCase() === "reviewer" ? [] : parseJson(ws.scope_globs, []);
+        for (const resource of normalizeScope(scopeGlobs)) {
+          try {
+            db.prepare(
+              `INSERT INTO scope_locks(id, org_id, repo_id, resource_key, workstream_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)`
+            ).run(newId("lock"), orgId, epic.repo_id, resource, ws.id, now());
+          } catch (err) {
+            throw Object.assign(new Error(`scope locked: ${resource}`), {
+              status: 409,
+              code: "E03",
+            });
+          }
+        }
+
+        const cap =
+          paidCapMicros ??
+          Math.round((policy.perWorkstreamInitialPaidCapUsd || 2) * 1_000_000);
+        // Owner matrix gates optional Bedrock/Ergo (and metered reserve when ledger metered is off).
+        // Classic E10 ledger path remains when policy.meteredEnabled.
+        if (paidCapMicros != null && paidCapMicros > 0) {
+          const needsOwnerGate =
+            /bedrock|ergo/i.test(provider) ||
+            (/metered|overflow|api reserve/i.test(provider) && !policy.meteredEnabled);
+          if (needsOwnerGate) {
+            const admission = admitPaidSpend(
+              {
+                provider,
+                amountUsd: paidCapMicros / 1_000_000,
+                pilotSlice: Boolean(pilotSlice),
+              },
+              ownerBudget || undefined
+            );
+            if (!admission.ok) {
+              throw Object.assign(new Error(admission.reason || "paid spend denied"), {
+                status: 409,
+                code: "E10",
+                admission,
+              });
+            }
+          }
+        }
+        if (policy.meteredEnabled) {
+          const budget = db
+            .prepare("SELECT * FROM budget_ledger WHERE org_id = ?")
+            .get(orgId);
+          if (!budget || budget.metered_remaining_micros < cap) {
+            throw Object.assign(new Error("insufficient budget"), {
+              status: 409,
+              code: "E10",
+            });
+          }
+          db.prepare(
+            `UPDATE budget_ledger SET metered_remaining_micros = metered_remaining_micros - ?, updated_at = ? WHERE org_id = ?`
+          ).run(cap, now(), orgId);
+          db.prepare(
+            `INSERT INTO reservations(id, org_id, workstream_id, amount_micros, state, created_at)
+             VALUES (?, ?, ?, ?, 'held', ?)`
+          ).run(newId("rsv"), orgId, ws.id, cap, now());
+        }
+
+        const fence = ws.fence_token + 1;
+        const leaseId = newId("lease");
+        const expires = new Date(Date.now() + 15 * 60_000).toISOString();
+        db.prepare(
+          `INSERT INTO leases(id, workstream_id, holder, fence_token, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        ).run(leaseId, ws.id, holder, fence, expires, now());
+        db.prepare(
+          `UPDATE workstreams SET state = ?, fence_token = ?, version = version + 1, updated_at = ? WHERE id = ?`
+        ).run(WorkstreamState.leased, fence, now(), ws.id);
+
+        const correlationId = newId("corr");
+        const attemptId = newId("att");
+        db.prepare(
+          `INSERT INTO attempts(id, workstream_id, correlation_id, state, fence_token, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          attemptId,
+          ws.id,
+          correlationId,
+          AttemptState.requested,
+          fence,
+          now(),
+          now()
+        );
+
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "claim",
+          payload: {
+            summary: `Claimed ${ws.key}`,
+            leaseId,
+            attemptId,
+            correlationId,
+            fence,
+            holder,
+          },
+        });
+
+        return {
+          leaseId,
+          attemptId,
+          correlationId,
+          fenceToken: fence,
+          workstream: this.getWorkstream(ws.id),
+        };
+      });
+    },
+
+    getWorkstream(id) {
+      const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(id);
+      return ws ? serializeWorkstreamDetailed(db, ws) : null;
+    },
+
+    listWorkstreams({ epicId } = {}) {
+      if (epicId) {
+        return db
+          .prepare("SELECT * FROM workstreams WHERE epic_id = ? ORDER BY key")
+          .all(epicId)
+          .map((w) => serializeWorkstreamDetailed(db, w));
+      }
+      return db
+        .prepare("SELECT * FROM workstreams WHERE org_id = ? ORDER BY updated_at DESC")
+        .all(orgId)
+        .map((w) => serializeWorkstreamDetailed(db, w));
+    },
+
+    /**
+     * Live agent roster: one row per worker seen in the last day, with the run it
+     * holds (workstream, role, model) or idle/offline.
+     */
+    agentRoster({ staleSeconds = 90, windowHours = 6 } = {}) {
+      const workers = this.listWorkerHeartbeats({ staleSeconds }).filter(
+        (w) => w.meta?.v2 && Date.now() - Date.parse(w.lastSeenAt) < windowHours * 3600_000
+      );
+      const claimed = this.listRemoteLaunches({ state: "claimed", limit: 100 });
+      const titles = new Map(
+        db.prepare("SELECT id, key, title FROM workstreams").all().map((w) => [w.id, w])
+      );
+      return workers.map((w) => {
+        const launch = claimed.find((l) => l.claimedBy === w.id) || null;
+        const intent = launch?.intent || {};
+        const ws = launch ? titles.get(launch.workstreamId) : null;
+        return {
+          id: w.id,
+          // The id is the stable identity (mac-<host>[-<slot>]); hostnames may end in digits too.
+          displayName: w.id.replace(/^mac-/, ""),
+          role: launch ? intent.role || null : null,
+          status: launch ? (intent.repair ? "running fixup" : "running") : w.healthy ? "idle" : "offline",
+          modelAlias: launch ? [intent.label, intent.provider].filter(Boolean).join(" · ") || null : null,
+          currentAssignment: launch
+            ? `${ws?.key || intent.workstreamKey || "?"} — ${ws?.title || intent.title || ""}`.trim()
+            : null,
+          runtime: w.meta?.runtime || null,
+          since: launch?.claimedAt || null,
+          lastSeenAt: w.lastSeenAt,
+          launchId: launch?.id || null,
+          epicId: launch?.epicId || null,
+          workstreamId: launch?.workstreamId || null,
+        };
+      });
+    },
+
+    listAgents() {
+      return db
+        .prepare("SELECT * FROM agents WHERE org_id = ?")
+        .all(orgId)
+        .map((a) => ({
+          id: a.id,
+          role: a.role,
+          displayName: a.display_name,
+          status: a.status,
+        }));
+    },
+
+    markMerged(workstreamId, { actor = "github-reconcile" } = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        // E15: agents never merge
+        if (isAgentActor(actor)) {
+          throw Object.assign(new Error("E15: agent merge/push denied"), {
+            status: 403,
+            code: "E15",
+          });
+        }
+        const ts = now();
+        db.prepare(
+          `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(WorkstreamState.merged, ts, ws.id);
+        db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
+        db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
+
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "completed",
+          payload: { summary: `${ws.key} merged`, actor },
+        });
+
+        const unlocked = unlockDependents(db, appendEvent, orgId, ws, ts, "merge");
+        const milestoneRoll = detectMilestoneComplete(db, ws.epic_id);
+        return {
+          workstream: serializeWorkstream(
+            db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id)
+          ),
+          unlocked,
+          milestoneComplete: milestoneRoll,
+        };
+      });
+    },
+
+    /** Epics linked to a GitHub issue ("owner/repo#n"). */
+    listEpicIdsByIssueRef(githubIssueRef) {
+      return db
+        .prepare("SELECT id FROM epics WHERE org_id = ? AND github_issue_ref = ?")
+        .all(orgId, githubIssueRef)
+        .map((r) => r.id);
+    },
+
+    /**
+     * Re-sync title/objective from the GitHub issue (milestones, checkboxes).
+     * Approved plans keep their own digest-locked copy; new drafts use this.
+     */
+    refreshEpicFromIssue(epicId, { title, objective, actor = "github" } = {}) {
+      return withTransaction(db, () => {
+        const row = db.prepare("SELECT * FROM epics WHERE id = ?").get(epicId);
+        if (!row) throw Object.assign(new Error("epic not found"), { status: 404 });
+        const nextTitle = String(title || "").trim() || row.title;
+        const nextObjective = typeof objective === "string" && objective.trim() ? objective : row.objective;
+        const changed = nextTitle !== row.title || nextObjective !== row.objective;
+        if (changed) {
+          db.prepare("UPDATE epics SET title = ?, objective = ?, updated_at = ? WHERE id = ?").run(
+            nextTitle,
+            nextObjective,
+            now(),
+            epicId
+          );
+          appendEvent({
+            orgId,
+            epicId,
+            type: "epic_refreshed",
+            payload: { summary: "Epic description refreshed from GitHub issue", actor },
+          });
+        }
+        return { changed, epic: this.getEpic(epicId) };
+      });
+    },
+
+    bindWorkstreamGithub(
+      workstreamId,
+      { githubIssueRef = null, githubIssueUrl = null, prRef = null, branch = null } = {}
+    ) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        const ts = now();
+        db.prepare(
+          `UPDATE workstreams SET
+             github_issue_ref = COALESCE(?, github_issue_ref),
+             github_issue_url = COALESCE(?, github_issue_url),
+             pr_ref = COALESCE(?, pr_ref),
+             branch = COALESCE(?, branch),
+             updated_at = ?
+           WHERE id = ?`
+        ).run(githubIssueRef, githubIssueUrl, prRef, branch, ts, ws.id);
+        return serializeWorkstream(
+          db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id)
+        );
+      });
+    },
+
+    listUsedWorkstreamKeys(epicId) {
+      return db
+        .prepare("SELECT key FROM workstreams WHERE epic_id = ?")
+        .all(epicId)
+        .map((r) => r.key);
+    },
+
+    getLatestApprovedSeed(epicId) {
+      const row = db
+        .prepare(
+          `SELECT plan_json FROM plan_revisions WHERE epic_id = ? AND approved = 1
+           ORDER BY revision DESC LIMIT 1`
+        )
+        .get(epicId);
+      const plan = parseJson(row?.plan_json, {});
+      return plan?.seed || null;
+    },
+
+    /**
+     * Fire-and-forget CLI finished (OpenCode/Claude/Codex `run` returned).
+     * Marks attempt terminal, workstream completed, releases lease, unlocks deps.
+     * Does not replace PR review/merge for long-lived sessions (state=running).
+     */
+    finishTerminalAttempt(
+      workstreamId,
+      {
+        runRef = null,
+        model = null,
+        actor = "runtime",
+        summary = null,
+        prRef = null,
+        branch = null,
+      } = {}
+    ) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (
+          [WorkstreamState.merged, WorkstreamState.completed, WorkstreamState.cancelled].includes(
+            ws.state
+          )
+        ) {
+          return {
+            workstream: serializeWorkstreamDetailed(db, ws),
+            unlocked: [],
+            duplicate: true,
+          };
+        }
+        const ts = now();
+        db.prepare(
+          `UPDATE attempts SET state = ?, updated_at = ? WHERE workstream_id = ? AND state != ?`
+        ).run(AttemptState.terminal, ts, ws.id, AttemptState.terminal);
+        if (runRef) {
+          db.prepare(
+            `UPDATE attempts SET external_run_ref = COALESCE(external_run_ref, ?), updated_at = ?
+             WHERE workstream_id = ?`
+          ).run(runRef, ts, ws.id);
+        }
+        db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
+        db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
+        db.prepare(
+          `UPDATE session_bindings SET status = 'superseded', updated_at = ?
+           WHERE workstream_id = ? AND status = 'active'`
+        ).run(ts, ws.id);
+        if (prRef || branch) {
+          db.prepare(
+            `UPDATE workstreams SET pr_ref = COALESCE(?, pr_ref), branch = COALESCE(?, branch),
+             updated_at = ? WHERE id = ?`
+          ).run(prRef, branch, ts, ws.id);
+        }
+        db.prepare(
+          `UPDATE workstreams SET state = ?, agent_id = NULL, updated_at = ? WHERE id = ?`
+        ).run(WorkstreamState.completed, ts, ws.id);
+
+        const approved = db
+          .prepare(
+            `SELECT digest FROM plan_revisions WHERE epic_id = ? AND approved = 1
+             ORDER BY revision DESC LIMIT 1`
+          )
+          .get(ws.epic_id);
+        if (approved?.digest) {
+          db.prepare(
+            `INSERT INTO checkpoints(id, workstream_id, payload_json, created_at)
+             VALUES (?, ?, ?, ?)`
+          ).run(
+            newId("chk"),
+            ws.id,
+            JSON.stringify({
+              planDigest: approved.digest,
+              runRef,
+              model,
+              nextAction: "done",
+              finishedAt: ts,
+            }),
+            ts
+          );
+        }
+
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "completed",
+          payload: {
+            summary: summary || `${ws.key} attempt finished`,
+            actor,
+            runRef,
+            model,
+          },
+        });
+
+        const unlocked = unlockDependents(db, appendEvent, orgId, ws, ts, "completion");
+        return {
+          workstream: serializeWorkstreamDetailed(
+            db,
+            db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id)
+          ),
+          unlocked,
+          duplicate: false,
+        };
+      });
+    },
+
+    /**
+     * A8/E14–E16: independent review before awaiting human merge.
+     * Failed review → changes_requested; agent merge request denied even if otherwise clean.
+     */
+    submitAttemptReview(
+      workstreamId,
+      {
+        claimedSuccess = true,
+        requiredTestsPassed = false,
+        changedPaths = [],
+        headSha = null,
+        reviewedSha = null,
+        agentRequestedMerge = false,
+        actor = "agent",
+      } = {}
+    ) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        const allowedScope = parseJson(ws.scope_globs, []);
+        const finalReview = reviewAttempt({
+          claimedSuccess,
+          requiredTestsPassed,
+          changedPaths,
+          allowedScope,
+          headSha,
+          reviewedSha,
+          agentRequestedMerge: Boolean(agentRequestedMerge),
+        });
+
+        const ts = now();
+        if (!finalReview.accepted) {
+          db.prepare(
+            `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+          ).run(WorkstreamState.changes_requested, ts, ws.id);
+          appendEvent({
+            orgId,
+            epicId: ws.epic_id,
+            workstreamId: ws.id,
+            type: "review_verdict",
+            payload: {
+              summary: `Review rejected: ${finalReview.reasons.join("; ")}`,
+              accepted: false,
+              reasons: finalReview.reasons,
+              actor,
+            },
+          });
+          insertLesson(db, {
+            orgId,
+            epicId: ws.epic_id,
+            workstreamId: ws.id,
+            kind: "review_rejected",
+            summary: finalReview.reasons.join("; "),
+            evidence: { reasons: finalReview.reasons, actor, headSha },
+          });
+          return {
+            accepted: false,
+            reasons: finalReview.reasons,
+            workstream: serializeWorkstream(
+              db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id)
+            ),
+          };
+        }
+
+        db.prepare(
+          `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(WorkstreamState.awaiting_merge, ts, ws.id);
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "review_verdict",
+          payload: {
+            summary: "Review accepted — awaiting human merge",
+            accepted: true,
+            reasons: [],
+            actor,
+            headSha,
+          },
+        });
+        insertLesson(db, {
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          kind: "review_accepted",
+          summary: "Review accepted — awaiting human merge",
+          evidence: { actor, headSha, changedPaths },
+        });
+        return {
+          accepted: true,
+          reasons: [],
+          workstream: serializeWorkstream(
+            db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id)
+          ),
+        };
+      });
+    },
+
+    pauseWorkstream(workstreamId, { actor = "owner", reason = "paused by operator" } = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (isAgentActor(actor)) {
+          throw Object.assign(new Error("unauthorized pause"), { status: 403, code: "E08" });
+        }
+        const pausable = [
+          WorkstreamState.ready,
+          WorkstreamState.queued,
+          WorkstreamState.leased,
+          WorkstreamState.running,
+          WorkstreamState.validating,
+          WorkstreamState.review,
+        ];
+        if (!pausable.includes(ws.state)) {
+          throw Object.assign(new Error(`cannot pause from ${ws.state}`), { status: 409 });
+        }
+        const ts = now();
+        db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
+        db.prepare(
+          `UPDATE attempts SET state = ?, updated_at = ? WHERE workstream_id = ? AND state NOT IN (?, ?)`
+        ).run(AttemptState.parked, ts, ws.id, AttemptState.terminal, AttemptState.lost);
+        db.prepare(
+          `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(WorkstreamState.waiting_human, ts, ws.id);
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "blocker",
+          payload: { summary: reason, code: "paused", actor },
+        });
+        return {
+          workstream: serializeWorkstream(
+            db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id)
+          ),
+        };
+      });
+    },
+
+    resumeWorkstream(workstreamId, { actor = "owner" } = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (isAgentActor(actor)) {
+          throw Object.assign(new Error("unauthorized resume"), { status: 403, code: "E08" });
+        }
+        if (ws.state !== WorkstreamState.waiting_human) {
+          throw Object.assign(new Error(`cannot resume from ${ws.state}`), { status: 409 });
+        }
+        const ts = now();
+        const next = hasUnmetDependencies(db, ws.id)
+          ? WorkstreamState.blocked_dependency
+          : WorkstreamState.ready;
+        db.prepare(
+          `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(next, ts, ws.id);
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "unblocked",
+          payload: { summary: `Resumed by ${actor}`, actor },
+        });
+        return {
+          workstream: serializeWorkstream(
+            db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id)
+          ),
+        };
+      });
+    },
+
+    cancelWorkstream(workstreamId, { actor = "owner", reason = "cancelled" } = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (isAgentActor(actor)) {
+          throw Object.assign(new Error("unauthorized cancel"), { status: 403, code: "E08" });
+        }
+        if ([WorkstreamState.merged, WorkstreamState.completed, WorkstreamState.cancelled].includes(ws.state)) {
+          throw Object.assign(new Error(`cannot cancel from ${ws.state}`), { status: 409 });
+        }
+        const ts = now();
+        db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
+        db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
+        db.prepare(
+          `UPDATE attempts SET state = ?, updated_at = ? WHERE workstream_id = ? AND state != ?`
+        ).run(AttemptState.terminal, ts, ws.id, AttemptState.terminal);
+        db.prepare(
+          `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(WorkstreamState.cancelled, ts, ws.id);
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "cancelled",
+          payload: { summary: reason, actor },
+        });
+        return {
+          workstream: serializeWorkstream(
+            db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id)
+          ),
+        };
+      });
+    },
+
+    /** E05/A5: acknowledge a delivered inbox message by event id. */
+    ackMessage(eventId, { recipientAgentId } = {}) {
+      return withTransaction(db, () => {
+        if (!eventId || !recipientAgentId) {
+          throw Object.assign(new Error("eventId and recipientAgentId required"), {
+            status: 400,
+          });
+        }
+        const row = db
+          .prepare(
+            `SELECT * FROM inbox_deliveries WHERE event_id = ? AND recipient_agent_id = ?`
+          )
+          .get(eventId, recipientAgentId);
+        if (!row) throw Object.assign(new Error("delivery not found"), { status: 404 });
+        if (row.state === DeliveryState.acknowledged) {
+          return { eventId, recipientAgentId, state: row.state, duplicate: true };
+        }
+        const ts = now();
+        db.prepare(
+          `UPDATE inbox_deliveries SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(DeliveryState.acknowledged, ts, row.id);
+        return {
+          eventId,
+          recipientAgentId,
+          state: DeliveryState.acknowledged,
+          duplicate: false,
+        };
+      });
+    },
+
+    /**
+     * A4/E04: record webhook delivery; duplicates are no-ops.
+     * Optional merge / event-marker reconciliation for mock GitHub.
+     */
+    ingestWebhook({
+      source = "github",
+      deliveryId,
+      event = "ping",
+      payload = {},
+      actor = "github-webhook",
+    } = {}) {
+      return withTransaction(db, () => {
+        if (!deliveryId) {
+          throw Object.assign(new Error("deliveryId required"), { status: 400 });
+        }
+        const ts = now();
+        try {
+          db.prepare(
+            `INSERT INTO webhook_receipts(id, source, delivery_id, received_at)
+             VALUES (?, ?, ?, ?)`
+          ).run(newId("wh"), source, String(deliveryId), ts);
+        } catch {
+          return { duplicate: true, deliveryId, source, action: "noop" };
+        }
+
+        let action = "recorded";
+        let result = null;
+        const body =
+          payload?.comment?.body ||
+          payload?.issue_comment?.body ||
+          payload?.body ||
+          "";
+        const marker = typeof body === "string" ? body.match(/<!--\s*seos:event:([^\s>]+)\s*-->/) : null;
+        if (marker) {
+          action = "event_marker";
+          result = { eventId: marker[1] };
+        }
+
+        const merged =
+          event === "pull_request" &&
+          (payload?.action === "closed" || payload?.pull_request?.merged) &&
+          (payload?.pull_request?.merged === true || payload?.merged === true);
+        const wsId =
+          payload?.workstreamId ||
+          payload?.seos?.workstreamId ||
+          payload?.pull_request?.body?.match?.(/seos:workstream:([^\s]+)/)?.[1];
+        if (merged && wsId) {
+          // Human reconcile path — nested transaction not available; inline merge unlock
+          const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(wsId);
+          if (ws && !isAgentActor(actor)) {
+            db.prepare(
+              `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+            ).run(WorkstreamState.merged, ts, ws.id);
+            db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
+            db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
+            appendEvent({
+              orgId,
+              epicId: ws.epic_id,
+              workstreamId: ws.id,
+              type: "completed",
+              payload: { summary: `${ws.key} merged via webhook`, actor, deliveryId },
+            });
+            const unlocked = unlockDependents(db, appendEvent, orgId, ws, ts, "merge");
+            const milestoneComplete = detectMilestoneComplete(db, ws.epic_id);
+            action = "merged";
+            result = { workstreamId: ws.id, unlocked, milestoneComplete };
+          }
+        }
+
+        return { duplicate: false, deliveryId, source, event, action, result };
+      });
+    },
+
+    listWebhookReceipts() {
+      return db
+        .prepare(
+          `SELECT source, delivery_id AS deliveryId, received_at AS receivedAt
+           FROM webhook_receipts ORDER BY received_at DESC LIMIT 100`
+        )
+        .all();
+    },
+
+    getApprovedPlan(epicId) {
+      const row = db
+        .prepare(
+          `SELECT * FROM plan_revisions WHERE epic_id = ? AND approved = 1 ORDER BY revision DESC LIMIT 1`
+        )
+        .get(epicId);
+      if (!row) return null;
+      return {
+        id: row.id,
+        revision: row.revision,
+        digest: row.digest,
+        plan: parseJson(row.plan_json, {}),
+        approved: true,
+        createdAt: row.created_at,
+      };
+    },
+
+    /** C1: persist context manifest by digest (idempotent). */
+    saveContextManifest(manifest) {
+      const digest = manifest?.manifestDigest;
+      if (!digest) {
+        throw Object.assign(new Error("manifestDigest required"), { status: 400 });
+      }
+      const ts = now();
+      db.prepare(
+        `INSERT INTO context_manifests(digest, org_id, payload_json, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(digest) DO NOTHING`
+      ).run(digest, orgId, JSON.stringify(manifest), ts);
+      return { digest, ok: true };
+    },
+
+    getContextManifest(digest) {
+      const row = db.prepare("SELECT * FROM context_manifests WHERE digest = ?").get(digest);
+      return row ? parseJson(row.payload_json, null) : null;
+    },
+
+    /** C1/E22: bind runtime session to workstream; refuse stale plan digest. */
+    bindSession({
+      workstreamId,
+      agentId = "seos-core",
+      sessionRef,
+      manifestDigest = null,
+      planDigest = null,
+      status = "active",
+    } = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (!sessionRef) {
+          throw Object.assign(new Error("sessionRef required"), { status: 400 });
+        }
+        const approved = this.getApprovedPlan(ws.epic_id);
+        if (planDigest && approved && planDigest !== approved.digest) {
+          throw Object.assign(new Error("E22: plan digest stale vs approved revision"), {
+            status: 409,
+            code: "E22",
+          });
+        }
+        const ts = now();
+        const id = newId("ses");
+        db.prepare(
+          `UPDATE session_bindings SET status = 'superseded', updated_at = ?
+           WHERE workstream_id = ? AND status = 'active'`
+        ).run(ts, ws.id);
+        db.prepare(
+          `INSERT INTO session_bindings(id, workstream_id, agent_id, session_ref, status, ack_cursor, manifest_digest, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`
+        ).run(id, ws.id, agentId, sessionRef, status, manifestDigest, ts, ts);
+        return {
+          id,
+          workstreamId: ws.id,
+          sessionRef,
+          manifestDigest,
+          planDigest: planDigest || approved?.digest || null,
+          status,
+        };
+      });
+    },
+
+    getActiveSession(workstreamId) {
+      const row = db
+        .prepare(
+          `SELECT * FROM session_bindings WHERE workstream_id = ? AND status = 'active'
+           ORDER BY created_at DESC LIMIT 1`
+        )
+        .get(workstreamId);
+      if (!row) return null;
+      return {
+        id: row.id,
+        workstreamId: row.workstream_id,
+        agentId: row.agent_id,
+        sessionRef: row.session_ref,
+        status: row.status,
+        ackCursor: row.ack_cursor,
+        manifestDigest: row.manifest_digest,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+    },
+
+    /** C1/E31: checkpoint requires plan digest (and usually next action). */
+    saveCheckpoint(workstreamId, payload = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (!payload.planDigest) {
+          throw Object.assign(new Error("E31: checkpoint requires planDigest"), {
+            status: 400,
+            code: "E31",
+          });
+        }
+        const approved = this.getApprovedPlan(ws.epic_id);
+        if (approved && payload.planDigest !== approved.digest) {
+          throw Object.assign(new Error("E22: checkpoint plan digest mismatch"), {
+            status: 409,
+            code: "E22",
+          });
+        }
+        const id = newId("chk");
+        const ts = now();
+        db.prepare(
+          `INSERT INTO checkpoints(id, workstream_id, payload_json, created_at)
+           VALUES (?, ?, ?, ?)`
+        ).run(id, ws.id, JSON.stringify({ ...payload, savedAt: ts }), ts);
+        return { id, workstreamId: ws.id, planDigest: payload.planDigest };
+      });
+    },
+
+    listCheckpoints(workstreamId) {
+      return db
+        .prepare(
+          `SELECT id, workstream_id AS workstreamId, payload_json, created_at AS createdAt
+           FROM checkpoints WHERE workstream_id = ? ORDER BY created_at DESC`
+        )
+        .all(workstreamId)
+        .map((r) => ({
+          id: r.id,
+          workstreamId: r.workstreamId,
+          payload: parseJson(r.payload_json, {}),
+          createdAt: r.createdAt,
+        }));
+    },
+
+    /** C2: durable route admission decision (deferred/rejected candidates). */
+    recordRouteDecision(workstreamId, decision = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) return { ok: false };
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "route_changed",
+          payload: {
+            summary: `Route deferred: ${decision.decision || "unknown"} — ${decision.reason || ""}`,
+            decision: decision.decision || null,
+            reason: decision.reason || null,
+            code: decision.code || null,
+            forecast: decision.forecast || null,
+          },
+        });
+        if (decision.decision === "park" || decision.code === "E09") {
+          db.prepare(
+            `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+          ).run(WorkstreamState.waiting_quota, now(), ws.id);
+        }
+        return { ok: true, workstreamId: ws.id, decision: decision.decision };
+      });
+    },
+
+    /** A8: versioned acceptance/rejection lessons. */
+    recordLesson({
+      epicId = null,
+      workstreamId = null,
+      kind = "note",
+      summary,
+      evidence = {},
+      ruleVersion = "2026-12-01.proposed",
+    } = {}) {
+      return withTransaction(db, () =>
+        insertLesson(db, {
+          orgId,
+          epicId,
+          workstreamId,
+          kind,
+          summary,
+          evidence,
+          ruleVersion,
+        })
+      );
+    },
+
+    listLessons({ epicId = null, workstreamId = null, limit = 100 } = {}) {
+      let rows;
+      if (workstreamId) {
+        rows = db
+          .prepare(
+            `SELECT * FROM lessons WHERE org_id = ? AND workstream_id = ?
+             ORDER BY created_at DESC LIMIT ?`
+          )
+          .all(orgId, workstreamId, limit);
+      } else if (epicId) {
+        rows = db
+          .prepare(
+            `SELECT * FROM lessons WHERE org_id = ? AND epic_id = ?
+             ORDER BY created_at DESC LIMIT ?`
+          )
+          .all(orgId, epicId, limit);
+      } else {
+        rows = db
+          .prepare(
+            `SELECT * FROM lessons WHERE org_id = ? ORDER BY created_at DESC LIMIT ?`
+          )
+          .all(orgId, limit);
+      }
+      return rows.map((r) => ({
+        id: r.id,
+        epicId: r.epic_id,
+        workstreamId: r.workstream_id,
+        kind: r.kind,
+        summary: r.summary,
+        evidence: parseJson(r.evidence_json, {}),
+        ruleVersion: r.rule_version,
+        createdAt: r.created_at,
+      }));
+    },
+
+    recordUsage(observation) {
+      validateUsageObservation(observation);
+      return withTransaction(db, () => {
+        try {
+          db.prepare(
+            `INSERT INTO usage_observations(id, org_id, external_event_id, attempt_id, payload_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`
+          ).run(
+            newId("usage"),
+            observation.orgId,
+            observation.externalEventId,
+            observation.attemptId,
+            JSON.stringify(observation),
+            now()
+          );
+        } catch {
+          // dedup by external event id
+          return { deduped: true };
+        }
+        // Only metered spend can be unknown exposure; subscription runs have no per-run cash.
+        const metered = (observation.billingMode || "metered") === "metered";
+        if (metered && (observation.confidence === "unknown" || observation.actualChargeMicros == null)) {
+          db.prepare(
+            `UPDATE budget_ledger SET unknown_exposure_micros = unknown_exposure_micros + ?, updated_at = ? WHERE org_id = ?`
+          ).run(observation.estimatedChargeMicros || 0, now(), orgId);
+        }
+        return { deduped: false };
+      });
+    },
+
+    getUsage() {
+      const rows = db
+        .prepare(
+          `SELECT * FROM usage_observations WHERE org_id = ? ORDER BY created_at DESC LIMIT 200`
+        )
+        .all(orgId);
+      return rows.map((r) => parseJson(r.payload_json));
+    },
+
+    getBudgets() {
+      const budget = db.prepare("SELECT * FROM budget_ledger WHERE org_id = ?").get(orgId);
+      const owner = ownerBudget
+        ? summarizeOwnerBudget(ownerBudget)
+        : policy.ownerBudget || null;
+      return {
+        orgId,
+        policy: {
+          meteredEnabled: policy.meteredEnabled,
+          monthlyMeteredCapUsd: policy.monthlyMeteredCapUsd,
+          perWorkstreamInitialPaidCapUsd: policy.perWorkstreamInitialPaidCapUsd,
+          maxConcurrentWorkstreams: policy.maxConcurrentWorkstreams,
+          autoMerge: policy.autoMerge,
+          warming: policy.context?.warming,
+          ownerBudget: owner,
+        },
+        ownerBudget: owner,
+        meteredRemainingUsd: (budget?.metered_remaining_micros || 0) / 1_000_000,
+        unknownExposureUsd: (budget?.unknown_exposure_micros || 0) / 1_000_000,
+        freshness: "local",
+        observedAt: budget?.updated_at || null,
+      };
+    },
+
+    deliverMessage({
+      epicId,
+      workstreamId,
+      recipientAgentId,
+      type,
+      summary,
+      visibility = "inbox",
+      eventId,
+    }) {
+      return withTransaction(db, () => {
+        const id = eventId || newId("evt");
+        const existing = db.prepare("SELECT id FROM events WHERE id = ?").get(id);
+        let evt;
+        if (existing) {
+          evt = { id };
+        } else {
+          evt = appendEvent({
+            id,
+            orgId,
+            epicId,
+            workstreamId,
+            type,
+            visibility,
+            payload: { summary, recipientAgentId },
+          });
+        }
+        const wakeKey = `${evt.id}:${recipientAgentId}`;
+        try {
+          db.prepare(
+            `INSERT INTO inbox_deliveries(id, event_id, recipient_agent_id, state, wake_dedupe_key, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            newId("inb"),
+            evt.id,
+            recipientAgentId,
+            DeliveryState.delivered,
+            wakeKey,
+            now(),
+            now()
+          );
+          return { eventId: evt.id, woke: true, duplicate: false };
+        } catch {
+          return { eventId: evt.id, woke: false, duplicate: true };
+        }
+      });
+    },
+
+    rejectStaleCompletion(workstreamId, fenceToken) {
+      const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+      if (!ws) return { accepted: false, reason: "missing" };
+      if (fenceToken !== ws.fence_token) {
+        return { accepted: false, reason: "stale_fence", code: "E13" };
+      }
+      return { accepted: true };
+    },
+
+    /** E09: park on unknown/exhausted quota; never paid overflow by default. */
+    parkForQuota(workstreamId, { reason = "quota", paidAllowed = false } = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (paidAllowed && !policy.meteredEnabled) {
+          throw Object.assign(new Error("paid overflow denied by policy"), {
+            status: 409,
+            code: "E09",
+          });
+        }
+        const ts = now();
+        db.prepare(
+          `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(WorkstreamState.waiting_quota, ts, ws.id);
+        db.prepare(
+          `UPDATE attempts SET state = ?, updated_at = ? WHERE workstream_id = ? AND state != ?`
+        ).run(AttemptState.parked, ts, ws.id, AttemptState.terminal);
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "blocker",
+          payload: { summary: `Parked: ${reason}`, code: "E09" },
+        });
+        return { workstream: serializeWorkstream(db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id)) };
+      });
+    },
+
+    /** E12: reconcile launch by correlation; never blind duplicate start. */
+    reconcileLaunch(correlationId, { discoveredRunRef = null } = {}) {
+      return withTransaction(db, () => {
+        const attempt = db
+          .prepare("SELECT * FROM attempts WHERE correlation_id = ?")
+          .get(correlationId);
+        if (!attempt) {
+          return { status: "missing", action: "operator_block", code: "E12" };
+        }
+        if (attempt.external_run_ref) {
+          return {
+            status: "known",
+            action: "reuse",
+            attemptId: attempt.id,
+            runRef: attempt.external_run_ref,
+          };
+        }
+        const ts = now();
+        if (discoveredRunRef) {
+          db.prepare(
+            `UPDATE attempts SET external_run_ref = ?, state = ?, updated_at = ? WHERE id = ?`
+          ).run(discoveredRunRef, AttemptState.running, ts, attempt.id);
+          db.prepare(
+            `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+          ).run(WorkstreamState.running, ts, attempt.workstream_id);
+          const ws = db
+            .prepare("SELECT * FROM workstreams WHERE id = ?")
+            .get(attempt.workstream_id);
+          if (ws) {
+            appendEvent({
+              orgId,
+              epicId: ws.epic_id,
+              workstreamId: ws.id,
+              type: "progress",
+              payload: {
+                summary: `Launched ${ws.key}`,
+                runRef: discoveredRunRef,
+                attemptId: attempt.id,
+                correlationId,
+              },
+            });
+          }
+          return {
+            status: "reconciled",
+            action: "bound",
+            attemptId: attempt.id,
+            runRef: discoveredRunRef,
+          };
+        }
+        db.prepare(
+          `UPDATE attempts SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(AttemptState.launch_unknown, ts, attempt.id);
+        db.prepare(
+          `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(WorkstreamState.recovery_required, ts, attempt.workstream_id);
+        return {
+          status: "launch_unknown",
+          action: "operator_block",
+          code: "E12",
+          attemptId: attempt.id,
+        };
+      });
+    },
+
+    /**
+     * Known launch failure after claim: release lease/locks/reservation and
+     * return the workstream to ready so a later tick can retry.
+     * Uncertain launches must use reconcileLaunch (no runRef) instead.
+     */
+    failLaunch(correlationId, { code = "launch_failed", message = "" } = {}) {
+      return withTransaction(db, () => {
+        const attempt = db
+          .prepare("SELECT * FROM attempts WHERE correlation_id = ?")
+          .get(correlationId);
+        if (!attempt) {
+          throw Object.assign(new Error("attempt not found"), { status: 404 });
+        }
+        if (attempt.external_run_ref) {
+          throw Object.assign(new Error("attempt already bound"), {
+            status: 409,
+            code: "E12",
+          });
+        }
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(attempt.workstream_id);
+        if (!ws) throw Object.assign(new Error("workstream not found"), { status: 404 });
+        const ts = now();
+
+        const held = db
+          .prepare(
+            `SELECT * FROM reservations WHERE workstream_id = ? AND state = 'held'`
+          )
+          .all(ws.id);
+        for (const rsv of held) {
+          db.prepare(
+            `UPDATE budget_ledger SET metered_remaining_micros = metered_remaining_micros + ?, updated_at = ? WHERE org_id = ?`
+          ).run(rsv.amount_micros, ts, orgId);
+          db.prepare(
+            `UPDATE reservations SET state = 'released' WHERE id = ?`
+          ).run(rsv.id);
+        }
+
+        db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
+        db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
+        db.prepare(
+          `UPDATE attempts SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(AttemptState.terminal, ts, attempt.id);
+        db.prepare(
+          `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
+        ).run(WorkstreamState.ready, ts, ws.id);
+
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "blocker",
+          payload: {
+            summary: `Launch failed: ${message || code}`,
+            code,
+            correlationId,
+            attemptId: attempt.id,
+            released: true,
+          },
+        });
+
+        return {
+          released: true,
+          code,
+          attemptId: attempt.id,
+          workstream: serializeWorkstream(
+            db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id)
+          ),
+        };
+      });
+    },
+
+    /** E06: durable handoff — inbox + epic event + outbox publication. */
+    promoteHandoff({
+      epicId,
+      workstreamId,
+      recipientAgentId,
+      summary,
+      eventId,
+    }) {
+      return withTransaction(db, () => {
+        const id = eventId || newId("evt");
+        const existing = db
+          .prepare("SELECT id, sequence FROM events WHERE id = ?")
+          .get(id);
+        const evt = existing
+          ? { id: existing.id, sequence: existing.sequence }
+          : appendEvent({
+              id,
+              orgId,
+              epicId,
+              workstreamId,
+              type: "handoff",
+              visibility: "epic_and_inbox",
+              payload: { summary, recipientAgentId },
+            });
+        const wakeKey = `${evt.id}:${recipientAgentId}`;
+        db.prepare(
+          `INSERT INTO inbox_deliveries(id, event_id, recipient_agent_id, state, wake_dedupe_key, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(wake_dedupe_key) DO NOTHING`
+        ).run(
+          newId("inb"),
+          evt.id,
+          recipientAgentId,
+          DeliveryState.delivered,
+          wakeKey,
+          now(),
+          now()
+        );
+        const epicRow = db.prepare("SELECT github_issue_ref FROM epics WHERE id = ?").get(epicId);
+        enqueueOutbox("github.comment", `handoff:${evt.id}`, {
+          epicId,
+          eventId: evt.id,
+          marker: `<!-- seos:event:${evt.id} -->`,
+          summary,
+          githubIssueRef: epicRow?.github_issue_ref || null,
+        });
+        return { eventId: evt.id, sequence: evt.sequence, duplicate: Boolean(existing) };
+      });
+    },
+
+    /** E07/E17: process outbox with idempotent dedupe keys. */
+    async processOutbox({ publisher } = {}) {
+      const pending = db
+        .prepare(`SELECT * FROM outbox WHERE state = 'pending' ORDER BY created_at ASC`)
+        .all();
+      const results = [];
+      for (const row of pending) {
+        try {
+          if (publisher) {
+            await publisher(JSON.parse(row.payload_json), row);
+          }
+          db.prepare(
+            `UPDATE outbox SET state = 'delivered', attempts = attempts + 1, updated_at = ? WHERE id = ?`
+          ).run(now(), row.id);
+          results.push({ id: row.id, state: "delivered" });
+        } catch (err) {
+          db.prepare(
+            `UPDATE outbox SET state = 'failed', attempts = attempts + 1, updated_at = ? WHERE id = ?`
+          ).run(now(), row.id);
+          results.push({ id: row.id, state: "failed", error: err.message });
+        }
+      }
+      return results;
+    },
+
+    listOutbox() {
+      return db.prepare("SELECT * FROM outbox ORDER BY created_at").all().map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        dedupeKey: r.dedupe_key,
+        state: r.state,
+        attempts: r.attempts,
+        payload: JSON.parse(r.payload_json),
+      }));
+    },
+
+    backupToFile(targetPath) {
+      db.pragma("wal_checkpoint(TRUNCATE)");
+      // Prefer filesystem copy after WAL checkpoint (sync, portable).
+      copyFileSync(db.name, targetPath);
+      return { path: targetPath, ok: true };
+    },
+
+    /** V2 remote worker: heartbeat so scheduler can fail-closed without a Mac online. */
+    upsertWorkerHeartbeat({
+      id,
+      capabilities = [],
+      busy = false,
+      meta = {},
+    } = {}) {
+      if (!id) throw Object.assign(new Error("worker id required"), { status: 400 });
+      const ts = now();
+      db.prepare(
+        `INSERT INTO worker_heartbeats(id, capabilities_json, busy, last_seen_at, meta_json)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           capabilities_json = excluded.capabilities_json,
+           busy = excluded.busy,
+           last_seen_at = excluded.last_seen_at,
+           meta_json = excluded.meta_json`
+      ).run(
+        String(id),
+        JSON.stringify(capabilities),
+        busy ? 1 : 0,
+        ts,
+        JSON.stringify(meta || {})
+      );
+      return this.getWorkerHeartbeat(id);
+    },
+
+    getWorkerHeartbeat(id) {
+      const row = db.prepare("SELECT * FROM worker_heartbeats WHERE id = ?").get(id);
+      return row ? serializeWorkerHeartbeat(row) : null;
+    },
+
+    listWorkerHeartbeats({ staleSeconds = 90 } = {}) {
+      const rows = db
+        .prepare("SELECT * FROM worker_heartbeats ORDER BY last_seen_at DESC")
+        .all()
+        .map(serializeWorkerHeartbeat);
+      const cutoff = Date.now() - Number(staleSeconds) * 1000;
+      return rows.map((w) => ({
+        ...w,
+        healthy: Date.parse(w.lastSeenAt) >= cutoff,
+      }));
+    },
+
+    /** Durable dedupe for one-off GitHub issue updates (survives restarts). */
+    hasIssueNotice(workstreamId, key) {
+      return Boolean(
+        db
+          .prepare(
+            `SELECT 1 FROM events WHERE workstream_id = ? AND type = 'issue_notice'
+             AND json_extract(payload_json, '$.key') = ? LIMIT 1`
+          )
+          .get(workstreamId, key)
+      );
+    },
+
+    recordIssueNotice(workstreamId, key, summary) {
+      const ws = db.prepare("SELECT epic_id FROM workstreams WHERE id = ?").get(workstreamId);
+      appendEvent({
+        orgId,
+        epicId: ws?.epic_id || null,
+        workstreamId,
+        type: "issue_notice",
+        payload: { key, summary },
+      });
+    },
+
+    /** Org-wide durable notice keys (e.g. Slack posts already sent). */
+    hasNotice(key) {
+      return Boolean(db.prepare("SELECT 1 FROM notices WHERE key = ?").get(key));
+    },
+
+    recordNotice(key, kind) {
+      db.prepare("INSERT OR IGNORE INTO notices (key, kind, created_at) VALUES (?, ?, ?)").run(key, kind, now());
+    },
+
+    listEventsByType(type, { sinceMs = 30 * 60_000, now = Date.now() } = {}) {
+      return db
+        .prepare(`SELECT id, payload_json, created_at FROM events WHERE type = ? AND created_at >= ? ORDER BY created_at`)
+        .all(type, new Date(now - sinceMs).toISOString())
+        .map((r) => ({ id: r.id, createdAt: r.created_at, payload: parseJson(r.payload_json, {}) }));
+    },
+
+    latestReviewVerdict(workstreamId) {
+      const row = db
+        .prepare(
+          `SELECT payload_json FROM events WHERE workstream_id = ? AND type = 'review_verdict'
+           ORDER BY created_at DESC, sequence DESC LIMIT 1`
+        )
+        .get(workstreamId);
+      return row ? parseJson(row.payload_json, null) : null;
+    },
+
+    /**
+     * Reviewer verdict on an implementer stream's PR.
+     * approve → target awaiting_merge (human merges). request_changes → target
+     * changes_requested (scheduler re-runs it with the findings) and the reviewer goes
+     * back to blocked_dependency to re-review the fixup; after maxRepairs rejected
+     * reviews the target goes to waiting_human instead (spec: bounded repair passes).
+     */
+    applyReviewVerdict({
+      reviewerWorkstreamId = null,
+      targetWorkstreamId,
+      verdict,
+      summary = null,
+      findings = [],
+      headSha = null,
+      prRef = null,
+      published = null,
+      kind = "review", // "conflict": PR went stale against base; never counts toward maxRepairs
+      maxRepairs = Number(process.env.SEOS_V2_MAX_REPAIRS || 1),
+    } = {}) {
+      if (!["approve", "request_changes"].includes(verdict)) {
+        throw Object.assign(new Error(`unknown verdict ${verdict}`), { status: 400 });
+      }
+      return withTransaction(db, () => {
+        const target = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(targetWorkstreamId);
+        if (!target) throw Object.assign(new Error("review target not found"), { status: 404 });
+        const reviewable = [
+          WorkstreamState.completed,
+          WorkstreamState.review,
+          WorkstreamState.awaiting_merge,
+        ];
+        if (!reviewable.includes(target.state)) {
+          return { applied: false, reason: `target is ${target.state}` };
+        }
+        const ts = now();
+        const accepted = verdict === "approve";
+        const conflict = kind === "conflict";
+        const priorRejections = accepted || conflict
+          ? 0
+          : db
+              .prepare(
+                `SELECT COUNT(*) AS n FROM events WHERE workstream_id = ? AND type = 'review_verdict'
+                 AND json_extract(payload_json, '$.accepted') = 0
+                 AND COALESCE(json_extract(payload_json, '$.kind'), 'review') <> 'conflict'`
+              )
+              .get(target.id).n;
+        const next = accepted
+          ? WorkstreamState.awaiting_merge
+          : priorRejections < maxRepairs
+            ? WorkstreamState.changes_requested
+            : WorkstreamState.waiting_human;
+        db.prepare(`UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`).run(
+          next,
+          ts,
+          target.id
+        );
+        if (next === WorkstreamState.changes_requested && reviewerWorkstreamId) {
+          db.prepare(
+            `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ? AND state = ?`
+          ).run(WorkstreamState.blocked_dependency, ts, reviewerWorkstreamId, WorkstreamState.completed);
+        }
+        appendEvent({
+          orgId,
+          epicId: target.epic_id,
+          workstreamId: target.id,
+          type: "review_verdict",
+          payload: {
+            summary: accepted
+              ? `${target.key} review approved — awaiting human merge`
+              : conflict
+                ? `${target.key} PR conflicts with base — merge fixup scheduled`
+                : next === WorkstreamState.waiting_human
+                ? `${target.key} changes requested again — repair limit reached, needs a human`
+                : `${target.key} changes requested — fixup scheduled`,
+            accepted,
+            verdict,
+            kind,
+            reviewSummary: summary ? String(summary).slice(0, 4000) : null,
+            findings: (Array.isArray(findings) ? findings : []).slice(0, 50),
+            headSha,
+            prRef,
+            published,
+            reviewerWorkstreamId,
+            repairsUsed: accepted || conflict ? undefined : priorRejections + 1,
+          },
+        });
+        return { applied: true, verdict, targetState: next };
+      });
+    },
+
+    /**
+     * Owner grants one more automatic fixup after the repair limit parked a stream
+     * in waiting_human: the implementer re-runs with the latest findings and its
+     * reviewer reviews again. Each grant buys exactly one more attempt.
+     */
+    allowFixup(workstreamId, { actor = "owner" } = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (isAgentActor(actor)) {
+          throw Object.assign(new Error("only a human can grant a fixup"), { status: 403, code: "E08" });
+        }
+        const verdict = this.latestReviewVerdict(ws.id);
+        if (ws.state !== WorkstreamState.waiting_human || verdict?.accepted !== false) {
+          throw Object.assign(
+            new Error(`${ws.key} is not waiting on a rejected review (state ${ws.state})`),
+            { status: 409 }
+          );
+        }
+        const ts = now();
+        db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(
+          WorkstreamState.changes_requested,
+          ts,
+          ws.id
+        );
+        if (verdict.reviewerWorkstreamId) {
+          db.prepare(
+            `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ? AND state = ?`
+          ).run(WorkstreamState.blocked_dependency, ts, verdict.reviewerWorkstreamId, WorkstreamState.completed);
+        }
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "fixup_granted",
+          payload: { summary: `${ws.key}: ${actor} allowed one more fixup`, actor },
+        });
+        return serializeWorkstream(db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id));
+      });
+    },
+
+    /** Operator re-run: a completed reviewer (e.g. to re-review) or a failed stream. */
+    rerunWorkstream(workstreamId, { actor = "operator" } = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        const role = String(ws.role).toLowerCase();
+        const ok =
+          ws.state === WorkstreamState.failed ||
+          (ws.state === WorkstreamState.completed && role === "reviewer") ||
+          // An implementer that finished without opening a PR did not land anything.
+          (ws.state === WorkstreamState.completed && role === "implementer" && !ws.pr_ref);
+        if (!ok) {
+          throw Object.assign(new Error(`cannot re-run ${ws.key} in state ${ws.state}`), { status: 409 });
+        }
+        const next = hasUnmetDependencies(db, ws.id)
+          ? WorkstreamState.blocked_dependency
+          : WorkstreamState.ready;
+        db.prepare(`UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`).run(next, now(), ws.id);
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "progress",
+          payload: { summary: `${ws.key} re-run requested by ${actor}`, actor },
+        });
+        return this.getWorkstream(ws.id);
+      });
+    },
+
+    isRemoteLaunchHeld(id, workerId) {
+      const row = db
+        .prepare("SELECT state, claimed_by FROM remote_launches WHERE id = ?")
+        .get(String(id));
+      return Boolean(row && row.state === "claimed" && row.claimed_by === workerId);
+    },
+
+    /** Worker heartbeat for a held launch: record liveness and renew the lease. */
+    heartbeatRemoteLaunch(id, workerId, { leaseMs = 15 * 60_000 } = {}) {
+      if (!this.isRemoteLaunchHeld(id, workerId)) return false;
+      const ts = now();
+      const row = db
+        .prepare("SELECT lease_id FROM remote_launches WHERE id = ?")
+        .get(String(id));
+      db.prepare("UPDATE remote_launches SET heartbeat_at = ? WHERE id = ?").run(ts, String(id));
+      if (row?.lease_id) {
+        db.prepare("UPDATE leases SET expires_at = ? WHERE id = ?").run(
+          new Date(Date.now() + leaseMs).toISOString(),
+          row.lease_id
+        );
+      }
+      return true;
+    },
+
+    hasHealthyRemoteWorker({ staleSeconds = 90 } = {}) {
+      return this.listWorkerHeartbeats({ staleSeconds }).some((w) => w.healthy && !w.busy);
+    },
+
+    enqueueRemoteLaunch({
+      workstreamId,
+      epicId,
+      correlationId,
+      leaseId = null,
+      attemptId = null,
+      intent = {},
+    } = {}) {
+      if (!workstreamId || !epicId || !correlationId) {
+        throw Object.assign(new Error("workstreamId, epicId, correlationId required"), {
+          status: 400,
+        });
+      }
+      const id = newId("rl");
+      const ts = now();
+      db.prepare(
+        `INSERT INTO remote_launches(
+           id, workstream_id, epic_id, correlation_id, lease_id, attempt_id,
+           state, intent_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`
+      ).run(
+        id,
+        workstreamId,
+        epicId,
+        correlationId,
+        leaseId,
+        attemptId,
+        JSON.stringify(intent),
+        ts,
+        ts
+      );
+      const ws = db.prepare("SELECT key FROM workstreams WHERE id = ?").get(workstreamId);
+      appendEvent({
+        orgId,
+        epicId,
+        workstreamId,
+        type: "progress",
+        payload: {
+          summary: `Queued remote launch for ${ws?.key || workstreamId}`,
+          remoteLaunchId: id,
+          correlationId,
+        },
+      });
+      return this.getRemoteLaunch(id);
+    },
+
+    getRemoteLaunch(id) {
+      const row = db.prepare("SELECT * FROM remote_launches WHERE id = ?").get(id);
+      return row ? serializeRemoteLaunch(row) : null;
+    },
+
+    /**
+     * Count failed remote launches per workstream in a recent window.
+     * Used by the scheduler to cool down streams that keep timing out.
+     */
+    countRecentRemoteLaunchFailures({ windowMs = 45 * 60_000 } = {}) {
+      const cutoff = new Date(Date.now() - Number(windowMs)).toISOString();
+      const rows = db
+        .prepare(
+          `SELECT workstream_id AS workstreamId, COUNT(*) AS n
+           FROM remote_launches
+           WHERE state = 'failed' AND updated_at >= ?
+           GROUP BY workstream_id`
+        )
+        .all(cutoff);
+      const out = {};
+      for (const r of rows) out[r.workstreamId] = Number(r.n) || 0;
+      return out;
+    },
+
+    listRemoteLaunches({ state, limit = 40 } = {}) {
+      const lim = Math.min(100, Math.max(1, Number(limit) || 40));
+      const rows = state
+        ? db
+            .prepare(
+              `SELECT * FROM remote_launches WHERE state = ? ORDER BY created_at DESC LIMIT ?`
+            )
+            .all(String(state), lim)
+        : db
+            .prepare(`SELECT * FROM remote_launches ORDER BY created_at DESC LIMIT ?`)
+            .all(lim);
+      return rows.map(serializeRemoteLaunch);
+    },
+
+    /**
+     * Idempotent: a worker that already holds a claim gets it back (lost-response retry
+     * or restart), so it never silently orphans a second launch.
+     * `repos` (owner/repo or "*\/name") limits claims to checkouts the worker has;
+     * omitted = any repo (older workers).
+     */
+    claimRemoteLaunch(workerId, { repos } = {}) {
+      if (!workerId) {
+        throw Object.assign(new Error("workerId required"), { status: 400 });
+      }
+      return withTransaction(db, () => {
+        const held = db
+          .prepare(
+            `SELECT * FROM remote_launches WHERE state = 'claimed' AND claimed_by = ? ORDER BY claimed_at ASC LIMIT 1`
+          )
+          .get(workerId);
+        if (held) return serializeRemoteLaunch(held);
+        const row = db
+          .prepare(`SELECT * FROM remote_launches WHERE state = 'queued' ORDER BY created_at ASC`)
+          .all()
+          .find((r) => repoMatches(parseJson(r.intent_json, {})?.repo, repos));
+        if (!row) return null;
+        const ts = now();
+        db.prepare(
+          `UPDATE remote_launches SET state = 'claimed', claimed_by = ?, claimed_at = ?, updated_at = ?
+           WHERE id = ? AND state = 'queued'`
+        ).run(workerId, ts, ts, row.id);
+        db.prepare(
+          `UPDATE worker_heartbeats SET busy = 1, last_seen_at = ? WHERE id = ?`
+        ).run(ts, workerId);
+        return serializeRemoteLaunch(
+          db.prepare("SELECT * FROM remote_launches WHERE id = ?").get(row.id)
+        );
+      });
+    },
+
+    /**
+     * Release claimed remote launches abandoned by a dead/stuck worker so the
+     * workstream returns to ready and a later tick can re-queue.
+     *
+     * Reclaim when claim age ≥ maxAgeSeconds and the claiming worker is unhealthy,
+     * when a launch that was heartbeating goes silent for staleWorkerSeconds
+     * (worker alive but lost the run), or when claim age ≥ hardMaxSeconds.
+     */
+    reclaimStaleRemoteLaunches({
+      maxAgeSeconds = Number(process.env.SEOS_V2_REMOTE_CLAIM_STALE_S || 600),
+      hardMaxSeconds = Number(process.env.SEOS_V2_REMOTE_CLAIM_HARD_MAX_S || 1800),
+      staleWorkerSeconds = 90,
+    } = {}) {
+      const claimed = db
+        .prepare(
+          `SELECT * FROM remote_launches WHERE state = 'claimed' ORDER BY claimed_at ASC`
+        )
+        .all();
+      const workers = this.listWorkerHeartbeats({ staleSeconds: staleWorkerSeconds });
+      const byId = Object.fromEntries(workers.map((w) => [w.id, w]));
+      const reclaimed = [];
+      const ts = now();
+      const maxAgeMs =
+        Math.max(0, Number(maxAgeSeconds ?? 600)) * 1000;
+      const hardMaxMs = Math.max(
+        maxAgeMs,
+        Math.max(0, Number(hardMaxSeconds ?? 1800)) * 1000,
+      );
+
+      for (const row of claimed) {
+        const claimedAt = Date.parse(row.claimed_at || row.created_at || 0);
+        const ageMs = Number.isFinite(claimedAt) ? Date.now() - claimedAt : hardMaxMs;
+        const worker = row.claimed_by ? byId[row.claimed_by] : null;
+        const workerHealthy = Boolean(worker?.healthy);
+        const hbAt = row.heartbeat_at ? Date.parse(row.heartbeat_at) : NaN;
+        // Only launches from workers that send launchId heartbeats can go silent.
+        const launchSilent =
+          Number.isFinite(hbAt) && Date.now() - hbAt >= Number(staleWorkerSeconds) * 1000;
+        const due =
+          ageMs >= hardMaxMs || launchSilent || (ageMs >= maxAgeMs && !workerHealthy);
+        if (!due) continue;
+
+        let released = null;
+        try {
+          released = this.failLaunch(row.correlation_id, {
+            code: "stale_remote_claim",
+            message: `Remote claim abandoned after ${Math.round(ageMs / 1000)}s (worker=${row.claimed_by || "none"}; healthy=${workerHealthy})`,
+          });
+        } catch (err) {
+          // Attempt already bound / missing — still close the launch row + busy flag.
+          released = {
+            released: false,
+            error: err?.message || String(err),
+            code: err?.code || "reclaim_failed",
+          };
+        }
+
+        db.prepare(
+          `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ? AND state = 'claimed'`
+        ).run(
+          JSON.stringify({
+            ok: false,
+            code: "stale_remote_claim",
+            ageSeconds: Math.round(ageMs / 1000),
+            workerId: row.claimed_by || null,
+            workerHealthy,
+            failLaunch: released,
+          }),
+          ts,
+          row.id
+        );
+
+        if (row.claimed_by) {
+          db.prepare(
+            `UPDATE worker_heartbeats SET busy = 0, last_seen_at = last_seen_at WHERE id = ?`
+          ).run(row.claimed_by);
+        }
+
+        appendEvent({
+          orgId,
+          epicId: row.epic_id,
+          workstreamId: row.workstream_id,
+          type: "blocker",
+          payload: {
+            summary: `Reclaimed stale remote launch ${row.id}`,
+            code: "stale_remote_claim",
+            launchId: row.id,
+            workerId: row.claimed_by || null,
+            ageSeconds: Math.round(ageMs / 1000),
+          },
+        });
+
+        reclaimed.push({
+          launchId: row.id,
+          workstreamId: row.workstream_id,
+          epicId: row.epic_id,
+          workerId: row.claimed_by || null,
+          ageSeconds: Math.round(ageMs / 1000),
+          released: Boolean(released?.released),
+        });
+      }
+
+      // Unstick busy workers that are unhealthy and hold no claimed launches.
+      for (const w of workers) {
+        if (!w.busy || w.healthy) continue;
+        const held = db
+          .prepare(
+            `SELECT id FROM remote_launches WHERE state = 'claimed' AND claimed_by = ? LIMIT 1`
+          )
+          .get(w.id);
+        if (held) continue;
+        db.prepare(`UPDATE worker_heartbeats SET busy = 0 WHERE id = ?`).run(w.id);
+        reclaimed.push({
+          launchId: null,
+          workstreamId: null,
+          epicId: null,
+          workerId: w.id,
+          ageSeconds: null,
+          released: false,
+          clearedBusy: true,
+        });
+      }
+
+      return { reclaimed };
+    },
+
+    /**
+     * Worker finished local CLI start. Bind attempt like local scheduler would.
+     * Known failure → failLaunch (release for retry). Missing runRef → reconcile unknown.
+     */
+    completeRemoteLaunch(id, result = {}, { workerId = null } = {}) {
+      const row = db.prepare("SELECT * FROM remote_launches WHERE id = ?").get(id);
+      if (!row) throw Object.assign(new Error("not found"), { status: 404 });
+      if (row.state === "done" || row.state === "failed") {
+        return { launch: serializeRemoteLaunch(row), duplicate: true };
+      }
+      // Fence: only the current claim holder may report a result.
+      if (row.state !== "claimed") {
+        throw Object.assign(new Error(`launch not claimed (${row.state})`), {
+          status: 409,
+          code: "launch_not_claimed",
+        });
+      }
+      if (workerId && row.claimed_by && workerId !== row.claimed_by) {
+        throw Object.assign(new Error(`launch held by ${row.claimed_by}`), {
+          status: 409,
+          code: "stale_worker",
+        });
+      }
+      const ts = now();
+      const correlationId = row.correlation_id;
+      let bind = null;
+      const obs = launchUsageObservation(orgId, row, result, ts);
+      if (obs) {
+        try {
+          this.recordUsage(obs); // idempotent per launch (external event id)
+        } catch (err) {
+          // Accounting must never block completing a run; surface it on the timeline.
+          appendEvent({
+            orgId,
+            epicId: row.epic_id,
+            workstreamId: row.workstream_id,
+            type: "usage_rejected",
+            payload: { summary: `usage not recorded: ${err.message}`, launchId: row.id },
+          });
+        }
+      }
+
+      if (result && result.ok === false) {
+        bind = this.failLaunch(correlationId, {
+          code: result.code || "launch_failed",
+          message: result.message || result.error || "remote launch failed",
+        });
+        db.prepare(
+          `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ?`
+        ).run(JSON.stringify(result), ts, id);
+      } else if (!result?.runRef) {
+        bind = this.reconcileLaunch(correlationId);
+        db.prepare(
+          `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ?`
+        ).run(JSON.stringify({ ...result, code: "E12" }), ts, id);
+      } else {
+        bind = this.reconcileLaunch(correlationId, {
+          discoveredRunRef: result.runRef,
+        });
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(row.workstream_id);
+        const approved = this.getApprovedPlan(row.epic_id);
+        const planDigest = approved?.digest || null;
+        this.bindSession({
+          workstreamId: row.workstream_id,
+          agentId: workerId || row.claimed_by || "remote-worker",
+          sessionRef: result.sessionRef || result.runRef,
+          planDigest,
+          manifestDigest: result.manifestDigest || null,
+        });
+        const terminal =
+          result.state === "terminal" ||
+          result.finished === true ||
+          result.state == null; // fire-and-forget CLIs omit ongoing session state
+        if (planDigest && !terminal) {
+          this.saveCheckpoint(row.workstream_id, {
+            planDigest,
+            sessionRef: result.sessionRef || result.runRef,
+            runRef: result.runRef,
+            model: result.model || null,
+            nextAction: "continue",
+            workerId: workerId || row.claimed_by || null,
+          });
+        }
+        appendEvent({
+          orgId,
+          epicId: row.epic_id,
+          workstreamId: row.workstream_id,
+          type: "progress",
+          payload: {
+            summary: `Remote launch bound for ${ws?.key || row.workstream_id}`,
+            runRef: result.runRef,
+            model: result.model || null,
+            workerId: workerId || row.claimed_by || null,
+          },
+        });
+        if (terminal) {
+          bind = {
+            ...bind,
+            finished: this.finishTerminalAttempt(row.workstream_id, {
+              runRef: result.runRef,
+              model: result.model || null,
+              actor: workerId || row.claimed_by || "remote-worker",
+              summary: `Remote attempt finished for ${ws?.key || row.workstream_id}`,
+              prRef: result.prRef || null,
+              branch: result.branch || null,
+            }),
+          };
+          // Reviewer verdict: target comes from the plane-authored intent, not the worker.
+          const intent = parseJson(row.intent_json, {});
+          const targetId = intent?.reviewTarget?.workstreamId;
+          const v = result.review?.verdict;
+          if (targetId && (v === "approve" || v === "request_changes")) {
+            bind.review = this.applyReviewVerdict({
+              reviewerWorkstreamId: row.workstream_id,
+              targetWorkstreamId: targetId,
+              verdict: v,
+              summary: result.review.summary,
+              findings: result.review.findings,
+              headSha: result.review.headSha,
+              prRef: intent.reviewTarget.prRef,
+              published: result.review.published || null,
+            });
+          }
+        }
+        db.prepare(
+          `UPDATE remote_launches SET state = 'done', result_json = ?, updated_at = ? WHERE id = ?`
+        ).run(JSON.stringify(result), ts, id);
+      }
+
+      if (workerId || row.claimed_by) {
+        db.prepare(
+          `UPDATE worker_heartbeats SET busy = 0, last_seen_at = ? WHERE id = ?`
+        ).run(ts, workerId || row.claimed_by);
+      }
+
+      return {
+        launch: serializeRemoteLaunch(
+          db.prepare("SELECT * FROM remote_launches WHERE id = ?").get(id)
+        ),
+        bind,
+        duplicate: false,
+      };
+    },
+
+    close() {
+      db.close();
+    },
+  };
+}
+
+function serializeWorkerHeartbeat(row) {
+  return {
+    id: row.id,
+    capabilities: parseJson(row.capabilities_json, []),
+    busy: Boolean(row.busy),
+    lastSeenAt: row.last_seen_at,
+    meta: parseJson(row.meta_json, {}),
+  };
+}
+
+function serializeRemoteLaunch(row) {
+  return {
+    id: row.id,
+    workstreamId: row.workstream_id,
+    epicId: row.epic_id,
+    correlationId: row.correlation_id,
+    leaseId: row.lease_id,
+    attemptId: row.attempt_id,
+    state: row.state,
+    intent: parseJson(row.intent_json, {}),
+    claimedBy: row.claimed_by,
+    claimedAt: row.claimed_at,
+    heartbeatAt: row.heartbeat_at || null,
+    result: row.result_json ? parseJson(row.result_json, null) : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function seedIfEmpty(db, orgId, orgName, policy) {
+  const existing = db.prepare("SELECT id FROM organizations WHERE id = ?").get(orgId);
+  if (existing) return;
+  withTransaction(db, () => {
+    const ts = now();
+    db.prepare(
+      `INSERT INTO organizations(id, name, created_at) VALUES (?, ?, ?)`
+    ).run(orgId, orgName, ts);
+    ensureRepo(db, orgId, "local/sandbox");
+    db.prepare(
+      `INSERT INTO agents(id, org_id, role, display_name, status) VALUES (?, ?, ?, ?, ?)`
+    ).run("agent_backend", orgId, "backend", "Backend Engineer", "idle");
+    db.prepare(
+      `INSERT INTO agents(id, org_id, role, display_name, status) VALUES (?, ?, ?, ?, ?)`
+    ).run("agent_frontend", orgId, "frontend", "Frontend Engineer", "idle");
+    db.prepare(
+      `INSERT INTO agents(id, org_id, role, display_name, status) VALUES (?, ?, ?, ?, ?)`
+    ).run("agent_coordinator", orgId, "coordinator", "Coordinator", "idle");
+    const micros = Math.round((policy.monthlyMeteredCapUsd || 50) * 1_000_000);
+    db.prepare(
+      `INSERT INTO budget_ledger(org_id, metered_remaining_micros, unknown_exposure_micros, updated_at)
+       VALUES (?, ?, 0, ?)`
+    ).run(orgId, micros, ts);
+  });
+}
+
+function isAgentActor(actor = "") {
+  const a = String(actor || "").toLowerCase();
+  return a.startsWith("agent") || a.includes("agent:");
+}
+
+function insertLesson(
+  db,
+  {
+    orgId,
+    epicId = null,
+    workstreamId = null,
+    kind = "note",
+    summary,
+    evidence = {},
+    ruleVersion = "2026-12-01.proposed",
+  }
+) {
+  if (!summary) {
+    throw Object.assign(new Error("lesson summary required"), { status: 400 });
+  }
+  const id = newId("les");
+  const ts = now();
+  db.prepare(
+    `INSERT INTO lessons(id, org_id, epic_id, workstream_id, kind, summary, evidence_json, rule_version, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    orgId,
+    epicId,
+    workstreamId,
+    kind,
+    summary,
+    JSON.stringify(evidence),
+    ruleVersion,
+    ts
+  );
+  return { id, kind, summary, createdAt: ts };
+}
+
+function ensureRepo(db, orgId, fullName) {
+  const found = db
+    .prepare("SELECT * FROM repositories WHERE org_id = ? AND full_name = ?")
+    .get(orgId, fullName);
+  if (found) return found;
+  const id = newId("repo");
+  db.prepare(
+    `INSERT INTO repositories(id, org_id, full_name, allowlisted) VALUES (?, ?, ?, 1)`
+  ).run(id, orgId, fullName);
+  return db.prepare("SELECT * FROM repositories WHERE id = ?").get(id);
+}
+
+function serializeEpic(e) {
+  return {
+    id: e.id,
+    orgId: e.org_id,
+    repoId: e.repo_id,
+    repo: e.repo,
+    title: e.title,
+    objective: e.objective,
+    state: e.state,
+    githubIssueRef: e.github_issue_ref,
+    createdAt: e.created_at,
+    updatedAt: e.updated_at,
+  };
+}
+
+function serializeWorkstream(w) {
+  return {
+    id: w.id,
+    epicId: w.epic_id,
+    key: w.key,
+    title: w.title,
+    role: w.role,
+    state: w.state,
+    status: w.state,
+    agentId: w.agent_id,
+    scopeGlobs: parseJson(w.scope_globs, []),
+    baseSha: w.base_sha,
+    branch: w.branch,
+    prRef: w.pr_ref,
+    githubIssueRef: w.github_issue_ref || null,
+    githubIssueUrl: w.github_issue_url || null,
+    fenceToken: w.fence_token,
+    version: w.version,
+    createdAt: w.created_at,
+    updatedAt: w.updated_at,
+  };
+}
+
+/** Workstream + live claim/attempt/session/checkpoint for console operators. */
+function serializeWorkstreamDetailed(db, w) {
+  const base = serializeWorkstream(w);
+  const lease = db
+    .prepare("SELECT * FROM leases WHERE workstream_id = ?")
+    .get(w.id);
+  const attempt = db
+    .prepare(
+      `SELECT * FROM attempts WHERE workstream_id = ? ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(w.id);
+  const session = db
+    .prepare(
+      `SELECT * FROM session_bindings WHERE workstream_id = ? AND status = 'active'
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(w.id);
+  const checkpoint = db
+    .prepare(
+      `SELECT * FROM checkpoints WHERE workstream_id = ? ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(w.id);
+  const cp = checkpoint ? parseJson(checkpoint.payload_json, {}) : null;
+  return {
+    ...base,
+    lease: lease
+      ? {
+          id: lease.id,
+          holder: lease.holder,
+          expiresAt: lease.expires_at,
+          fenceToken: lease.fence_token,
+        }
+      : null,
+    attempt: attempt
+      ? {
+          id: attempt.id,
+          state: attempt.state,
+          correlationId: attempt.correlation_id,
+          runRef: attempt.external_run_ref,
+          updatedAt: attempt.updated_at,
+        }
+      : null,
+    session: session
+      ? {
+          id: session.id,
+          sessionRef: session.session_ref,
+          agentId: session.agent_id,
+          status: session.status,
+        }
+      : null,
+    checkpoint: cp
+      ? {
+          model: cp.model || null,
+          runRef: cp.runRef || null,
+          sessionRef: cp.sessionRef || null,
+          nextAction: cp.nextAction || null,
+          savedAt: cp.savedAt || checkpoint.created_at,
+        }
+      : null,
+  };
+}
+
+function repoMatches(repo, repos) {
+  if (!Array.isArray(repos) || !repo) return true;
+  return repos.includes(repo) || repos.includes(`*/${String(repo).split("/").pop()}`);
+}
+
+function normalizeScope(globs) {
+  return [...new Set((globs || []).map((g) => String(g).trim()).filter(Boolean))];
+}
+
+/**
+ * An edge is met when its upstream is merged. A reviewer waits only for the run it
+ * reviews to finish (its PR is what gets reviewed), and an upstream that finished
+ * with nothing to merge (no PR: research/no-change) counts as met. condition
+ * "completed" opts any edge into finish-only.
+ */
+function hasUnmetDependencies(db, workstreamId) {
+  const to = db.prepare("SELECT role FROM workstreams WHERE id = ?").get(workstreamId);
+  const reviewer = String(to?.role || "").toLowerCase() === "reviewer";
+  const edges = db
+    .prepare(
+      `SELECT w.state, w.pr_ref, w.role, d.condition FROM dependency_edges d
+       JOIN workstreams w ON w.id = d.from_workstream_id
+       WHERE d.to_workstream_id = ?`
+    )
+    .all(workstreamId);
+  const finished = new Set([WorkstreamState.completed, WorkstreamState.review, WorkstreamState.awaiting_merge]);
+  return edges.some((e) => {
+    if (e.state === WorkstreamState.merged) return false;
+    if (!finished.has(e.state)) return true;
+    if (reviewer || e.condition === "completed") return false;
+    // An implementer must land its work; finishing without a PR means it produced nothing.
+    if (String(e.role || "").toLowerCase() === "implementer") return true;
+    return Boolean(e.pr_ref); // research/no-change streams with no PR have nothing to merge
+  });
+}
+
+/**
+ * True when every implementer (non-reviewer) stream from the latest approved plan is merged.
+ */
+/** Subscription plans bill a fixed fee; metered/API routes bill per token. */
+export function billingModeForProvider(provider) {
+  const p = String(provider || "").toLowerCase();
+  if (!p) return "unknown";
+  if (/metered|api reserve|overflow|bedrock|ergo/.test(p)) return "metered";
+  if (/pro\b|plus\b|\bgo\b|subscription|max\b/.test(p)) return "subscription";
+  return "unknown";
+}
+
+/**
+ * Usage ledger entry for one remote launch (contract: usage-observation.schema.json).
+ * Unknown stays null, never zero. A subscription run's reported price is an
+ * API-equivalent estimate, never cash; only metered routes carry an actual charge.
+ */
+export function launchUsageObservation(orgId, row, result, ts) {
+  const u = result?.usage;
+  if (!u || typeof u !== "object") return null;
+  const intent = parseJson(row.intent_json, {});
+  const billingMode = billingModeForProvider(intent.provider);
+  const num = (v) => (v == null || Number.isNaN(Number(v)) ? null : Math.trunc(Number(v)));
+  const reported = num(u.reportedCostMicros ?? u.actualChargeMicros);
+  const role = String(intent.role || "").toLowerCase();
+  return {
+    schemaVersion: 1,
+    orgId,
+    source: u.source || "worker",
+    externalEventId: `launch:${row.id}`,
+    attemptId: row.correlation_id || row.id,
+    scope: "run",
+    accountRef: intent.provider || "unknown",
+    modelId: result.model || intent.model || null,
+    epoch: row.id,
+    sequence: 0,
+    mode: "delta",
+    inputTotal: num(u.inputTotal),
+    uncachedInput: num(u.uncachedInput),
+    cacheRead: num(u.cacheRead),
+    cacheWriteByTtl: u.cacheWrite == null ? null : { unknown: num(u.cacheWrite) },
+    output: num(u.output),
+    reasoningSubset: num(u.reasoningSubset),
+    usageClass: role === "reviewer" ? "review" : role ? "work" : "unknown",
+    actualChargeMicros: billingMode === "metered" ? reported : null,
+    estimatedChargeMicros: reported,
+    currency: "USD",
+    provenance: u.provenance || "worker-result",
+    confidence: u.confidence || (u.inputTotal == null ? "partial" : "reported"),
+    observedAt: ts,
+    // SEOS attribution (beyond the contract minimum)
+    billingMode,
+    launchId: row.id,
+    epicId: row.epic_id,
+    workstreamId: row.workstream_id,
+    workstreamKey: intent.workstreamKey || null,
+    role: role || null,
+    provider: intent.provider || null,
+    outcome: result.ok === false ? result.code || "failed" : "ok",
+  };
+}
+
+function detectMilestoneComplete(db, epicId) {
+  const row = db
+    .prepare(
+      `SELECT plan_json, digest FROM plan_revisions WHERE epic_id = ? AND approved = 1
+       ORDER BY revision DESC LIMIT 1`
+    )
+    .get(epicId);
+  if (!row) return { complete: false };
+  const plan = parseJson(row.plan_json, {});
+  const milestone = plan?.seed?.milestone || null;
+  const implKeys = (plan.workstreams || [])
+    .filter((w) => w.role !== "reviewer")
+    .map((w) => w.key);
+  if (!implKeys.length) return { complete: false, milestone, digest: row.digest };
+  const states = db
+    .prepare(`SELECT key, state, role FROM workstreams WHERE epic_id = ?`)
+    .all(epicId);
+  const byKey = new Map(states.map((s) => [s.key, s]));
+  const complete = implKeys.every((k) => {
+    const s = byKey.get(k);
+    return s && s.state === WorkstreamState.merged;
+  });
+  return { complete, milestone, digest: row.digest, implKeys };
+}
+
+function unlockDependents(db, appendEvent, orgId, ws, ts, reasonLabel) {
+  const dependents = db
+    .prepare(
+      `SELECT w.* FROM dependency_edges d
+       JOIN workstreams w ON w.id = d.to_workstream_id
+       WHERE d.from_workstream_id = ?`
+    )
+    .all(ws.id);
+  const unlocked = [];
+  for (const dep of dependents) {
+    if (dep.state === WorkstreamState.blocked_dependency && !hasUnmetDependencies(db, dep.id)) {
+      db.prepare(`UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`).run(
+        WorkstreamState.ready,
+        ts,
+        dep.id
+      );
+      unlocked.push(dep.id);
+      appendEvent({
+        orgId,
+        epicId: dep.epic_id,
+        workstreamId: dep.id,
+        type: "unblocked",
+        payload: { summary: `${dep.key} unblocked after ${ws.key} ${reasonLabel}` },
+      });
+    }
+  }
+  return unlocked;
+}
+
+function validatePlanDag(plan) {
+  if (!plan?.workstreams?.length) {
+    throw Object.assign(new Error("plan.workstreams required"), { status: 400 });
+  }
+  const keys = new Set(plan.workstreams.map((w) => w.key));
+  const indeg = Object.fromEntries([...keys].map((k) => [k, 0]));
+  const adj = Object.fromEntries([...keys].map((k) => [k, []]));
+  for (const edge of plan.dependencies || []) {
+    if (!keys.has(edge.from) || !keys.has(edge.to)) {
+      throw Object.assign(new Error("dependency references unknown workstream"), {
+        status: 400,
+      });
+    }
+    adj[edge.from].push(edge.to);
+    indeg[edge.to] += 1;
+  }
+  const q = Object.keys(indeg).filter((k) => indeg[k] === 0);
+  let seen = 0;
+  while (q.length) {
+    const n = q.shift();
+    seen += 1;
+    for (const m of adj[n]) {
+      indeg[m] -= 1;
+      if (indeg[m] === 0) q.push(m);
+    }
+  }
+  if (seen !== keys.size) {
+    throw Object.assign(new Error("plan dependencies must be acyclic"), { status: 400 });
+  }
+}

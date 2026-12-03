@@ -1,0 +1,60 @@
+{
+  "note": "Synthetic decision cases; all unspecified gates assumed satisfied, no real account IDs or rates.",
+  "cases": [
+    {
+      "id": "affinity",
+      "currentExpectedUsd": 1,
+      "coldAlternativeExpectedUsd": 0.85,
+      "expected": "retain_current",
+      "reason": "savings below 20%"
+    },
+    {
+      "id": "economical-switch",
+      "currentExpectedUsd": 1,
+      "coldAlternativeExpectedUsd": 0.6,
+      "expected": "eligible_switch_after_checkpoint",
+      "reason": "both thresholds met, old writer stopped"
+    },
+    {
+      "id": "risk-over-affinity",
+      "currentWarm": true,
+      "currentRoleAllowed": false,
+      "alternativeAllowed": true,
+      "expected": "reject_current"
+    },
+    {
+      "id": "cold-reserve",
+      "warmExpectedUsd": 0.5,
+      "coldWorstCaseUsd": 3,
+      "remainingUsd": 2,
+      "expected": "deny_metered"
+    },
+    {
+      "id": "unknown-quota",
+      "quotaConfidence": "unknown",
+      "paidAllowed": false,
+      "noOtherRoute": true,
+      "expected": "park"
+    },
+    {
+      "id": "parked-warming",
+      "state": "waiting_dependency",
+      "warmingEnabled": true,
+      "expected": "zero_inference"
+    },
+    {
+      "id": "duplicate-wake",
+      "events": [
+        "evt1",
+        "evt1"
+      ],
+      "expectedLogicalWakes": 1
+    },
+    {
+      "id": "required-contract-change",
+      "sessionCompatible": false,
+      "newPlanApproved": false,
+      "expected": "block_pending_approval"
+    }
+  ]
+}

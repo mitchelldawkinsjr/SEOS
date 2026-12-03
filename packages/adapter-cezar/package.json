@@ -1,0 +1,14 @@
+{
+  "name": "@seos/adapter-cezar",
+  "version": "2.0.0-0",
+  "description": "SEOS V2 Cezar adapter stub — live probes blocked until A0 pin",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

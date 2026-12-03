@@ -1,0 +1,27 @@
+{
+  "name": "@seos/it-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SEOS ↔ It (itcan.do) operator boards — page ids, HTML scaffold, publish CLI",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "bin": {
+    "seos-it": "./src/cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mitchelldawkinsjr/SEOS.git",
+    "directory": "packages/it-bridge"
+  }
+}

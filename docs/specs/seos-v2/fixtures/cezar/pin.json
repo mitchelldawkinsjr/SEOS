@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "pinnedAt": "2026-12-01",
+  "npm": "cezar-run@0.20.0",
+  "releaseUrl": "https://github.com/open-mercato/cezar/releases/tag/v0.20.0",
+  "commit": "2e6b2fd53c779f03d99cb81ffe0c579a53102ae3",
+  "apiPrefix": "/api/v1",
+  "docs": "https://github.com/open-mercato/cezar/blob/v0.20.0/docs/reference.md",
+  "license": "MIT",
+  "notes": "ADR 0002. Live cockpit not required for pin lock; SEOS_V2_MODE stays opencode until matrix GO."
+}

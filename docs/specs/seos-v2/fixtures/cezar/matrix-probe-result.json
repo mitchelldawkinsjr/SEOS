@@ -1,0 +1,306 @@
+{
+  "schemaVersion": 2,
+  "probedAt": "2026-12-02T07:22:37.738Z",
+  "pin": {
+    "npm": "cezar-run@0.20.0",
+    "releaseUrl": "https://github.com/open-mercato/cezar/releases/tag/v0.20.0",
+    "commit": "2e6b2fd53c779f03d99cb81ffe0c579a53102ae3",
+    "apiPrefix": "/api/v1",
+    "docs": "https://github.com/open-mercato/cezar/blob/v0.20.0/docs/reference.md"
+  },
+  "baseUrl": "http://127.0.0.1:4321",
+  "correlationStore": "/tmp/cezar-corr-probe2.json",
+  "health": {
+    "version": "0.20.0",
+    "runtimeId": "3d63d446-1dcc-41a0-8bd3-65757e9d8f70",
+    "repoRoot": "repo",
+    "repo": {
+      "root": "/repo",
+      "branch": "master"
+    },
+    "checks": [
+      {
+        "name": "claude",
+        "available": true,
+        "version": "2.1.334 (Claude Code)",
+        "hint": "if not authenticated, run `claude` once and log in"
+      },
+      {
+        "name": "codex",
+        "available": true,
+        "version": "codex-cli 0.173.0",
+        "hint": "if not authenticated, run `codex` once and log in"
+      },
+      {
+        "name": "opencode",
+        "available": true,
+        "version": "opencode v2.3.0",
+        "hint": "if no provider is configured, run `opencode` once to set one up"
+      },
+      {
+        "name": "cursor",
+        "available": false,
+        "hint": "optional: install the Cursor CLI (curl https://cursor.com/install -fsS | bash) and run `agent login`"
+      },
+      {
+        "name": "pi",
+        "available": false,
+        "hint": "optional: install the pi CLI and log in to use the pi runner"
+      },
+      {
+        "name": "junie",
+        "available": false,
+        "hint": "optional: install Junie (https://junie.jetbrains.com/cli) and log in to use the Junie runner"
+      },
+      {
+        "name": "antigravity",
+        "available": false,
+        "hint": "optional: install the Antigravity CLI (https://antigravity.google/docs/cli) and sign in with `agy` to use the Antigravity runner"
+      },
+      {
+        "name": "copilot",
+        "available": false,
+        "hint": "optional: install GitHub Copilot CLI (`npm i -g @github/copilot`) and run `copilot login` to use the copilot runner"
+      },
+      {
+        "name": "omp",
+        "available": false,
+        "hint": "optional: install OMP and log in to use the omp runner"
+      },
+      {
+        "name": "gemini",
+        "available": false,
+        "hint": "optional: install Gemini CLI (npm i -g @google/gemini-cli) to use the Gemini runner. Gemini CLI needs an API key (aistudio.google.com), Vertex AI, or a Workspace/Code Assist license — personal Google sign-in no longer works for Gemini CLI."
+      },
+      {
+        "name": "kimi",
+        "available": false,
+        "hint": "optional: install Kimi Code (https://moonshotai.github.io/kimi-code/) and run `kimi login` to use the Kimi runner"
+      },
+      {
+        "name": "gh",
+        "available": false,
+        "hint": "install the GitHub CLI and run `gh auth login` (only needed for PR creation)"
+      },
+      {
+        "name": "git",
+        "available": true,
+        "version": "git version 2.39.5"
+      }
+    ],
+    "defaultRunner": "claude",
+    "forge": null,
+    "capabilities": {
+      "localHandoff": false,
+      "terminal": true,
+      "designMode": false,
+      "followups": false,
+      "singleProject": false,
+      "automations": true,
+      "managers": true,
+      "managerSystemNotifications": false,
+      "webhooks": false,
+      "dispatch": false,
+      "tokenMetrics": true,
+      "tokenUsageMetrics": true,
+      "costMetrics": true
+    },
+    "projects": [
+      {
+        "id": "repo",
+        "name": "repo"
+      }
+    ],
+    "bootProject": "repo",
+    "disk": {
+      "freeBytes": 219043332096,
+      "totalBytes": 414464344064,
+      "level": "ok"
+    }
+  },
+  "matrixApiGo": false,
+  "modeFlipReady": false,
+  "matrixGo": false,
+  "modeRecommendation": "opencode",
+  "probes": [
+    {
+      "name": "health",
+      "status": "pass",
+      "detail": "0.20.0"
+    },
+    {
+      "name": "idempotent_start_seos",
+      "status": "pass",
+      "detail": {
+        "start1": {
+          "ok": true,
+          "runRef": "37469d65-f6f9-427b-bad2-31c0d396bead",
+          "sessionRef": null,
+          "correlationId": "probe_1796196146815",
+          "model": "opencode",
+          "status": "queued",
+          "pin": {
+            "npm": "cezar-run@0.20.0",
+            "releaseUrl": "https://github.com/open-mercato/cezar/releases/tag/v0.20.0",
+            "commit": "2e6b2fd53c779f03d99cb81ffe0c579a53102ae3",
+            "apiPrefix": "/api/v1",
+            "docs": "https://github.com/open-mercato/cezar/blob/v0.20.0/docs/reference.md"
+          }
+        },
+        "start2": {
+          "ok": true,
+          "runRef": "37469d65-f6f9-427b-bad2-31c0d396bead",
+          "sessionRef": null,
+          "correlationId": "probe_1796196146815",
+          "model": "opencode",
+          "status": "queued",
+          "pin": {
+            "npm": "cezar-run@0.20.0",
+            "releaseUrl": "https://github.com/open-mercato/cezar/releases/tag/v0.20.0",
+            "commit": "2e6b2fd53c779f03d99cb81ffe0c579a53102ae3",
+            "apiPrefix": "/api/v1",
+            "docs": "https://github.com/open-mercato/cezar/blob/v0.20.0/docs/reference.md"
+          },
+          "updatedAt": "2026-12-02T07:22:26.845Z",
+          "reused": true
+        }
+      }
+    },
+    {
+      "name": "lookup_by_correlation_seos",
+      "status": "pass",
+      "detail": {
+        "note": "SEOS durable ledger; missing → E12 fail-closed",
+        "lookedKnown": {
+          "ok": true,
+          "runRef": "37469d65-f6f9-427b-bad2-31c0d396bead",
+          "sessionRef": null,
+          "correlationId": "probe_1796196146815",
+          "model": "opencode",
+          "status": "queued",
+          "pin": {
+            "npm": "cezar-run@0.20.0",
+            "releaseUrl": "https://github.com/open-mercato/cezar/releases/tag/v0.20.0",
+            "commit": "2e6b2fd53c779f03d99cb81ffe0c579a53102ae3",
+            "apiPrefix": "/api/v1",
+            "docs": "https://github.com/open-mercato/cezar/blob/v0.20.0/docs/reference.md"
+          },
+          "updatedAt": "2026-12-02T07:22:26.845Z"
+        },
+        "lookedMissing": {
+          "ok": false,
+          "code": "not_found",
+          "pin": {
+            "npm": "cezar-run@0.20.0",
+            "releaseUrl": "https://github.com/open-mercato/cezar/releases/tag/v0.20.0",
+            "commit": "2e6b2fd53c779f03d99cb81ffe0c579a53102ae3",
+            "apiPrefix": "/api/v1",
+            "docs": "https://github.com/open-mercato/cezar/blob/v0.20.0/docs/reference.md"
+          },
+          "e12": true
+        }
+      }
+    },
+    {
+      "name": "idempotent_start_upstream",
+      "status": "known_limitation",
+      "detail": {
+        "note": "v0.20.0 accepts correlationId but creates a new run — SEOS must never blind-retry",
+        "clientRun": "37469d65-f6f9-427b-bad2-31c0d396bead",
+        "upstreamRun": null
+      }
+    },
+    {
+      "name": "cancel",
+      "status": "pass",
+      "detail": {
+        "cancelled": {
+          "ok": true,
+          "pin": {
+            "npm": "cezar-run@0.20.0",
+            "releaseUrl": "https://github.com/open-mercato/cezar/releases/tag/v0.20.0",
+            "commit": "2e6b2fd53c779f03d99cb81ffe0c579a53102ae3",
+            "apiPrefix": "/api/v1",
+            "docs": "https://github.com/open-mercato/cezar/blob/v0.20.0/docs/reference.md"
+          }
+        },
+        "status": "cancelled"
+      }
+    },
+    {
+      "name": "usage_breakdown",
+      "status": "pass",
+      "detail": {
+        "note": "run may still be queued; fields mapped with cache unknown",
+        "usage": {
+          "inputTokens": null,
+          "outputTokens": null,
+          "tokensUsed": 0,
+          "costUsd": null,
+          "cacheReadTokens": null,
+          "cacheWriteTokens": null,
+          "cacheConfidence": "unknown",
+          "process": null,
+          "liveUsage": null
+        }
+      }
+    },
+    {
+      "name": "native_inbox_or_message",
+      "status": "fail",
+      "detail": {
+        "msg": {
+          "ok": false,
+          "code": "http_error",
+          "unsupported": true,
+          "message": "Cezar sendMessage blocked (pin cezar-run@0.20.0; set CEZAR_BASE_URL + SEOS_V2_CEZAR_LIVE=1)",
+          "pin": {
+            "npm": "cezar-run@0.20.0",
+            "releaseUrl": "https://github.com/open-mercato/cezar/releases/tag/v0.20.0",
+            "commit": "2e6b2fd53c779f03d99cb81ffe0c579a53102ae3",
+            "apiPrefix": "/api/v1",
+            "docs": "https://github.com/open-mercato/cezar/blob/v0.20.0/docs/reference.md"
+          }
+        },
+        "note": "POST /runs/:id/messages; CEZ_DISPATCH=0 so native child inbox not exercised"
+      }
+    },
+    {
+      "name": "compaction_warming",
+      "status": "pass",
+      "detail": {
+        "note": "No SEOS warming enablement; Cezar compaction is backend-driven continue, not idle paid warming",
+        "seosWarmingDefault": "OFF"
+      }
+    },
+    {
+      "name": "auth_sandbox",
+      "status": "pass",
+      "detail": {
+        "note": "Cockpit has no built-in auth; SEOS deploys it on the internal compose network only",
+        "bind": "docker-internal",
+        "dryRun": "0"
+      }
+    },
+    {
+      "name": "worktree_ownership",
+      "status": "pass",
+      "detail": {
+        "worktreePath": "/repo/.ai/cezar/worktrees/37469d65-f6f9-427b-bad2-31c0d396bead",
+        "branch": "cez/37469d65",
+        "status": "failed"
+      }
+    },
+    {
+      "name": "non_dry_cockpit",
+      "status": "pass",
+      "detail": {
+        "note": "non-dry cockpit; mode flip eligible if matrixApiGo",
+        "CEZ_DRY_RUN": "0"
+      }
+    }
+  ],
+  "failures": [
+    "native_inbox_or_message"
+  ]
+}

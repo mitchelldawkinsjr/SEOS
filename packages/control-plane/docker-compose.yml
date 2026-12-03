@@ -20,6 +20,9 @@ services:
       CURSOR_API_KEY: ${CURSOR_API_KEY:-}
       GH_TOKEN: ${GH_TOKEN:-}
       WORKER_STALE_SECONDS: ${WORKER_STALE_SECONDS:-90}
+      SEOS_V2_ENABLED: ${SEOS_V2_ENABLED:-1}
+      SEOS_V2_MODE: ${SEOS_V2_MODE:-mock}
+      SEOS_V2_DB: ${SEOS_V2_DB:-/data/seos-v2.sqlite}
     volumes:
       - ./data:/data
     healthcheck:

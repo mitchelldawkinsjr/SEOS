@@ -9,16 +9,28 @@
   },
   "scripts": {
     "start": "node src/server.mjs",
-    "test": "node --test test/*.test.mjs"
+    "start:v2": "SEOS_V2_ENABLED=1 SEOS_V2_MODE=mock CONTROL_PLANE_TOKEN=dev node src/server.mjs",
+    "test": "node --test test/*.test.mjs test/v2/*.test.mjs"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
-    "@cursor/sdk": "^1.0.18"
+    "@cursor/sdk": "^1.0.18",
+    "@seos/adapter-mock": "*",
+    "@seos/adapter-opencode": "*",
+    "@seos/adapter-claude": "*",
+    "@seos/adapter-codex": "*",
+    "@seos/core": "*",
+    "@seos/economics": "*",
+    "@seos/execution-contracts": "*",
+    "@seos/github-adapter": "*",
+    "@seos/validation": "*",
+    "better-sqlite3": "^11.10.0"
   },
   "files": [
     "src",
+    "migrations",
     "docker-compose.yml",
     "Dockerfile",
     ".env.example",

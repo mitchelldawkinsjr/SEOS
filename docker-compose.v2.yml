@@ -1,0 +1,122 @@
+# SEOS V2 control plane (OpenCode sandbox runtime; Bedrock OFF)
+name: seos-v2
+
+services:
+  # Private Cezar cockpit (pin 0.20.0). Internal network only — no public ports.
+  cezar:
+    build:
+      context: ./packages/adapter-cezar
+      dockerfile: Dockerfile
+    container_name: seos-v2-cezar
+    restart: unless-stopped
+    environment:
+      CEZ_DRY_RUN: ${CEZ_DRY_RUN:-1}
+      CEZ_NO_BANNER: "1"
+      CEZ_DISPATCH: "0"
+      CEZ_REMOTE: "1"
+      # Terminal/UI capability for live session feel (1 when non-dry).
+      CEZ_TERMINAL: ${CEZ_TERMINAL:-0}
+      HOME: /opencode-home
+      XDG_CONFIG_HOME: /opencode-home/.config
+      XDG_DATA_HOME: /opencode-home/.local/share
+      CLAUDE_CONFIG_DIR: /claude-home
+      CODEX_HOME: /codex-home
+    volumes:
+      - ${SEOS_OPENCODE_HOME:-./.opencode-home}:/opencode-home
+      - ${SEOS_CLAUDE_HOME:-./.claude-home}:/claude-home
+      - ${SEOS_CODEX_HOME:-./.codex-home}:/codex-home
+    # Loopback publish for host-side matrix probes / SSH tunnel only (not world-reachable).
+    ports:
+      - "127.0.0.1:${CEZAR_HOST_PORT:-4321}:4321"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4321/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+
+  control-plane:
+    build:
+      context: .
+      dockerfile: packages/control-plane/Dockerfile.v2
+    container_name: seos-v2-control-plane
+    restart: unless-stopped
+    depends_on:
+      cezar:
+        condition: service_healthy
+    ports:
+      # Publish like legacy SEOS so GitHub Actions can reach it before NPM hostname exists.
+      - "${SEOS_PUBLISH_BIND:-0.0.0.0}:${SEOS_PUBLISH_PORT:-8788}:8787"
+    environment:
+      PORT: "8787"
+      SEOS_DATA_DIR: /data
+      CONTROL_PLANE_TOKEN: ${CONTROL_PLANE_TOKEN:-dev}
+      SEOS_V2_ENABLED: "1"
+      SEOS_V2_MODE: ${SEOS_V2_MODE:-opencode}
+      SEOS_V2_OPENCODE_LIVE: ${SEOS_V2_OPENCODE_LIVE:-0}
+      SEOS_V2_CLAUDE_LIVE: ${SEOS_V2_CLAUDE_LIVE:-0}
+      SEOS_V2_CODEX_LIVE: ${SEOS_V2_CODEX_LIVE:-0}
+      SEOS_V2_GITHUB_LIVE: ${SEOS_V2_GITHUB_LIVE:-0}
+      SEOS_V2_CEZAR_LIVE: ${SEOS_V2_CEZAR_LIVE:-1}
+      SEOS_GITHUB_OWNER: ${SEOS_GITHUB_OWNER:-mitchelldawkinsjr}
+      SEOS_V2_GITHUB_PROJECT_OWNER: ${SEOS_V2_GITHUB_PROJECT_OWNER:-mitchelldawkinsjr}
+      SEOS_V2_GITHUB_PROJECT_NUMBER: ${SEOS_V2_GITHUB_PROJECT_NUMBER:-3}
+      CEZAR_BASE_URL: ${CEZAR_BASE_URL:-http://cezar:4321}
+      CEZAR_CORRELATION_STORE: ${CEZAR_CORRELATION_STORE:-/data/cezar-correlation.json}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GH_TOKEN: ${GH_TOKEN:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      SEOS_SLACK_WEBHOOK_URL: ${SEOS_SLACK_WEBHOOK_URL:-}
+      SEOS_V2_SLACK_EVENTS: ${SEOS_V2_SLACK_EVENTS:-}
+      SEOS_V2_CONSOLE_URL: ${SEOS_V2_CONSOLE_URL:-}
+      SEOS_V2_MILESTONE_AUTO_APPROVE: ${SEOS_V2_MILESTONE_AUTO_APPROVE:-0}
+      SEOS_V2_DB: /data/seos-v2.sqlite
+      SEOS_V2_SCHEDULER_AUTO: ${SEOS_V2_SCHEDULER_AUTO:-1}
+      SEOS_V2_SCHEDULER_INTERVAL_MS: ${SEOS_V2_SCHEDULER_INTERVAL_MS:-15000}
+      # local = run CLIs on VPS; remote = queue for attached Mac/Linux worker
+      SEOS_V2_EXECUTION: ${SEOS_V2_EXECUTION:-remote}
+      SEOS_CORS_ORIGIN: ${SEOS_CORS_ORIGIN:-*}
+      HOME: /opencode-home
+      XDG_CONFIG_HOME: /opencode-home/.config
+      XDG_DATA_HOME: /opencode-home/.local/share
+      SEOS_OPENCODE_BIN: opencode
+      SEOS_CLAUDE_BIN: claude
+      SEOS_CODEX_BIN: codex
+      # Claude Code reads credentials from ~/.claude (mounted below).
+      CLAUDE_CONFIG_DIR: /claude-home
+      # Codex CLI reads ~/.codex (mounted below).
+      CODEX_HOME: /codex-home
+    volumes:
+      - seos-v2-data:/data
+      - ${SEOS_OPENCODE_HOME:-./.opencode-home}:/opencode-home
+      - ${SEOS_CLAUDE_HOME:-./.claude-home}:/claude-home
+      - ${SEOS_CODEX_HOME:-./.codex-home}:/codex-home
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  console:
+    build:
+      context: .
+      dockerfile: packages/console/Dockerfile
+      args:
+        VITE_API_URL: ${CONSOLE_API_URL:-http://82.25.91.63:8788}
+    container_name: seos-v2-console
+    restart: unless-stopped
+    ports:
+      - "${SEOS_CONSOLE_PUBLISH_BIND:-0.0.0.0}:${SEOS_CONSOLE_PORT:-8042}:80"
+    environment:
+      VITE_API_URL: ${CONSOLE_API_URL:-http://82.25.91.63:8788}
+      VITE_CEZAR_BASE_URL: ${VITE_CEZAR_BASE_URL:-http://127.0.0.1:4321}
+    depends_on:
+      - control-plane
+
+volumes:
+  seos-v2-data:

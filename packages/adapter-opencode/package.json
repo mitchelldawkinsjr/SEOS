@@ -1,0 +1,20 @@
+{
+  "name": "@seos/adapter-opencode",
+  "version": "2.0.0-0",
+  "description": "SEOS V2 OpenCode portability adapter (headless; paid routes default OFF)",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@seos/economics": "*"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

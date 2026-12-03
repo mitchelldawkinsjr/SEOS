@@ -1,0 +1,146 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { createOpenCodeAdapter, probeOpenCode } from "../src/index.mjs";
+
+describe("adapter-opencode", () => {
+  it("capabilities report probe and paid routes off", async () => {
+    const adapter = createOpenCodeAdapter({
+      live: false,
+      runner: async ({ args }) => {
+        if (args.includes("--version")) return { ok: true, stdout: "opencode v2.3.0\n" };
+        if (args[0] === "models") {
+          return { ok: true, stdout: "opencode/big-pickle\nopencode/flint-40b-free\n" };
+        }
+        return { ok: false, error: "unexpected" };
+      },
+    });
+    const caps = await adapter.capabilities();
+    assert.equal(caps.paidRoutesAuthorized, false);
+    assert.equal(caps.bedrockRoutesAuthorized, false);
+    assert.equal(caps.pinned.version, "opencode v2.3.0");
+    assert.equal(caps.pinned.modelCount, 2);
+  });
+
+  it("start fails closed when live disabled", async () => {
+    const adapter = createOpenCodeAdapter({ live: false });
+    const res = await adapter.start({ prompt: "hi" }, "corr_1");
+    assert.equal(res.ok, false);
+    assert.equal(res.code, "live_disabled");
+  });
+
+  it("start rejects bedrock/paid model ids even when live", async () => {
+    const adapter = createOpenCodeAdapter({
+      live: true,
+      runner: async ({ args }) => {
+        if (args.includes("--version")) return { ok: true, stdout: "opencode v2.3.0\n" };
+        if (args[0] === "models") return { ok: true, stdout: "opencode/big-pickle\n" };
+        return { ok: false, error: "should not run" };
+      },
+    });
+    const res = await adapter.start(
+      { model: "us.amazon.ergo-1.0", prompt: "hi" },
+      "corr_paid"
+    );
+    assert.equal(res.ok, false);
+    assert.ok(
+      ["paid_route_disabled", "model_not_allowlisted", "route_disabled", "route_unknown"].includes(
+        res.code
+      )
+    );
+  });
+
+  it("start denies models not admitted by capability-registry", async () => {
+    const adapter = createOpenCodeAdapter({
+      live: true,
+      registry: {
+        routes: [
+          {
+            routeId: "opencode/big-pickle",
+            modelId: "opencode/big-pickle",
+            enabled: true,
+            paid: false,
+          },
+        ],
+      },
+      runner: async ({ args }) => {
+        if (args.includes("--version")) return { ok: true, stdout: "opencode v2.3.0\n" };
+        if (args[0] === "models") {
+          return { ok: true, stdout: "opencode/big-pickle\nopencode/flint-40b-free\n" };
+        }
+        return { ok: false, error: "should not run" };
+      },
+    });
+    const denied = await adapter.start(
+      { model: "opencode/flint-40b-free", prompt: "hi" },
+      "corr_reg"
+    );
+    assert.equal(denied.ok, false);
+    assert.equal(denied.code, "route_unknown");
+  });
+
+  it("resolves DeepSeek Flash to free fallback when Go id missing", async () => {
+    const adapter = createOpenCodeAdapter({
+      live: false,
+      runner: async ({ args }) => {
+        if (args.includes("--version")) return { ok: true, stdout: "opencode v2.3.0\n" };
+        if (args[0] === "models") {
+          return { ok: true, stdout: "opencode/deepseek-v4.1-flash-free\n" };
+        }
+        return { ok: false, error: "unexpected" };
+      },
+    });
+    const resolved = await adapter.resolveModel({ label: "DeepSeek Flash" });
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.modelId, "opencode/deepseek-v4.1-flash-free");
+  });
+
+  it("start records usage from free model JSON events", async () => {
+    const adapter = createOpenCodeAdapter({
+      live: true,
+      runner: async () => ({
+        ok: true,
+        stdout: [
+          JSON.stringify({ type: "text", part: { text: "ok" } }),
+          JSON.stringify({
+            type: "step_finish",
+            part: {
+              cost: 0,
+              tokens: { input: 10, output: 1, reasoning: 0, cache: { read: 2, write: 0 } },
+            },
+          }),
+        ].join("\n"),
+      }),
+    });
+    const res = await adapter.start({ prompt: "hi", model: "opencode/big-pickle" }, "corr_ok");
+    assert.equal(res.ok, true);
+    assert.equal(res.state, "terminal");
+    assert.equal(res.usage.cacheRead, 2);
+    assert.equal(res.usage.uncachedInput, 10);
+    assert.equal(res.usage.inputTotal, 12);
+  });
+
+  it("sums usage across every step of a run", async () => {
+    const step = (input, read, output, cost) =>
+      JSON.stringify({ type: "step_finish", part: { cost, tokens: { input, output, reasoning: 1, cache: { read, write: 5 } } } });
+    const adapter = createOpenCodeAdapter({
+      live: true,
+      runner: async ({ args }) =>
+        args[0] === "run"
+          ? { ok: true, stdout: [step(100, 1000, 10, 0.01), "not json", step(50, 2000, 20, 0.02)].join("\n") }
+          : { ok: true, stdout: args[0] === "models" ? "opencode/big-pickle\n" : "1.0.0\n" },
+    });
+    const res = await adapter.start({ prompt: "hi", model: "opencode/big-pickle" }, "corr_sum");
+    assert.deepEqual(
+      [res.usage.steps, res.usage.uncachedInput, res.usage.cacheRead, res.usage.cacheWrite, res.usage.output, res.usage.reasoningSubset, res.usage.inputTotal, res.usage.reportedCostMicros],
+      [2, 150, 3000, 10, 30, 2, 3160, 30000]
+    );
+  });
+
+  it("probeOpenCode surfaces binary failure", async () => {
+    const probe = await probeOpenCode({
+      runner: async () => ({ ok: false, error: "missing" }),
+    });
+    assert.equal(probe.ok, false);
+    assert.equal(probe.verificationStatus, "failed");
+  });
+});

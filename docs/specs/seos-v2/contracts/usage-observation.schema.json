@@ -1,0 +1,174 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Normalized usage observation",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "orgId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1
+    },
+    "externalEventId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attemptId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scope": {
+      "enum": [
+        "request",
+        "turn",
+        "run",
+        "session",
+        "account"
+      ]
+    },
+    "accountRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "modelId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "epoch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "mode": {
+      "enum": [
+        "delta",
+        "cumulative"
+      ]
+    },
+    "inputTotal": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "uncachedInput": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "cacheRead": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "cacheWriteByTtl": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "output": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "reasoningSubset": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "usageClass": {
+      "enum": [
+        "work",
+        "review",
+        "coordination",
+        "compaction",
+        "warming",
+        "unknown"
+      ]
+    },
+    "actualChargeMicros": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "estimatedChargeMicros": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "currency": {
+      "const": "USD"
+    },
+    "provenance": {
+      "type": "string",
+      "minLength": 1
+    },
+    "confidence": {
+      "enum": [
+        "reported",
+        "estimated",
+        "partial",
+        "unknown"
+      ]
+    },
+    "observedAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "orgId",
+    "source",
+    "externalEventId",
+    "attemptId",
+    "scope",
+    "accountRef",
+    "modelId",
+    "epoch",
+    "sequence",
+    "mode",
+    "inputTotal",
+    "uncachedInput",
+    "cacheRead",
+    "cacheWriteByTtl",
+    "output",
+    "reasoningSubset",
+    "usageClass",
+    "actualChargeMicros",
+    "estimatedChargeMicros",
+    "currency",
+    "provenance",
+    "confidence",
+    "observedAt"
+  ]
+}
