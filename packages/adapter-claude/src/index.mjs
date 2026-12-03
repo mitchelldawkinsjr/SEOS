@@ -24,16 +24,36 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_BIN = process.env.SEOS_CLAUDE_BIN || "claude";
 
 /** Claude CLI often exits non-zero while still writing JSON with the real reason. */
+/**
+ * The final result object from `claude -p` stdout: a single JSON document
+ * (`--output-format json`) or the last `type: "result"` line of NDJSON
+ * (`--output-format stream-json`). Returns null when neither is present.
+ */
+export function parseClaudeOutput(stdout) {
+  const text = String(stdout || "").trim();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    /* NDJSON */
+  }
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const j = JSON.parse(lines[i]);
+      if (j?.type === "result") return j;
+    } catch {
+      /* not a JSON line */
+    }
+  }
+  return null;
+}
+
 export function claudeLaunchFailure(err, stdoutFallback = "") {
   const stdout = String(err?.stdout ?? stdoutFallback ?? "");
   const stderr = String(err?.stderr || "").trim();
-  let fromJson = null;
-  try {
-    const j = JSON.parse(stdout || "{}");
-    fromJson = j?.result || j?.error || j?.message || null;
-  } catch {
-    /* ignore */
-  }
+  const j = parseClaudeOutput(stdout);
+  const fromJson = j?.result || j?.error || j?.message || null;
   const message = String(fromJson || stderr || err?.message || err || "claude launch failed").slice(
     0,
     2000
@@ -125,7 +145,9 @@ export function createClaudeAdapter({
       let raw;
       try {
         const cwd = intent?.cwd || intent?.workdir || undefined;
-        const args = ["-p", prompt, "--model", resolved.modelId, "--output-format", "json"];
+        // stream-json (needs --verbose) prints each message as it happens, so the worker can tee
+        // a live transcript; the final `result` line carries the same fields as `json`.
+        const args = ["-p", prompt, "--model", resolved.modelId, "--output-format", "stream-json", "--verbose"];
         if (cwd) {
           // Worker launch in an isolated worktree: allow edits there plus bounded shell
           // (git/tests). Variadic --allowedTools must stay last so it can't eat the prompt.
@@ -152,7 +174,7 @@ export function createClaudeAdapter({
           maxBuffer: 8 * 1024 * 1024,
           env: process.env,
         });
-        raw = JSON.parse(String(stdout || "{}"));
+        raw = parseClaudeOutput(stdout) || {};
       } catch (err) {
         return claudeLaunchFailure(err);
       }

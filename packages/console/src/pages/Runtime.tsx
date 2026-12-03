@@ -21,6 +21,14 @@ type RemoteLaunchRow = {
 
 type StreamEvent = { seq: number; at?: string; kind?: string; text: string };
 
+const isFullKind = (kind?: string) => String(kind || "").endsWith(".full");
+
+/** Summary view hides `.full` twins; full view shows them plus lines that have no twin (status). */
+function inView(e: StreamEvent, full: boolean): boolean {
+  if (isFullKind(e.kind)) return full;
+  return !full || e.kind === "status";
+}
+
 function attachLine(e: StreamEvent): string | null {
   const text = String(e.text || "").trim();
   if (!text) return null;
@@ -35,8 +43,10 @@ function attachLine(e: StreamEvent): string | null {
     return null;
   }
   const clock = e.at ? String(e.at).slice(11, 19) : "";
-  const bang = e.kind === "err" ? "! " : "";
-  return `${clock ? `${clock}  ` : ""}${bang}${text}`;
+  const bang = e.kind === "err" || e.kind === "err.full" ? "! " : "";
+  const prefix = `${clock ? `${clock}  ` : ""}${bang}`;
+  // Indent continuation lines of multi-line (full view) entries under the clock.
+  return prefix + text.split("\n").join(`\n${" ".repeat(prefix.length)}`);
 }
 
 export function RuntimePage() {
@@ -46,6 +56,7 @@ export function RuntimePage() {
   const [liveAt, setLiveAt] = useState<string | null>(null);
   const [attachId, setAttachId] = useState<string | null>(null);
   const [streamLines, setStreamLines] = useState<StreamEvent[]>([]);
+  const [fullView, setFullView] = useState(false);
   const streamSeq = useRef(0);
   const streamBox = useRef<HTMLPreElement | null>(null);
 
@@ -118,7 +129,7 @@ export function RuntimePage() {
         const payload = res.data;
         const evs = Array.isArray(payload.events) ? payload.events : [];
         if (evs.length) {
-          setStreamLines((prev) => [...prev, ...evs].slice(-400));
+          setStreamLines((prev) => [...prev, ...evs].slice(-1200));
           const maxSeq = Math.max(
             streamSeq.current,
             ...evs.map((e: StreamEvent) => Number(e.seq) || 0),
@@ -140,10 +151,14 @@ export function RuntimePage() {
     };
   }, [attachId]);
 
+  // Launches from older workers have no `.full` twins: show their lines in either view.
+  const hasFull = streamLines.some((e) => isFullKind(e.kind));
+  const visibleLines = hasFull ? streamLines.filter((e) => inView(e, fullView)) : streamLines;
+
   useEffect(() => {
     const el = streamBox.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [streamLines]);
+  }, [streamLines, fullView]);
 
   return (
     <div className="page runtime-live">
@@ -349,13 +364,21 @@ export function RuntimePage() {
                 );
               })}
           </select>
+          <label className="attach-full-toggle">
+            <input
+              type="checkbox"
+              checked={fullView}
+              onChange={(e) => setFullView(e.target.checked)}
+            />
+            Full output
+          </label>
           <span className="muted">
-            {streamLines.length ? `${streamLines.length} lines` : "no lines yet"}
+            {visibleLines.length ? `${visibleLines.length} lines` : "no lines yet"}
           </span>
         </div>
         <pre className="attach-stream" ref={streamBox} aria-live="polite">
-          {streamLines.length
-            ? streamLines.map(attachLine).filter(Boolean).join("\n") ||
+          {visibleLines.length
+            ? visibleLines.map(attachLine).filter(Boolean).join("\n") ||
               "No session text yet — waiting for the model to speak or call a tool."
             : attachId
               ? "Waiting for the session to speak or call a tool…"

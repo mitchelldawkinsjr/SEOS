@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { describe, it, test } from "node:test";
 import assert from "node:assert/strict";
 import { createClaudeAdapter, resolveClaudeModel, claudeLaunchFailure } from "../src/index.mjs";
 
@@ -78,4 +78,38 @@ describe("adapter-claude worker launch", () => {
     assert.ok(seen.args.includes("acceptEdits"));
     assert.equal(seen.args.at(-1), "Bash(ls:*)");
   });
+});
+
+test("parseClaudeOutput reads the final result line of stream-json", async () => {
+  const { parseClaudeOutput } = await import("../src/index.mjs");
+  const ndjson = [
+    JSON.stringify({ type: "system", subtype: "init", session_id: "s1" }),
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "hi" }] } }),
+    JSON.stringify({ type: "result", subtype: "success", session_id: "s1", result: "ok", usage: { output_tokens: 3 } }),
+  ].join("\n");
+  assert.equal(parseClaudeOutput(ndjson).result, "ok");
+  assert.equal(parseClaudeOutput(JSON.stringify({ result: "single" })).result, "single", "plain json still works");
+  assert.equal(parseClaudeOutput("not json"), null);
+});
+
+test("start passes stream-json and parses its result line", async () => {
+  let seenArgs = null;
+  const adapter = createClaudeAdapter({
+    live: true,
+    runner: async (_bin, args) => {
+      seenArgs = args;
+      return {
+        stdout: [
+          JSON.stringify({ type: "system", subtype: "init", session_id: "sess-9" }),
+          JSON.stringify({ type: "result", subtype: "success", session_id: "sess-9", result: "done", usage: { input_tokens: 10, output_tokens: 4 } }),
+        ].join("\n"),
+      };
+    },
+  });
+  const out = await adapter.start({ label: "Sonnet 5.5", prompt: "x" }, "corr-stream");
+  assert.ok(seenArgs.includes("stream-json") && seenArgs.includes("--verbose"));
+  assert.equal(out.ok, true);
+  assert.equal(out.runRef, "sess-9");
+  assert.equal(out.result, "done");
+  assert.equal(out.usage.output, 4);
 });
