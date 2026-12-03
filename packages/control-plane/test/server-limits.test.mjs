@@ -10,6 +10,7 @@ const PORT = 18700 + Math.floor(Math.random() * 200);
 test("oversized bodies get 413 before auth, small ones still work", async () => {
   const dir = mkdtempSync(join(tmpdir(), "seos-limits-"));
   const child = spawn(process.execPath, ["src/server.mjs"], {
+    cwd: new URL("..", import.meta.url),
     env: {
       ...process.env,
       PORT: String(PORT),

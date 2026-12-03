@@ -6,6 +6,15 @@ Drop it into a repo, run the install, and opening an issue starts the pipeline: 
 
 > **New here?** Walk the interactive explainer: **[How SEOS works](https://mitchelldawkinsjr.github.io/SEOS/)** — then read the narrative **[Building a Team of Engineers](https://www.mitchelldawkins.com/blog/team-of-engineers-cursor-agent-pipeline)** and **[docs/](docs/)** for the operating model.
 
+## Versions
+
+| Line | What it is | Where |
+|---|---|---|
+| **V1** | GitHub Actions + Cursor pipeline installed by `npx @mitchdawkinsjr/seos init` (issue → spec → implement → draft PR) | [`v1` branch](https://github.com/mitchelldawkinsjr/SEOS/tree/v1), tags `v1.*` |
+| **V2** | Self-hosted control plane, Mac workers and Command Center console (epics, parallel workstreams, reviewer agents) | `main`, tags `v2.*` |
+
+V2 is additive: the V1 CLI, templates and workflows still ship from this repo and keep working. V1-only fixes go to the `v1` branch; issues and PRs are labelled `v1` or `v2`.
+
 ## The operating model (read this before installing)
 
 ### Engineering is bigger than coding
