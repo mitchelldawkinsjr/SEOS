@@ -44,6 +44,37 @@ describe("adapter-codex worker launch", () => {
     assert.deepEqual(seen.args.slice(seen.args.indexOf("-C"), seen.args.indexOf("-C") + 4), ["-C", "/tmp/wt", "-s", "workspace-write"]);
     assert.equal(seen.args.at(-1), "fix");
   });
+
+  it("sets CODEX_HOME to ~/.codex, never $HOME (401 Missing bearer)", async () => {
+    const { resolveCodexHome } = await import("../src/index.mjs");
+    assert.equal(resolveCodexHome({ HOME: "/Users/x" }), "/Users/x/.codex");
+    assert.equal(resolveCodexHome({ HOME: "/Users/x", CODEX_HOME: "/codex-home" }), "/codex-home");
+    assert.notEqual(resolveCodexHome({ HOME: "/Users/x" }), "/Users/x");
+
+    let seen;
+    const prevHome = process.env.HOME;
+    const prevCodex = process.env.CODEX_HOME;
+    delete process.env.CODEX_HOME;
+    process.env.HOME = "/Users/fake-home";
+    try {
+      const a = createCodexAdapter({
+        live: true,
+        registry: { routes: [{ routeId: "chatgpt-plus/gpt-6.2", modelId: "gpt-6.2", enabled: true }] },
+        runner: async (_bin, _args, opts) => {
+          seen = opts;
+          return { stdout: '{"session_id":"s"}\n' };
+        },
+      });
+      await a.start({ prompt: "hi", label: "GPT-6.2" }, "x-home");
+      assert.equal(seen.env.CODEX_HOME, "/Users/fake-home/.codex");
+      assert.notEqual(seen.env.CODEX_HOME, seen.env.HOME);
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      if (prevCodex === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = prevCodex;
+    }
+  });
 });
 
 it("extractCodexUsage sums turn.completed usage (real codex exec --json shape)", async () => {

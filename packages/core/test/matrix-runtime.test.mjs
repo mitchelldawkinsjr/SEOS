@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { pickHarness } from "../src/matrix-runtime.mjs";
-import { mapRoleToMatrixIntent } from "../src/scheduler.mjs";
+import { mapRoleToMatrixIntent, reviewerMatrixIntent } from "../src/scheduler.mjs";
 
 const policy = {
   agentRouting: [
@@ -63,5 +63,31 @@ describe("mapRoleToMatrixIntent", () => {
   it("maps reviewer to Sonnet and implementer to GLM", () => {
     assert.equal(mapRoleToMatrixIntent("reviewer").label, "Sonnet 5.5");
     assert.equal(mapRoleToMatrixIntent("implementer").label, "GLM 5.3");
+  });
+  it("SEOS_V2_REVIEWER_FALLBACK=codex routes reviewer to Sol", () => {
+    const prev = process.env.SEOS_V2_REVIEWER_FALLBACK;
+    process.env.SEOS_V2_REVIEWER_FALLBACK = "codex";
+    try {
+      const a = reviewerMatrixIntent();
+      assert.equal(a.label, "GPT-6.2 Sol");
+      assert.equal(a.provider, "ChatGPT Plus");
+      assert.equal(mapRoleToMatrixIntent("reviewer").label, "GPT-6.2 Sol");
+    } finally {
+      if (prev === undefined) delete process.env.SEOS_V2_REVIEWER_FALLBACK;
+      else process.env.SEOS_V2_REVIEWER_FALLBACK = prev;
+    }
+  });
+
+  it("SEOS_V2_REVIEWER_FALLBACK=opencode routes reviewer to GLM", () => {
+    const prev = process.env.SEOS_V2_REVIEWER_FALLBACK;
+    process.env.SEOS_V2_REVIEWER_FALLBACK = "opencode";
+    try {
+      const a = mapRoleToMatrixIntent("reviewer");
+      assert.equal(a.label, "GLM 5.3");
+      assert.equal(a.provider, "OpenCode Go");
+    } finally {
+      if (prev === undefined) delete process.env.SEOS_V2_REVIEWER_FALLBACK;
+      else process.env.SEOS_V2_REVIEWER_FALLBACK = prev;
+    }
   });
 });

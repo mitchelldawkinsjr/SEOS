@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Codex Mac auth 401 fix:** `@seos/adapter-codex` no longer sets `CODEX_HOME=$HOME` (misses `~/.codex/auth.json` → Responses API `401 Missing bearer`). Defaults to `$HOME/.codex` unless `CODEX_HOME` is already set (Docker mount path unchanged).
+- **Reviewer fallback:** `SEOS_V2_REVIEWER_FALLBACK=codex` (aliases `sol`/`chatgpt`) routes reviewers to **GPT-6.2 Sol** via Codex when Claude Pro's window is exhausted; `opencode`/`glm` still available as a secondary stand-in. Unset restores Sonnet. Same `.seos/review.json` contract.
+- **Claude Pro rate-limit handling:** adapter maps Claude Code JSON `You've hit your 5-hour limit…` (often hidden behind bare `exited 1`) to `rate_limited`; streaming runner tees/surfaces that text; CP parks the workstream `waiting_quota` on `rate_limited` so AT-style retry storms stop until resume.
+- **Runtime attach stream:** Mac workers tee OpenCode/Claude/Codex stdout lines to CP (`POST /v1/workers/v2/launches/:id/events`); Console Runtime **Attach** panel polls `GET /v1/remote-launches/:id/events` (ring buffer, migration `007_remote_launch_stream`). Keeps runs on the Mac fleet — not Cezar.
 - **PR change narratives:** draft PR bodies + work-thread comments include Summary / What changed / Tests / Commits from branch diff (test/coverage detection); reused PRs get body refresh via `gh pr edit`.
 - **Console PWA + Stitch refresh:** Command Center is installable (`manifest.webmanifest` + offline shell SW); mobile bottom nav; Economics owner-matrix panel (Sol ~75% / Astra ~25%, role→model table); Epic Workspace human-gate row emphasis. Stitch project `SEOS Command Center Redesign` screens regenerated (Epic Workspace, Economics, mobile Status).
 - **Architect model split:** plain `architect` → **GPT-6.2 Sol** (~75%); `complex-architect` → **GPT-6.2 Astra** (~25%, explicit role only — greenfield spec, multi-agent contracts, security/multi-tenant, stack decisions, failed-architecture recovery). Owner policy + Codex catalog + `mapRoleToMatrixIntent` / `pickHarness` updated; no auto-classify / no hard quota.
@@ -12,7 +16,7 @@
 - **Cezar non-dry path:** cockpit image installs OpenCode/Claude/Codex + auth mounts; `CEZ_DRY_RUN=0` / `CEZ_TERMINAL=1` deploy knobs; Console **Cezar** deep link (SSH tunnel to VPS `:4321`). Mode flip still gated on `modeFlipReady`.
 - **Runtime model identity:** worker cards + launch queue show matrix **selected** model from intent (`label`/`provider`) and bound **actual** model from result when known.
 - **Stale remote-claim reclaim:** abandoned `claimed` launches (dead/stuck Mac worker) fail closed back to `ready` via `reclaimStaleRemoteLaunches` on each remote tick + `POST /v1/remote-launches/reclaim`.
-- **It (itcan.do) operator boards:** `@seos/it-bridge` + `npm run it:publish` publish stable Accept/Revise/Block pages; Runtime/Epic **Open in It** secondary links; Mac worker writes `~/.seos/it-handoff.json` on claim/complete (non-blocking). Not a Command Center replacement.
+- **Dropped It (itcan.do) bridge:** Command Center is the operator UI; removed `@seos/it-bridge`, console **Open in It** links, and Mac worker `it-handoff.json` writes.
 - **Terminal attempt completion:** fire-and-forget CLI runs (`state=terminal`) mark workstream `completed`, release lease, unlock dependents — fixes streams stuck `running` after Mac/OpenCode finish.
 - **Runtime visualizers:** `/runtime` board (auto-tick pulse, workers, remote launch queue, doctor) + epic **Execution map** DAG with live “now active” strip; `GET /v1/remote-launches`.
 - **V2 remote Mac worker:** `SEOS_V2_EXECUTION=remote` (VPS default) queues launches for an attached worker; Mac runs OpenCode/Claude/Codex against local repo checkouts (`SEOS_WORKER_REPOS`); `/v1/workers/v2/*` + `scripts/start-mac-worker-v2.sh`. VPS keeps auto-tick/store; no healthy worker → defer (fail-closed).

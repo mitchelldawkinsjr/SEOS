@@ -8,8 +8,8 @@
     "sync-template": "node scripts/sync-template.mjs && node scripts/sync-cli-bundle.mjs",
     "sync-cli-bundle": "node scripts/sync-cli-bundle.mjs",
     "validate": "node scripts/validate.mjs && node scripts/validate-vite-consumer.mjs",
-    "test": "node scripts/validate.mjs && node scripts/validate-vite-consumer.mjs && node --test packages/dispatch/load-config.test.mjs packages/dispatch/compose-context.test.mjs packages/dispatch/build-cursor-handoff.test.mjs packages/control-plane/test/*.test.mjs packages/control-plane/test/v2/*.test.mjs packages/execution-contracts/test/*.test.mjs packages/economics/test/*.test.mjs packages/context-intelligence/test/*.test.mjs packages/validation/test/*.test.mjs packages/mac-worker/test/*.test.mjs packages/it-bridge/test/*.test.mjs",
-    "test:v2": "node --test packages/execution-contracts/test/*.test.mjs packages/control-plane/test/v2/*.test.mjs packages/economics/test/*.test.mjs packages/context-intelligence/test/*.test.mjs packages/validation/test/*.test.mjs packages/adapter-mock/test/*.test.mjs packages/adapter-opencode/test/*.test.mjs packages/adapter-claude/test/*.test.mjs packages/adapter-codex/test/*.test.mjs packages/adapter-cezar/test/*.test.mjs packages/core/test/*.test.mjs packages/github-adapter/test/*.test.mjs packages/messaging/test/*.test.mjs packages/it-bridge/test/*.test.mjs",
+    "test": "node scripts/validate.mjs && node scripts/validate-vite-consumer.mjs && node --test packages/dispatch/load-config.test.mjs packages/dispatch/compose-context.test.mjs packages/dispatch/build-cursor-handoff.test.mjs packages/control-plane/test/*.test.mjs packages/control-plane/test/v2/*.test.mjs packages/execution-contracts/test/*.test.mjs packages/economics/test/*.test.mjs packages/context-intelligence/test/*.test.mjs packages/validation/test/*.test.mjs packages/mac-worker/test/*.test.mjs",
+    "test:v2": "node --test packages/execution-contracts/test/*.test.mjs packages/control-plane/test/v2/*.test.mjs packages/economics/test/*.test.mjs packages/context-intelligence/test/*.test.mjs packages/validation/test/*.test.mjs packages/adapter-mock/test/*.test.mjs packages/adapter-opencode/test/*.test.mjs packages/adapter-claude/test/*.test.mjs packages/adapter-codex/test/*.test.mjs packages/adapter-cezar/test/*.test.mjs packages/core/test/*.test.mjs packages/github-adapter/test/*.test.mjs packages/messaging/test/*.test.mjs",
     "probe:providers": "node scripts/probe-providers.mjs",
     "probe:cezar": "SEOS_V2_CEZAR_LIVE=1 node scripts/cezar-matrix-probe.mjs",
     "test:v2:e2e": "npm run test:e2e --workspace=@seos/console",
@@ -20,8 +20,7 @@
     "pilot:v2:opencode": "SEOS_V2_OPENCODE_LIVE=1 node scripts/e37-opencode-pilot.mjs",
     "sandbox:sync": "bash scripts/sync-sandbox-v2.sh",
     "repo:wire:v2": "bash scripts/wire-seos-v2-repo.sh",
-    "deploy:v2": "bash scripts/deploy-v2-control-plane.sh",
-    "it:publish": "node packages/it-bridge/src/cli.mjs"
+    "deploy:v2": "bash scripts/deploy-v2-control-plane.sh"
   },
   "license": "MIT"
 }

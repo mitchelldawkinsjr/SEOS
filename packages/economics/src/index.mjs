@@ -18,6 +18,11 @@ export {
 } from "./owner-budget.mjs";
 
 export { evaluateUsageFixtureCase, normalizeUsageCase };
+export {
+  API_EQUIVALENT_RATES,
+  matchRateCard,
+  estimateApiEquivalentMicros,
+} from "./rate-card.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROUTE_CASES = join(HERE, "../../../docs/specs/seos-v2/fixtures/route-cases.json");

@@ -587,6 +587,33 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, result);
       }
 
+      // Worker → CP live transcript (Runtime attach). Best-effort; never blocks the CLI.
+      const launchEvents = pathname.match(/^\/v1\/workers\/v2\/launches\/([^/]+)\/events$/);
+      if (req.method === "POST" && launchEvents) {
+        const body = await readBody(req);
+        const result = store.appendRemoteLaunchStream(
+          decodeURIComponent(launchEvents[1]),
+          body.events || body.lines || [],
+          { workerId: body.workerId || body.id || null }
+        );
+        return send(res, 200, result);
+      }
+
+      const launchStream = pathname.match(/^\/v1\/remote-launches\/([^/]+)\/events$/);
+      if (req.method === "GET" && launchStream) {
+        const url = new URL(req.url || "/", "http://localhost");
+        const after = url.searchParams.get("after") || url.searchParams.get("afterSeq") || 0;
+        const limit = url.searchParams.get("limit") || 200;
+        return send(
+          res,
+          200,
+          store.listRemoteLaunchStream(decodeURIComponent(launchStream[1]), {
+            afterSeq: after,
+            limit,
+          })
+        );
+      }
+
       if (req.method === "POST" && pathname === "/v1/handoffs") {
         const body = await readBody(req);
         const result = store.promoteHandoff(body);

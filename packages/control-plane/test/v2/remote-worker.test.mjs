@@ -289,3 +289,55 @@ test("reviewer takes no scope locks; overlapping implementer is reported scope_l
     cleanup();
   }
 });
+
+test("rate_limited remote failure parks workstream waiting_quota", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const launch = store.claimRemoteLaunch("mac-1");
+    store.completeRemoteLaunch(
+      launch.id,
+      {
+        ok: false,
+        code: "rate_limited",
+        message: "You've hit your 5-hour limit · resets 12:50am",
+      },
+      { workerId: "mac-1" }
+    );
+    assert.equal(store.getRemoteLaunch(launch.id).state, "failed");
+    assert.equal(store.getWorkstream(launch.workstreamId).state, "waiting_quota");
+  } finally {
+    cleanup();
+  }
+});
+
+test("repeated launch failures park the workstream instead of retrying forever", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", capabilities: ["v2-remote"], busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    const fail = async () => {
+      await scheduler.tick({ holder: "test" });
+      const launch = store.claimRemoteLaunch("mac-1");
+      assert.ok(launch, "a launch is queued while the stream is ready");
+      store.completeRemoteLaunch(launch.id, { ok: false, code: "launch_failed", message: "exited 1" }, { workerId: "mac-1" });
+      return store.getWorkstream(launch.workstreamId);
+    };
+    assert.equal((await fail()).state, "ready");
+    assert.equal((await fail()).state, "ready");
+    const parked = await fail();
+    assert.equal(parked.state, "waiting_human");
+    await scheduler.tick({ holder: "test" });
+    assert.equal(store.claimRemoteLaunch("mac-1"), null, "no relaunch once parked");
+
+    // Resume starts a fresh streak only after a success; a 4th failure re-parks immediately.
+    store.resumeWorkstream(parked.id, { actor: "owner" });
+    assert.equal((await fail()).state, "waiting_human");
+  } finally {
+    cleanup();
+  }
+});

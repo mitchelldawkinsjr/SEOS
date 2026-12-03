@@ -1,11 +1,24 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createClaudeAdapter, resolveClaudeModel } from "../src/index.mjs";
+import { createClaudeAdapter, resolveClaudeModel, claudeLaunchFailure } from "../src/index.mjs";
 
 describe("adapter-claude", () => {
   it("resolves Sonnet / Opus labels", () => {
     assert.equal(resolveClaudeModel({ label: "Sonnet 5.5" }).modelId, "sonnet");
     assert.equal(resolveClaudeModel({ label: "Opus 5.5" }).modelId, "opus");
+  });
+
+  it("maps Claude JSON exit payloads to rate_limited", () => {
+    const err = {
+      message: "exited 1",
+      stdout: JSON.stringify({
+        result: "You've hit your 5-hour limit · resets 12:50am (America/Detroit)",
+        usage: { output_tokens: 0 },
+      }),
+    };
+    const fail = claudeLaunchFailure(err);
+    assert.equal(fail.code, "rate_limited");
+    assert.match(fail.message, /5-hour limit/);
   });
 
   it("fails closed when live disabled", async () => {

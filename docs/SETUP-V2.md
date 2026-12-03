@@ -54,21 +54,6 @@ SEOS_V2_EXECUTION=remote
 npm run pilot:v2:opencode
 ```
 
-## It boards (optional secondary UI)
-
-[It](https://github.com/Aaryan-Kapoor/it) is a local agent workspace on your Mac — not the Command Center. Use it for Accept / Revise / Block scratchpads while agents run.
-
-```bash
-# once on the Mac
-curl -fsSL https://github.com/Aaryan-Kapoor/it/releases/latest/download/install.sh | sh
-it setup
-
-# publish a board for a remote launch (same slug Runtime "Open in It" uses)
-npm run it:publish -- publish launch <launchId> --epic <epicId> --summary "Review output"
-```
-
-Console links default to `http://127.0.0.1:4700` (`VITE_IT_BASE_URL` / `SEOS_IT_BASE_URL` to override). Mac worker writes `~/.seos/it-handoff.json` on claim/complete.
-
 ## Cezar matrix
 
 ```bash

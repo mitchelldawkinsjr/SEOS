@@ -62,15 +62,26 @@ export async function createMatrixRuntimeAdapter({
   liveClaude = process.env.SEOS_V2_CLAUDE_LIVE === "1",
   liveCodex = process.env.SEOS_V2_CODEX_LIVE === "1",
   policy = null,
+  /** Optional CLI runners for live stdout tee (Mac worker → Runtime stream). */
+  runners = null,
 } = {}) {
   const ownerPolicy = policy || loadOwnerBudgetPolicy();
   const { createOpenCodeAdapter } = await import("@seos/adapter-opencode");
   const { createClaudeAdapter } = await import("@seos/adapter-claude");
   const { createCodexAdapter } = await import("@seos/adapter-codex");
 
-  const opencode = createOpenCodeAdapter({ live: liveOpenCode });
-  const claude = createClaudeAdapter({ live: liveClaude });
-  const codex = createCodexAdapter({ live: liveCodex });
+  const opencode = createOpenCodeAdapter({
+    live: liveOpenCode,
+    ...(runners?.opencode ? { runner: runners.opencode } : {}),
+  });
+  const claude = createClaudeAdapter({
+    live: liveClaude,
+    ...(runners?.claude ? { runner: runners.claude } : {}),
+  });
+  const codex = createCodexAdapter({
+    live: liveCodex,
+    ...(runners?.codex ? { runner: runners.codex } : {}),
+  });
 
   function adapterFor(harness) {
     if (harness === "claude") return claude;

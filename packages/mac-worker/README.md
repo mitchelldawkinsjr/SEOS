@@ -46,16 +46,6 @@ SEOS_WORKER_SLOTS=2 bash scripts/install-mac-worker-launchd.sh
 bash scripts/install-mac-worker-launchd.sh --uninstall
 ```
 
-## It handoff (optional)
-
-On claim/complete the worker writes `~/.seos/it-handoff.json` via `@seos/it-bridge` (never blocks the launch). Publish a review board with:
-
-```bash
-npm run it:publish -- publish launch <launchId> --worker "$SEOS_WORKER_ID"
-```
-
-See [`packages/it-bridge/README.md`](../it-bridge/README.md) and [itcan.do](https://itcan.do).
-
 ## Legacy issue jobs
 
 Still supported (`/v1/workers/heartbeat` + claim). Harness modes:

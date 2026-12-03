@@ -1685,9 +1685,20 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         db.prepare(
           `UPDATE attempts SET state = ?, updated_at = ? WHERE id = ?`
         ).run(AttemptState.terminal, ts, attempt.id);
+        // Stop retry storms: after N launch failures in a row (this one included), park for a human.
+        const maxFailures = Math.max(1, Number(process.env.SEOS_V2_MAX_LAUNCH_FAILURES) || 3);
+        const prior = db
+          .prepare(
+            `SELECT state FROM remote_launches WHERE workstream_id = ? AND state IN ('done','failed')
+             ORDER BY created_at DESC LIMIT ?`
+          )
+          .all(ws.id, maxFailures - 1);
+        const firstOk = prior.findIndex((r) => r.state !== "failed");
+        const streak = 1 + (firstOk === -1 ? prior.length : firstOk);
+        const parked = streak >= maxFailures;
         db.prepare(
           `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
-        ).run(WorkstreamState.ready, ts, ws.id);
+        ).run(parked ? WorkstreamState.waiting_human : WorkstreamState.ready, ts, ws.id);
 
         appendEvent({
           orgId,
@@ -1695,16 +1706,20 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           workstreamId: ws.id,
           type: "blocker",
           payload: {
-            summary: `Launch failed: ${message || code}`,
-            code,
+            summary: parked
+              ? `Launch failed ${streak} times in a row; parked for a human (resume to retry): ${message || code}`
+              : `Launch failed: ${message || code}`,
+            code: parked ? "launch_failures" : code,
             correlationId,
             attemptId: attempt.id,
             released: true,
+            streak,
           },
         });
 
         return {
           released: true,
+          parked,
           code,
           attemptId: attempt.id,
           workstream: serializeWorkstream(
@@ -2383,6 +2398,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         db.prepare(
           `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ?`
         ).run(JSON.stringify(result), ts, id);
+        // Claude Pro / subscription caps: do not bounce ready→retry until the owner resumes.
+        if (String(result.code || "") === "rate_limited") {
+          try {
+            this.parkForQuota(row.workstream_id, {
+              reason: result.message || "subscription rate limit",
+            });
+          } catch {
+            /* already parked / terminal — keep the failed launch recorded */
+          }
+        }
       } else if (!result?.runRef) {
         bind = this.reconcileLaunch(correlationId);
         db.prepare(
@@ -2474,6 +2499,87 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         ),
         bind,
         duplicate: false,
+      };
+    },
+
+    /**
+     * Append CLI transcript lines from a Mac worker (Runtime attach).
+     * Ring-buffer: keep the newest `keep` lines per launch.
+     */
+    appendRemoteLaunchStream(launchId, events = [], { workerId = null, keep = 400 } = {}) {
+      const id = String(launchId || "");
+      if (!id) throw Object.assign(new Error("launchId required"), { status: 400 });
+      const row = db.prepare("SELECT state, claimed_by FROM remote_launches WHERE id = ?").get(id);
+      if (!row) throw Object.assign(new Error("not found"), { status: 404 });
+      if (workerId && row.claimed_by && workerId !== row.claimed_by) {
+        throw Object.assign(new Error(`launch held by ${row.claimed_by}`), {
+          status: 409,
+          code: "stale_worker",
+        });
+      }
+      const list = Array.isArray(events) ? events : [];
+      if (!list.length) {
+        return { launchId: id, appended: 0, lastSeq: this.lastRemoteLaunchStreamSeq(id) };
+      }
+      const ts = now();
+      let seq =
+        db.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM remote_launch_stream WHERE launch_id = ?").get(id)
+          ?.m || 0;
+      const insert = db.prepare(
+        `INSERT INTO remote_launch_stream(launch_id, seq, at, kind, text) VALUES (?, ?, ?, ?, ?)`
+      );
+      const run = db.transaction(() => {
+        let n = 0;
+        for (const ev of list) {
+          const text = String(ev?.text ?? ev?.line ?? "").slice(0, 2000);
+          if (!text) continue;
+          seq += 1;
+          insert.run(id, seq, ev?.at || ts, String(ev?.kind || "log").slice(0, 40), text);
+          n += 1;
+        }
+        const maxKeep = Math.max(50, Number(keep) || 400);
+        db.prepare(
+          `DELETE FROM remote_launch_stream
+           WHERE launch_id = ? AND seq <= (
+             SELECT COALESCE(MAX(seq), 0) - ? FROM remote_launch_stream WHERE launch_id = ?
+           )`
+        ).run(id, maxKeep, id);
+        return n;
+      });
+      const appended = run();
+      return { launchId: id, appended, lastSeq: seq };
+    },
+
+    lastRemoteLaunchStreamSeq(launchId) {
+      const row = db
+        .prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM remote_launch_stream WHERE launch_id = ?")
+        .get(String(launchId));
+      return row?.m || 0;
+    },
+
+    listRemoteLaunchStream(launchId, { afterSeq = 0, limit = 200 } = {}) {
+      const id = String(launchId || "");
+      if (!id) throw Object.assign(new Error("launchId required"), { status: 400 });
+      const exists = db.prepare("SELECT id FROM remote_launches WHERE id = ?").get(id);
+      if (!exists) throw Object.assign(new Error("not found"), { status: 404 });
+      const after = Math.max(0, Number(afterSeq) || 0);
+      const lim = Math.min(500, Math.max(1, Number(limit) || 200));
+      const rows = db
+        .prepare(
+          `SELECT seq, at, kind, text FROM remote_launch_stream
+           WHERE launch_id = ? AND seq > ?
+           ORDER BY seq ASC LIMIT ?`
+        )
+        .all(id, after, lim);
+      return {
+        launchId: id,
+        events: rows.map((r) => ({
+          seq: r.seq,
+          at: r.at,
+          kind: r.kind,
+          text: r.text,
+        })),
+        lastSeq: this.lastRemoteLaunchStreamSeq(id),
       };
     },
 

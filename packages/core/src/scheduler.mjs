@@ -477,6 +477,36 @@ function reviewFindings(store, ws) {
 }
 
 /**
+ * Reviewer matrix intent. Default Sonnet / Claude Pro.
+ * When Claude's rolling window is exhausted, set SEOS_V2_REVIEWER_FALLBACK:
+ *   - `codex` | `sol` | `chatgpt` → GPT-6.2 Sol via Codex (preferred stand-in)
+ *   - `opencode` | `glm` → GLM 5.3 via OpenCode Go
+ * Same `.seos/review.json` contract either way; unset restores Sonnet.
+ */
+export function reviewerMatrixIntent() {
+  const fb = String(process.env.SEOS_V2_REVIEWER_FALLBACK || "").toLowerCase().trim();
+  if (fb === "codex" || fb === "sol" || fb === "chatgpt") {
+    return {
+      role: "Implementation and review",
+      label: "GPT-6.2 Sol",
+      provider: "ChatGPT Plus",
+    };
+  }
+  if (fb === "opencode" || fb === "glm") {
+    return {
+      role: "Implementation and review",
+      label: "GLM 5.3",
+      provider: "OpenCode Go",
+    };
+  }
+  return {
+    role: "Implementation and review",
+    label: "Sonnet 5.5",
+    provider: "Claude Pro",
+  };
+}
+
+/**
  * Role → owner-matrix label/provider.
  * Architect split: `complex-architect` / complex+architect → GPT-6.2 Astra;
  * plain architect → GPT-6.2 Sol. Astra is reserved for high-consequence work
@@ -488,11 +518,7 @@ export function mapRoleToMatrixIntent(role = "") {
   const r = String(role || "").toLowerCase();
   // Prefer exact owner-budget roles when workstream carries them.
   if (r === "reviewer" || r.includes("reviewer")) {
-    return {
-      role: "Implementation and review",
-      label: "Sonnet 5.5",
-      provider: "Claude Pro",
-    };
+    return reviewerMatrixIntent();
   }
   // Complex architect before plain architect / generic complex.
   if (
@@ -510,11 +536,7 @@ export function mapRoleToMatrixIntent(role = "") {
     return { role: "Architect", label: "GPT-6.2 Sol", provider: "ChatGPT Plus" };
   }
   if (r.includes("implementation and review") || (r.includes("review") && r.includes("implement"))) {
-    return {
-      role: "Implementation and review",
-      label: "Sonnet 5.5",
-      provider: "Claude Pro",
-    };
+    return reviewerMatrixIntent();
   }
   if (r.includes("complex") || r.includes("autonomous")) {
     return {
@@ -534,11 +556,7 @@ export function mapRoleToMatrixIntent(role = "") {
     return { role: "Coordinator", label: "DeepSeek Flash", provider: "OpenCode Go" };
   }
   if (r.includes("review")) {
-    return {
-      role: "Implementation and review",
-      label: "Sonnet 5.5",
-      provider: "Claude Pro",
-    };
+    return reviewerMatrixIntent();
   }
   return { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" };
 }

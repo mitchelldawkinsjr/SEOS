@@ -7,12 +7,17 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 # launchd has no shell profile: load settings from the worker env file when not exported.
+# Keep launchd SEOS_WORKER_ID / SLOT (unique per agent) — worker.env must not clobber them.
 ENV_FILE="${SEOS_WORKER_ENV_FILE:-$HOME/.seos/worker.env}"
 if [ -z "${CONTROL_PLANE_URL:-}" ] && [ -f "${ENV_FILE}" ]; then
+  _keep_id="${SEOS_WORKER_ID-}"
+  _keep_slot="${SEOS_WORKER_SLOT-}"
   set -a
   # shellcheck disable=SC1090
   . "${ENV_FILE}"
   set +a
+  if [ -n "${_keep_id}" ]; then export SEOS_WORKER_ID="${_keep_id}"; fi
+  if [ -n "${_keep_slot}" ]; then export SEOS_WORKER_SLOT="${_keep_slot}"; fi
 fi
 
 : "${CONTROL_PLANE_URL:?Set CONTROL_PLANE_URL (Tailscale: http://100.108.78.46:8788)}"

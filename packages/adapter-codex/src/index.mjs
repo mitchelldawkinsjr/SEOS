@@ -3,6 +3,8 @@
  * Fail-closed until `codex` CLI is installed and SEOS_V2_CODEX_LIVE=1.
  */
 import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { admitModelId, loadCapabilityRegistry } from "@seos/economics";
 import {
@@ -11,6 +13,13 @@ import {
   resolveCodexModel,
   isChatGptPlusLabel,
 } from "./models.mjs";
+
+/** Codex CLI config dir (auth.json). Never fall back to $HOME — that yields 401 Missing bearer. */
+export function resolveCodexHome(env = process.env) {
+  if (env.CODEX_HOME) return env.CODEX_HOME;
+  const home = env.HOME || homedir();
+  return home ? join(home, ".codex") : undefined;
+}
 
 export {
   CHATGPT_PLUS_CATALOG,
@@ -132,7 +141,12 @@ export function createCodexAdapter({
             cwd,
             timeout: Number(intent?.timeoutMs || 180_000),
             maxBuffer: 8 * 1024 * 1024,
-            env: { ...process.env, CODEX_HOME: process.env.CODEX_HOME || process.env.HOME },
+            env: (() => {
+              const codexHome = resolveCodexHome(process.env);
+              return codexHome
+                ? { ...process.env, CODEX_HOME: codexHome }
+                : { ...process.env };
+            })(),
           }
         );
         const text = String(stdout || "");

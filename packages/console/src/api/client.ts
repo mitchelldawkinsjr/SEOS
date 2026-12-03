@@ -349,6 +349,18 @@ export const api = {
       }>;
     }>(`/v1/remote-launches${suffix}`);
   },
+  /** Live CLI transcript from Mac worker tee (Runtime attach). */
+  getRemoteLaunchEvents: (launchId: string, opts: { after?: number; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.after != null) q.set("after", String(opts.after));
+    if (opts.limit != null) q.set("limit", String(opts.limit));
+    const suffix = q.toString() ? `?${q}` : "";
+    return request<{
+      launchId?: string;
+      lastSeq?: number;
+      events?: Array<{ seq: number; at?: string; kind?: string; text: string }>;
+    }>(`/v1/remote-launches/${encodeURIComponent(launchId)}/events${suffix}`);
+  },
   getDoctor: () => request<Record<string, unknown>>("/v1/doctor"),
   getWorkersV2: () =>
     request<{

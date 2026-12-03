@@ -57,6 +57,18 @@ if (!baseUrl) {
 }
 
 const client = createControlPlaneClient({ baseUrl, token });
+
+// Claim polls twice as often as heartbeat and the plane stores this object as the
+// roster row. A hostname-only payload hides the worker until the next heartbeat.
+function workerMeta() {
+  return {
+    hostname: hostname().split(".")[0],
+    runtime: v2Enabled ? process.env.SEOS_V2_MODE || "opencode" : null,
+    harness: process.env.SEOS_WORKER_HARNESS || "dry",
+    v2: v2Enabled,
+  };
+}
+
 let busy = false;
 let polling = false;
 let stopping = false;
@@ -68,16 +80,17 @@ async function heartbeat() {
     capabilities,
     busy,
     modelAvailable: process.env.SEOS_MODEL_AVAILABLE !== "0",
-    meta: {
-      hostname: hostname().split(".")[0],
-      // V2 launches run through this runtime; SEOS_WORKER_HARNESS only drives legacy v1 jobs.
-      runtime: v2Enabled ? process.env.SEOS_V2_MODE || "opencode" : null,
-      harness: process.env.SEOS_WORKER_HARNESS || "dry",
-      v2: v2Enabled,
-    },
+    meta: workerMeta(),
   };
-  // Legacy + V2 heartbeats (V2 gate for remote scheduler).
-  await client.heartbeat(payload);
+  // Legacy heartbeat is best-effort when V2 is on (plane may 401/500 legacy path after deploy).
+  if (process.env.SEOS_WORKER_LEGACY !== "0") {
+    try {
+      await client.heartbeat(payload);
+    } catch (err) {
+      if (!v2Enabled) throw err;
+      console.warn("legacy heartbeat skipped:", err?.message || err);
+    }
+  }
   if (!v2Enabled) return null;
   return client.v2Heartbeat({
     id: workerId,
@@ -110,7 +123,7 @@ async function pollV2() {
     workerId,
     capabilities,
     repos: workerRepos(),
-    meta: { hostname: hostname().split(".")[0] },
+    meta: workerMeta(),
   });
   if (!data?.launch) return false;
 
@@ -138,25 +151,18 @@ async function pollV2() {
     } catch (ghErr) {
       console.warn("GitHub claim comment skipped:", ghErr?.message || ghErr);
     }
-    // Optional It handoff (itcan.do) — never blocks claim/complete.
-    try {
-      const { writeHandoff } = await import("@seos/it-bridge");
-      writeHandoff({
-        phase: "claimed",
-        launchId: launch.id,
-        epicId: launch.epicId || intent.epicId || null,
-        workstreamId: launch.workstreamId || null,
-        workstreamKey: intent.workstreamKey || null,
-        workerId,
-        state: "claimed",
-        summary: `Claimed ${wsKey || launch.id}`,
-        intent,
-      });
-    } catch (handoffErr) {
-      console.warn("It handoff skipped:", handoffErr?.message || handoffErr);
-    }
     await heartbeat();
-    result = await runV2Launch(launch);
+    const { createLogBatcher } = await import("./stream-runner.mjs");
+    const logBatch = createLogBatcher((events) =>
+      client.v2LaunchEvents(launch.id, { workerId, events }).catch((err) => {
+        console.warn("launch stream post:", err?.message || err);
+      })
+    );
+    try {
+      result = await runV2Launch(launch, process.env, { onLog: (ev) => logBatch.push(ev) });
+    } finally {
+      await logBatch.flush().catch(() => {});
+    }
     // Fence: if the plane reclaimed this launch while we ran, do not push or publish.
     const hb = await heartbeat().catch(() => null);
     if (hb?.launchHeld === false) {
@@ -251,24 +257,6 @@ async function pollV2() {
     }
     // Complete is critical — client retries transient fetch failures; still log hard fails.
     await postComplete(launch.id, { workerId, result });
-    try {
-      const { writeHandoff } = await import("@seos/it-bridge");
-      writeHandoff({
-        phase: "completed",
-        launchId: launch.id,
-        epicId: launch.epicId || launch.intent?.epicId || null,
-        workstreamId: launch.workstreamId || null,
-        workstreamKey: launch.intent?.workstreamKey || null,
-        workerId,
-        state: result.ok ? "done" : "failed",
-        summary: result.ok
-          ? `Finished ${launch.intent?.workstreamKey || launch.id}`
-          : `Failed ${result.code || "error"}`,
-        result,
-      });
-    } catch {
-      /* ignore */
-    }
     console.log("Posted V2 result", result.ok ? "ok" : result.code, "for", launch.id);
   } catch (err) {
     console.error("V2 launch failed:", err);
