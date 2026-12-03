@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, getApiConfig, listField } from "../api/client";
 import type { Agent, AttentionItem } from "../api/types";
@@ -15,12 +16,44 @@ export function OnboardingPage() {
       : [];
   const approvals = useResource(() => api.getApprovals(), []);
   const { apiUrl, token } = getApiConfig();
+  const [mergeBusy, setMergeBusy] = useState(false);
+  const [mergeNote, setMergeNote] = useState<string | null>(null);
   const pendingCount =
     approvals.state.status === "success"
       ? listField<AttentionItem>(approvals.state.data, ["items", "approvals"]).filter(
           (item) => !item.status || item.status === "pending",
         ).length
       : null;
+  const autoMerge =
+    state.status === "success"
+      ? Boolean(state.data.autoMerge ?? state.data.capabilities?.autoMerge)
+      : false;
+
+  async function toggleAutoMerge(next: boolean) {
+    const verb = next ? "Turn ON auto-merge" : "Turn OFF auto-merge";
+    const detail = next
+      ? "Review-ok PRs will squash-merge without a second human click. Continue?"
+      : "Review-ok PRs will wait for a human merge again. Continue?";
+    if (!window.confirm(`${verb}\n\n${detail}`)) return;
+    setMergeBusy(true);
+    setMergeNote(null);
+    try {
+      const res = await api.setAutoMerge(next);
+      const swept = Array.isArray(res.data?.swept) ? res.data.swept.length : 0;
+      setMergeNote(
+        next
+          ? swept
+            ? `Auto-merge ON — attempted ${swept} waiting PR(s).`
+            : "Auto-merge ON."
+          : "Auto-merge OFF.",
+      );
+      await Promise.all([reload(), doctor.reload()]);
+    } catch (err) {
+      setMergeNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMergeBusy(false);
+    }
+  }
 
   return (
     <div className="page">
@@ -39,6 +72,11 @@ export function OnboardingPage() {
             <code className="mono">{token ? "••••" : "(empty)"}</code>. Legacy{" "}
             <code className="mono">/healthz</code> stays open; V2 routes require auth.
           </p>
+          {mergeNote ? (
+            <p className="tick-note" role="status">
+              {mergeNote}
+            </p>
+          ) : null}
         </div>
         <div className="hero-actions">
           <button
@@ -54,6 +92,23 @@ export function OnboardingPage() {
           <Link className="btn btn-secondary" to="/approvals">
             Review approvals{pendingCount != null ? ` (${pendingCount})` : ""}
           </Link>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={mergeBusy || state.status !== "success"}
+            title={
+              autoMerge
+                ? "Review-ok PRs squash-merge without a second click"
+                : "Review-ok PRs wait for a human merge"
+            }
+            onClick={() => void toggleAutoMerge(!autoMerge)}
+          >
+            {mergeBusy
+              ? "Updating…"
+              : autoMerge
+                ? "Auto-merge ON — turn off"
+                : "Auto-merge OFF — turn on"}
+          </button>
           <Link className="btn btn-primary" to="/portfolio">
             Open portfolio
           </Link>

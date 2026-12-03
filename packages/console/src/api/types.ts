@@ -41,6 +41,7 @@ export interface CapabilityFlags {
   githubConnected?: boolean;
   cezarConnected?: boolean;
   spendEnabled?: boolean;
+  autoMerge?: boolean;
   features?: Record<string, boolean | string>;
   [key: string]: unknown;
 }
@@ -48,6 +49,7 @@ export interface CapabilityFlags {
 export interface CapabilitiesResponse extends Freshness {
   mode?: string;
   mockMode?: boolean;
+  autoMerge?: boolean;
   capabilities?: CapabilityFlags;
   adapters?: Array<{
     id: string;
@@ -195,6 +197,11 @@ export interface UsageSlice {
   provider?: string | null;
   epicId?: string | null;
   workstreamId?: string | null;
+  workstreamKey?: string | null;
+  role?: string | null;
+  usageClass?: string | null;
+  outcome?: string | null;
+  confidence?: string | null;
   inputTokens?: number | null;
   cacheReadTokens?: number | null;
   cacheWriteTokens?: number | null;
@@ -210,6 +217,7 @@ export interface UsageResponse extends Freshness {
   slices?: UsageSlice[];
   items?: UsageSlice[];
   totals?: {
+    runs?: number;
     inputTokens?: number | null;
     cacheReadTokens?: number | null;
     cacheWriteTokens?: number | null;

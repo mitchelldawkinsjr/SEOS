@@ -23,6 +23,30 @@ export {
 const execFileAsync = promisify(execFile);
 const DEFAULT_BIN = process.env.SEOS_CLAUDE_BIN || "claude";
 
+/** Claude CLI often exits non-zero while still writing JSON with the real reason. */
+export function claudeLaunchFailure(err, stdoutFallback = "") {
+  const stdout = String(err?.stdout ?? stdoutFallback ?? "");
+  const stderr = String(err?.stderr || "").trim();
+  let fromJson = null;
+  try {
+    const j = JSON.parse(stdout || "{}");
+    fromJson = j?.result || j?.error || j?.message || null;
+  } catch {
+    /* ignore */
+  }
+  const message = String(fromJson || stderr || err?.message || err || "claude launch failed").slice(
+    0,
+    2000
+  );
+  const rateLimited =
+    /you've hit your\b.{0,40}\blimit\b|5-hour limit|usage limit(?:\s+reached)?/i.test(message);
+  return {
+    ok: false,
+    code: rateLimited ? "rate_limited" : "launch_failed",
+    message,
+  };
+}
+
 async function probeClaude({ bin = DEFAULT_BIN, runner = execFileAsync } = {}) {
   try {
     const { stdout } = await runner(bin, ["--version"], {
@@ -130,11 +154,13 @@ export function createClaudeAdapter({
         });
         raw = JSON.parse(String(stdout || "{}"));
       } catch (err) {
-        return {
-          ok: false,
-          code: "launch_failed",
-          message: String(err?.message || err),
-        };
+        return claudeLaunchFailure(err);
+      }
+
+      // Exit 0 can still carry a subscription limit string in `result` with no tokens.
+      {
+        const limitHit = claudeLaunchFailure(null, JSON.stringify(raw));
+        if (limitHit.code === "rate_limited") return limitHit;
       }
 
       const runRef = String(raw.session_id || randomUUID());

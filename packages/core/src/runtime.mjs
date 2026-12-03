@@ -7,6 +7,7 @@ import { createMockAdapter } from "@seos/adapter-mock";
 export async function createRuntimeAdapter({
   mode = process.env.SEOS_V2_MODE || "mock",
   live = process.env.SEOS_V2_OPENCODE_LIVE === "1",
+  runners = null,
 } = {}) {
   if (mode === "opencode") {
     const { createMatrixRuntimeAdapter } = await import("./matrix-runtime.mjs");
@@ -14,6 +15,7 @@ export async function createRuntimeAdapter({
       liveOpenCode: live,
       liveClaude: process.env.SEOS_V2_CLAUDE_LIVE === "1",
       liveCodex: process.env.SEOS_V2_CODEX_LIVE === "1",
+      runners,
     });
   }
   if (mode === "cezar") {

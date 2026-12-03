@@ -30,6 +30,19 @@ test("agent roster shows each worker with the run it holds, or idle", async () =
     assert.ok(busy.since);
     const idle = roster.find((a) => a.id === "mac-host-2");
     assert.deepEqual([idle.status, idle.currentAssignment, idle.modelAlias], ["idle", null, null]);
+
+    store.upsertWorkerHeartbeat({
+      id: "mac-host-3",
+      busy: false,
+      meta: { v2: true, hostname: "host", runtime: "opencode" },
+    });
+    store.upsertWorkerHeartbeat({
+      id: "mac-host-3",
+      busy: false,
+      meta: { hostname: "host" },
+      mergeMeta: true,
+    });
+    assert.equal(store.agentRoster().some((a) => a.id === "mac-host-3"), true);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

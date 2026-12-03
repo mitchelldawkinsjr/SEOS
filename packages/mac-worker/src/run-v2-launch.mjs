@@ -209,9 +209,12 @@ export function readReviewVerdict(worktree) {
 
 /**
  * Run a V2 remote launch on this machine using the matrix/OpenCode adapters.
+ * @param {object} [opts]
+ * @param {(ev: { kind?: string, text: string }) => void} [opts.onLog] live tee → CP/Runtime
  */
-export async function runV2Launch(launch, env = process.env) {
+export async function runV2Launch(launch, env = process.env, opts = {}) {
   const intent = { ...(launch.intent || {}) };
+  const onLog = typeof opts.onLog === "function" ? opts.onLog : null;
   const repoCwd = resolveRepoCwd(intent.repo, env);
   if (!repoCwd) {
     return {
@@ -263,9 +266,23 @@ export async function runV2Launch(launch, env = process.env) {
   intent.timeoutMs = Number(env.SEOS_WORKER_TIMEOUT_MS || 1_200_000);
 
   const { createRuntimeAdapter } = await import("@seos/core/runtime");
+  let runners = null;
+  if (onLog) {
+    const {
+      createOpenCodeStreamingRunner,
+      createExecFileStreamingRunner,
+    } = await import("./stream-runner.mjs");
+    runners = {
+      opencode: createOpenCodeStreamingRunner(onLog),
+      claude: createExecFileStreamingRunner(onLog),
+      codex: createExecFileStreamingRunner(onLog),
+    };
+    onLog({ kind: "status", text: `start · ${intent.role || "agent"} · ${intent.label || intent.provider || "matrix"}` });
+  }
   const adapter = await createRuntimeAdapter({
     mode: env.SEOS_V2_MODE || "opencode",
     live: env.SEOS_V2_OPENCODE_LIVE !== "0",
+    runners,
   });
 
   const started = await adapter.start(intent, launch.correlationId);

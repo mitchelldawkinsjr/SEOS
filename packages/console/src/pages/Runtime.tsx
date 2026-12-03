@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, listField } from "../api/client";
 import { DataState } from "../components/DataState";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
 import { cezarCockpitUrl } from "../lib/cezar";
-import { epicItUrl, itSiteUrl, launchItUrl, workerItUrl } from "../lib/it";
 import { launchForWorker, resolveLaunchModel } from "../lib/launchModel";
 
 type RemoteLaunchRow = {
@@ -20,30 +19,35 @@ type RemoteLaunchRow = {
   updatedAt?: string;
 };
 
+type StreamEvent = { seq: number; at?: string; kind?: string; text: string };
+
+function attachLine(e: StreamEvent): string | null {
+  const text = String(e.text || "").trim();
+  if (!text) return null;
+  // Older workers teed the model catalog and empty step markers. Hide those.
+  if (/^(opencode\/|opencode-go\/)\S+$/.test(text)) return null;
+  if (/^opencode v\d/i.test(text)) return null;
+  if (
+    text === "tool_use" ||
+    text === "step_start · step-start" ||
+    text === "step_finish · step-finish"
+  ) {
+    return null;
+  }
+  const clock = e.at ? String(e.at).slice(11, 19) : "";
+  const bang = e.kind === "err" ? "! " : "";
+  return `${clock ? `${clock}  ` : ""}${bang}${text}`;
+}
+
 export function RuntimePage() {
   const scheduler = useResource(() => api.getSchedulerStatus(), []);
   const launches = useResource(() => api.getRemoteLaunches({ limit: 20 }), []);
   const doctor = useResource(() => api.getDoctor(), []);
   const [liveAt, setLiveAt] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const tick = async () => {
-      await Promise.all([
-        scheduler.reload({ silent: true }),
-        launches.reload({ silent: true }),
-        doctor.reload({ silent: true }),
-      ]);
-      if (!cancelled) setLiveAt(new Date().toISOString());
-    };
-    const id = window.setInterval(() => {
-      void tick();
-    }, 8_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(id);
-    };
-  }, [scheduler.reload, launches.reload, doctor.reload]);
+  const [attachId, setAttachId] = useState<string | null>(null);
+  const [streamLines, setStreamLines] = useState<StreamEvent[]>([]);
+  const streamSeq = useRef(0);
+  const streamBox = useRef<HTMLPreElement | null>(null);
 
   const sched =
     scheduler.state.status === "success" ||
@@ -65,6 +69,81 @@ export function RuntimePage() {
   const workers = Array.isArray(sched?.workers) ? sched!.workers! : [];
   const execution = String(sched?.execution || "local");
   const autoOn = Boolean(sched?.enabled && sched?.running);
+  const claimedIds = launchRows
+    .filter((r) => r.state === "claimed")
+    .map((r) => String(r.id));
+
+  useEffect(() => {
+    let cancelled = false;
+    const tick = async () => {
+      await Promise.all([
+        scheduler.reload({ silent: true }),
+        launches.reload({ silent: true }),
+        doctor.reload({ silent: true }),
+      ]);
+      if (!cancelled) setLiveAt(new Date().toISOString());
+    };
+    const id = window.setInterval(() => {
+      void tick();
+    }, 8_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [scheduler.reload, launches.reload, doctor.reload]);
+
+  // Prefer a live claimed launch for the attach panel.
+  useEffect(() => {
+    if (attachId && claimedIds.includes(attachId)) return;
+    const next = claimedIds[0] || null;
+    if (next !== attachId) setAttachId(next);
+  }, [attachId, claimedIds.join("|")]);
+
+  useEffect(() => {
+    if (!attachId) {
+      setStreamLines([]);
+      streamSeq.current = 0;
+      return;
+    }
+    let cancelled = false;
+    streamSeq.current = 0;
+    setStreamLines([]);
+    const pull = async () => {
+      try {
+        const res = await api.getRemoteLaunchEvents(attachId, {
+          after: streamSeq.current,
+          limit: 200,
+        });
+        if (cancelled) return;
+        const payload = res.data;
+        const evs = Array.isArray(payload.events) ? payload.events : [];
+        if (evs.length) {
+          setStreamLines((prev) => [...prev, ...evs].slice(-400));
+          const maxSeq = Math.max(
+            streamSeq.current,
+            ...evs.map((e: StreamEvent) => Number(e.seq) || 0),
+            Number(payload.lastSeq) || 0,
+          );
+          streamSeq.current = maxSeq;
+        }
+      } catch {
+        /* keep last lines */
+      }
+    };
+    void pull();
+    const id = window.setInterval(() => {
+      void pull();
+    }, 2_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [attachId]);
+
+  useEffect(() => {
+    const el = streamBox.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [streamLines]);
 
   return (
     <div className="page runtime-live">
@@ -79,8 +158,8 @@ export function RuntimePage() {
           </p>
           <h1>Live execution</h1>
           <p>
-            VPS orchestration pulse — auto-tick, remote Mac workers, and launch queue. Polls
-            quietly every 8s without remounting panels.
+            VPS orchestration pulse — auto-tick, remote Mac workers, launch queue, and live
+            CLI attach from worker tees. Polls quietly without remounting panels.
           </p>
         </div>
         <div className="hero-actions">
@@ -91,15 +170,6 @@ export function RuntimePage() {
           <Link className="btn btn-secondary" to="/portfolio">
             Portfolio
           </Link>
-          <a
-            className="btn btn-secondary"
-            href={itSiteUrl()}
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Opens local It (itcan.do). Requires It on this machine."
-          >
-            It site
-          </a>
           <a
             className="btn btn-secondary"
             href={cezarCockpitUrl()}
@@ -180,9 +250,6 @@ export function RuntimePage() {
             {workers.map((w) => {
               const launch = launchForWorker(String(w.id), launchRows);
               const modelInfo = resolveLaunchModel(launch);
-              const itHref = launch?.id
-                ? launchItUrl(String(launch.id))
-                : workerItUrl(String(w.id));
               const wsKey =
                 launch?.intent && typeof launch.intent === "object"
                   ? String(
@@ -230,21 +297,70 @@ export function RuntimePage() {
                   </p>
                 ) : null}
                 <footer className="hero-actions tight">
-                  <a
-                    className="btn btn-secondary"
-                    href={itHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Secondary: open the It board for this worker/launch on this machine"
-                  >
-                    Open in It
-                  </a>
+                  {launch?.id && launch.state === "claimed" ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setAttachId(String(launch.id))}
+                    >
+                      Attach
+                    </button>
+                  ) : null}
                 </footer>
               </article>
               );
             })}
           </div>
         )}
+      </section>
+
+      <section className="panel" aria-labelledby="attach-title">
+        <div className="section-head">
+          <h2 id="attach-title">Attach</h2>
+          <p>
+            What this session is doing: assistant text, the tool it just ran, and whether the
+            step is still calling tools or finished.
+          </p>
+        </div>
+        <div className="attach-toolbar">
+          <label className="muted" htmlFor="attach-launch">
+            Launch
+          </label>
+          <select
+            id="attach-launch"
+            className="mono"
+            value={attachId || ""}
+            onChange={(e) => setAttachId(e.target.value || null)}
+          >
+            <option value="">—</option>
+            {launchRows
+              .filter((r) => r.state === "claimed" || r.state === "done" || r.state === "failed")
+              .slice(0, 15)
+              .map((r) => {
+                const key = String(
+                  (r.intent as { workstreamKey?: string } | undefined)?.workstreamKey ||
+                    r.workstreamId ||
+                    "",
+                );
+                return (
+                  <option key={r.id} value={r.id}>
+                    {r.state} · {key || r.id.slice(0, 12)} · {r.claimedBy || "?"}
+                  </option>
+                );
+              })}
+          </select>
+          <span className="muted">
+            {streamLines.length ? `${streamLines.length} lines` : "no lines yet"}
+          </span>
+        </div>
+        <pre className="attach-stream" ref={streamBox} aria-live="polite">
+          {streamLines.length
+            ? streamLines.map(attachLine).filter(Boolean).join("\n") ||
+              "No session text yet — waiting for the model to speak or call a tool."
+            : attachId
+              ? "Waiting for the session to speak or call a tool…"
+              : "No claimed launch to attach."}
+        </pre>
       </section>
 
       <section className="panel" aria-labelledby="queue-title">
@@ -329,28 +445,13 @@ export function RuntimePage() {
                       <td className="mono">{row.claimedBy || "—"}</td>
                       <td>{formatWhen(row.updatedAt || row.createdAt)}</td>
                       <td>
-                        <a
+                        <button
+                          type="button"
                           className="btn btn-secondary"
-                          href={launchItUrl(String(row.id))}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="Open stable It board for this launch (publish via seos-it if missing)"
+                          onClick={() => setAttachId(String(row.id))}
                         >
-                          Open in It
-                        </a>
-                        {row.epicId ? (
-                          <>
-                            {" "}
-                            <a
-                              className="muted"
-                              href={epicItUrl(String(row.epicId))}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              epic board
-                            </a>
-                          </>
-                        ) : null}
+                          Attach
+                        </button>
                       </td>
                     </tr>
                   );

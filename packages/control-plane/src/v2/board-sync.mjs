@@ -205,6 +205,48 @@ export function createBoardSync({
             sendBackForMerge(ws, errors);
             ws.state = store.getWorkstream(ws.id)?.state || ws.state;
           }
+          // Owner auto-merge: squash open review-ok PRs when the plane flag is on.
+          if (
+            ws.state === "awaiting_merge" &&
+            pr?.state === "open" &&
+            pr.mergeable !== false &&
+            typeof store.getAutoMerge === "function" &&
+            store.getAutoMerge() &&
+            typeof github.mergePullRequest === "function"
+          ) {
+            const repo = repoOf.get(ws.epicId);
+            const num = Number(String(ws.prRef).replace(/^.*[#/]/, ""));
+            if (repo && Number.isFinite(num) && num > 0) {
+              try {
+                const merged = await github.mergePullRequest({
+                  repoFullName: repo,
+                  number: num,
+                  method: "squash",
+                  commitTitle: `${ws.key}: ${ws.title || "SEOS auto-merge"}`,
+                });
+                if (merged?.ok && typeof store.markMerged === "function") {
+                  const marked = store.markMerged(ws.id, { actor: "owner-auto-merge" });
+                  if (onMerged && marked?.milestoneComplete?.complete) await onMerged(marked);
+                  pr = await prState(ws.prRef);
+                  ws.state = store.getWorkstream(ws.id)?.state || ws.state;
+                } else if (!merged?.ok) {
+                  errors.push({
+                    ref: ws.prRef,
+                    label: ws.key,
+                    code: merged?.code || "auto_merge_failed",
+                    message: merged?.message || null,
+                  });
+                }
+              } catch (err) {
+                errors.push({
+                  ref: ws.prRef,
+                  label: ws.key,
+                  code: "auto_merge_exception",
+                  message: err.message,
+                });
+              }
+            }
+          }
           if (pr?.merged && typeof store.markMerged === "function") {
             try {
               const merged = store.markMerged(ws.id, { actor: "github-reconcile" });

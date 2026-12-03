@@ -4,11 +4,48 @@ import { DataState } from "../components/DataState";
 import { MoneyCell } from "../components/MoneyCell";
 import { useResource } from "../hooks/useResource";
 import { describeRuntimePosture, formatTokens, formatWhen } from "../lib/format";
+import {
+  MATRIX_FLOOR,
+  effectiveEstimateMicros,
+  rollupUsage,
+  sharePct,
+  shortModel,
+} from "../lib/usageEconomics";
+
+function ShareBar({
+  value,
+  max,
+  label,
+  tone = "primary",
+}: {
+  value: number;
+  max: number;
+  label: string;
+  tone?: "primary" | "amber" | "muted";
+}) {
+  const pct = max > 0 ? Math.min(100, (100 * value) / max) : 0;
+  return (
+    <div className="share-row" title={label}>
+      <div className={`share-track tone-${tone}`} aria-hidden="true">
+        <span className="share-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <span className="share-label mono">{label}</span>
+    </div>
+  );
+}
 
 export function EconomicsPage() {
   const usage = useResource(() => api.getUsage(), []);
   const budgets = useResource(() => api.getBudgets(), []);
   const caps = useResource(() => api.getCapabilities(), []);
+
+  const slices =
+    usage.state.status === "success"
+      ? listField<UsageSlice>(usage.state.data, ["slices", "items"])
+      : [];
+  const rollup = rollupUsage(slices);
+  const maxModelRuns = Math.max(1, ...rollup.byModel.map((b) => b.runs));
+  const floorTotalUsd = MATRIX_FLOOR.reduce((a, f) => a + f.floorUsd, 0);
 
   return (
     <div className="page">
@@ -18,101 +55,180 @@ export function EconomicsPage() {
           <span className="slash" aria-hidden="true">
             /
           </span>
-          <span className="path">/v1/economics</span>
+          <span className="path">/v1/usage</span>
         </p>
         <h1>Model economics</h1>
         <p>
-          Metered vs estimated costs. Unknown values stay labeled — never coerced to zero.
+          Live matrix usage, API-equivalent dollar estimates, and subscription floor. Unknown cash
+          stays labeled — never coerced to zero.
         </p>
       </header>
 
-      <dl className="metric-strip cols-4" aria-label="Spend posture">
+      <dl className="metric-strip cols-5" aria-label="Matrix spend posture">
         <div>
           <dt>Spend posture</dt>
-          <dd className={caps.state.status === "success" && describeRuntimePosture(caps.state.data).warning ? "metric-warn" : undefined}>
+          <dd
+            className={
+              caps.state.status === "success" && describeRuntimePosture(caps.state.data).warning
+                ? "metric-warn"
+                : undefined
+            }
+          >
             {caps.state.status === "success"
               ? describeRuntimePosture(caps.state.data).label
               : "unknown"}
           </dd>
         </div>
         <div>
-          <dt>Org metered cap</dt>
-          <dd>
-            {budgets.state.status === "success" ? (
-              <MoneyCell
-                micros={
-                  listField<Budget>(budgets.state.data, ["budgets", "items"]).find(
-                    (b) => b.capMicros != null,
-                  )?.capMicros
-                }
-              />
-            ) : (
-              "unknown"
-            )}
+          <dt>Observed runs</dt>
+          <dd className="mono">{rollup.runs || "—"}</dd>
+        </div>
+        <div>
+          <dt>Tokens in / out</dt>
+          <dd className="mono">
+            {formatTokens(rollup.inputTokens || null)}
+            <span className="muted"> / </span>
+            {formatTokens(rollup.outputTokens || null)}
           </dd>
         </div>
         <div>
-          <dt>Reserved exposure</dt>
+          <dt>API-eq estimate</dt>
           <dd>
-            {budgets.state.status === "success" ? (
-              <MoneyCell
-                micros={
-                  listField<Budget>(budgets.state.data, ["budgets", "items"]).find(
-                    (b) => b.reservedMicros != null,
-                  )?.reservedMicros
-                }
-              />
-            ) : (
-              "unknown"
-            )}
+            <MoneyCell micros={rollup.estimatedMicros} estimated />
           </dd>
         </div>
         <div>
-          <dt>Actual spent</dt>
+          <dt>Metered cash</dt>
           <dd>
-            {usage.state.status === "success" && usage.state.data.totals ? (
-              <MoneyCell micros={usage.state.data.totals.actualCostMicros} />
-            ) : budgets.state.status === "success" ? (
-              <MoneyCell
-                micros={
-                  listField<Budget>(budgets.state.data, ["budgets", "items"]).find(
-                    (b) => b.spentMicros != null,
-                  )?.spentMicros
-                }
-              />
-            ) : (
-              "unknown"
-            )}
+            <MoneyCell micros={rollup.actualMicros} />
           </dd>
         </div>
       </dl>
 
-      <section className="panel" aria-labelledby="matrix-title">
+      <section className="panel" aria-labelledby="matrix-perf-title">
         <div className="section-head">
-          <h2 id="matrix-title">Owner matrix</h2>
-          <p>Subscription floor $50. Soft architecture mix — not a hard meter.</p>
+          <h2 id="matrix-perf-title">Matrix performance</h2>
+          <p>
+            Subscription floor ${floorTotalUsd}/mo. API-eq is what these tokens would cost on list
+            rates — not what the subscriptions billed.
+          </p>
         </div>
         <div className="matrix-floor" role="list">
-          <article className="matrix-card" role="listitem">
-            <h3>OpenCode Go</h3>
-            <p className="mono money">$10</p>
-            <p>GLM 5.3 · DeepSeek Flash</p>
-          </article>
-          <article className="matrix-card" role="listitem">
-            <h3>Claude Pro</h3>
-            <p className="mono money">$20</p>
-            <p>Sonnet 5.5 · Opus 5.5</p>
-          </article>
-          <article className="matrix-card" role="listitem">
-            <h3>ChatGPT Plus</h3>
-            <p className="mono money">$20</p>
-            <p>GPT-6.2 Sol · GPT-6.2 Astra · Codex</p>
-          </article>
+          {MATRIX_FLOOR.map((floor) => {
+            const bucket = rollup.byProvider.find((b) => floor.match.test(b.key)) || {
+              key: floor.provider,
+              runs: 0,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              estimatedMicros: 0,
+              actualMicros: 0,
+              estimatedKnown: false,
+              actualKnown: false,
+            };
+            const runShare = sharePct(bucket.runs, rollup.runs || 1);
+            return (
+              <article className="matrix-card" role="listitem" key={floor.provider}>
+                <h3>{floor.provider}</h3>
+                <p className="mono money">${floor.floorUsd}</p>
+                <p>{floor.models}</p>
+                <dl className="matrix-stats">
+                  <div>
+                    <dt>Runs</dt>
+                    <dd className="mono">
+                      {bucket.runs} <span className="muted">({runShare}%)</span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>API-eq</dt>
+                    <dd>
+                      <MoneyCell
+                        micros={bucket.estimatedKnown ? bucket.estimatedMicros : null}
+                        estimated
+                      />
+                    </dd>
+                  </div>
+                </dl>
+                <ShareBar
+                  value={bucket.runs}
+                  max={Math.max(1, rollup.runs)}
+                  label={`${runShare}% of runs`}
+                />
+              </article>
+            );
+          })}
+        </div>
+
+        <div className="econ-split">
+          <div>
+            <h3 className="econ-subhead">Model mix</h3>
+            {rollup.byModel.length === 0 ? (
+              <p className="muted">No model usage observed yet.</p>
+            ) : (
+              <ul className="share-list">
+                {rollup.byModel.map((b) => (
+                  <li key={b.key}>
+                    <div className="share-meta">
+                      <span className="mono">{b.key}</span>
+                      <span className="muted">
+                        {b.runs} runs · {formatTokens(b.inputTokens)} in ·{" "}
+                        <MoneyCell
+                          micros={b.estimatedKnown ? b.estimatedMicros : null}
+                          estimated
+                        />
+                      </span>
+                    </div>
+                    <ShareBar
+                      value={b.runs}
+                      max={maxModelRuns}
+                      label={`${sharePct(b.runs, rollup.runs)}%`}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div>
+            <h3 className="econ-subhead">Role mix</h3>
+            {rollup.byRole.length === 0 ? (
+              <p className="muted">No role attribution yet.</p>
+            ) : (
+              <ul className="share-list">
+                {rollup.byRole.map((b) => (
+                  <li key={b.key}>
+                    <div className="share-meta">
+                      <span className="mono">{b.key}</span>
+                      <span className="muted">
+                        {b.runs} ·{" "}
+                        <MoneyCell
+                          micros={b.estimatedKnown ? b.estimatedMicros : null}
+                          estimated
+                        />
+                      </span>
+                    </div>
+                    <ShareBar
+                      value={b.runs}
+                      max={Math.max(1, ...rollup.byRole.map((r) => r.runs))}
+                      label={`${sharePct(b.runs, rollup.runs)}%`}
+                      tone="amber"
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
         <div className="guidance-chips" aria-label="Architecture model mix">
           <span className="chip chip-sol">GPT-6.2 Sol · ~75% routine architecture</span>
           <span className="chip chip-astra">GPT-6.2 Astra · ~25% complex architect</span>
           <span className="chip chip-mute">soft targetShare · not enforced</span>
+        </div>
+      </section>
+
+      <section className="panel" aria-labelledby="matrix-title">
+        <div className="section-head">
+          <h2 id="matrix-title">Owner matrix</h2>
+          <p>Role → model routing. Intentional OFF routes stay visible.</p>
         </div>
         <table className="data-table">
           <thead>
@@ -183,8 +299,82 @@ export function EconomicsPage() {
           </tbody>
         </table>
         <p className="matrix-off-note">
-          Intentional OFF: Bedrock/Ergo · metered reserve · auto-merge · warming
+          Intentional OFF: Bedrock/Ergo · metered reserve · warming. Auto-merge toggle lives on
+          Status.
         </p>
+      </section>
+
+      <section className="panel" aria-labelledby="usage-title">
+        <div className="section-head">
+          <h2 id="usage-title">Recent usage</h2>
+          <p>
+            Per-run tokens with cash when metered, otherwise API-equivalent estimate from posted
+            list $/MTok. Rate-card fills gaps when the provider reported no price.
+          </p>
+        </div>
+        <DataState state={usage.state} onRetry={usage.reload}>
+          {() =>
+            slices.length === 0 ? (
+              <div className="state-block" role="status">
+                <p className="state-title">Empty</p>
+                <p className="state-copy">No usage slices observed yet.</p>
+              </div>
+            ) : (
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">When</th>
+                    <th scope="col">WS</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Model</th>
+                    <th scope="col">Provider</th>
+                    <th scope="col">In / out</th>
+                    <th scope="col">API-eq</th>
+                    <th scope="col">Cash</th>
+                    <th scope="col">Source</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {slices.slice(0, 40).map((s, i) => {
+                    const est = effectiveEstimateMicros(s);
+                    return (
+                      <tr key={s.id || `${s.modelId}-${i}`}>
+                        <td>{formatWhen(s.asOf)}</td>
+                        <td className="mono">{s.workstreamKey || "—"}</td>
+                        <td>{s.role || s.usageClass || "—"}</td>
+                        <td className="mono" title={s.modelId || undefined}>
+                          {shortModel(s.modelId) || "unknown"}
+                        </td>
+                        <td>{s.provider || "—"}</td>
+                        <td className="mono">
+                          {formatTokens(s.inputTokens)}
+                          <span className="muted"> / </span>
+                          {formatTokens(s.outputTokens)}
+                        </td>
+                        <td>
+                          <MoneyCell micros={est.micros} estimated />
+                          {est.source === "rate-card" ? (
+                            <span className="tag-est" title={est.rateLabel}>
+                              {" "}
+                              rate
+                            </span>
+                          ) : null}
+                        </td>
+                        <td>
+                          <MoneyCell micros={s.actualCostMicros} />
+                        </td>
+                        <td className="muted">
+                          {s.billingMode || "—"}
+                          {s.outcome && s.outcome !== "ok" ? ` · ${s.outcome}` : ""}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )
+          }
+        </DataState>
       </section>
 
       <section className="panel" aria-labelledby="budgets-title">
@@ -233,97 +423,6 @@ export function EconomicsPage() {
               </tbody>
             </table>
           )}
-        </DataState>
-      </section>
-
-      <section className="panel" aria-labelledby="usage-title">
-        <div className="section-head">
-          <h2 id="usage-title">Usage</h2>
-          <p>Provider-reported counters with provenance. Estimated ≠ billed.</p>
-        </div>
-        <DataState state={usage.state} onRetry={usage.reload}>
-          {(data) => {
-            const slices = listField<UsageSlice>(data, ["slices", "items"]);
-            const totals = data.totals;
-            return (
-              <>
-                {totals ? (
-                  <dl className="kv compact">
-                    <div>
-                      <dt>Input</dt>
-                      <dd>{formatTokens(totals.inputTokens)}</dd>
-                    </div>
-                    <div>
-                      <dt>Cache read</dt>
-                      <dd>{formatTokens(totals.cacheReadTokens)}</dd>
-                    </div>
-                    <div>
-                      <dt>Cache write</dt>
-                      <dd>{formatTokens(totals.cacheWriteTokens)}</dd>
-                    </div>
-                    <div>
-                      <dt>Output</dt>
-                      <dd>{formatTokens(totals.outputTokens)}</dd>
-                    </div>
-                    <div>
-                      <dt>Actual cost</dt>
-                      <dd>
-                        <MoneyCell micros={totals.actualCostMicros} />
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Estimated</dt>
-                      <dd>
-                        <MoneyCell micros={totals.estimatedCostMicros} estimated />
-                      </dd>
-                    </div>
-                  </dl>
-                ) : null}
-
-                {slices.length === 0 ? (
-                  <div className="state-block" role="status">
-                    <p className="state-title">Empty</p>
-                    <p className="state-copy">No usage slices observed yet.</p>
-                  </div>
-                ) : (
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Model</th>
-                        <th scope="col">Input</th>
-                        <th scope="col">Cache R/W</th>
-                        <th scope="col">Output</th>
-                        <th scope="col">Actual</th>
-                        <th scope="col">Estimated</th>
-                        <th scope="col">Provenance</th>
-                        <th scope="col">As of</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {slices.map((s, i) => (
-                        <tr key={s.id || `${s.modelId}-${i}`}>
-                          <td className="mono">{s.modelId || "unknown"}</td>
-                          <td>{formatTokens(s.inputTokens)}</td>
-                          <td>
-                            {formatTokens(s.cacheReadTokens)} / {formatTokens(s.cacheWriteTokens)}
-                          </td>
-                          <td>{formatTokens(s.outputTokens)}</td>
-                          <td>
-                            <MoneyCell micros={s.actualCostMicros} />
-                          </td>
-                          <td>
-                            <MoneyCell micros={s.estimatedCostMicros} estimated />
-                          </td>
-                          <td>{s.provenance || s.billingMode || "—"}</td>
-                          <td>{formatWhen(s.asOf)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </>
-            );
-          }}
         </DataState>
       </section>
     </div>

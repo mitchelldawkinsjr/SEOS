@@ -38,8 +38,32 @@ test("subscription price is an estimate, never cash; metered carries the charge;
   const met = launchUsageObservation("org", row("Metered API reserve"), { ok: true, usage: USAGE }, "t");
   assert.equal(met.actualChargeMicros, 30000);
   const partial = launchUsageObservation("org", row("Claude Pro"), { ok: true, usage: { output: 5 } }, "t");
-  assert.deepEqual([partial.inputTotal, partial.cacheRead, partial.estimatedChargeMicros, partial.confidence], [null, null, null, "partial"]);
+  assert.deepEqual(
+    [partial.inputTotal, partial.cacheRead, partial.estimatedChargeMicros, partial.confidence],
+    [null, null, null, "partial"],
+  );
+  const sonnetFill = launchUsageObservation(
+    "org",
+    row("Claude Pro"),
+    { ok: true, model: "sonnet", usage: { output: 5 } },
+    "t",
+  );
+  assert.ok(sonnetFill.estimatedChargeMicros > 0, "rate-card fills sonnet when provider omits price");
   assert.equal(launchUsageObservation("org", row("x"), { ok: true }, "t"), null);
+
+  const freeGo = launchUsageObservation(
+    "org",
+    row("OpenCode Go"),
+    {
+      ok: true,
+      model: "opencode-go/glm-5.3",
+      usage: { ...USAGE, reportedCostMicros: 0, provenance: "opencode-step_finish" },
+    },
+    "t"
+  );
+  assert.equal(freeGo.actualChargeMicros, null);
+  assert.ok(freeGo.estimatedChargeMicros > 0);
+  assert.match(freeGo.provenance, /rate-card/);
 });
 
 test("completing a remote launch records its usage once, attributed to the workstream", async () => {

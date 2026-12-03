@@ -96,6 +96,14 @@ export function createControlPlaneClient({
         body
       );
     },
+    /** Live CLI transcript lines for Runtime attach (best-effort). */
+    v2LaunchEvents(launchId, body) {
+      return request(
+        "POST",
+        `/v1/workers/v2/launches/${encodeURIComponent(launchId)}/events`,
+        body
+      );
+    },
     v2BindGithub(workstreamId, body) {
       return request(
         "POST",

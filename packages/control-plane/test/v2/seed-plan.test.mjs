@@ -67,12 +67,13 @@ test("seedPlanFromEpic prefers incomplete milestone and non-colliding keys", () 
   assert.equal(plan.seed.milestone, "M1");
   const impl = plan.workstreams.filter((w) => w.role !== "reviewer");
   const rev = plan.workstreams.filter((w) => w.role === "reviewer");
-  assert.equal(impl.length, 4);
-  assert.equal(rev.length, 4);
+  assert.equal(impl.length, 5); // 4 bullets + wiring stream for shared index files
+  assert.equal(rev.length, 5);
   assert.equal(impl[0].key, "E");
-  assert.ok(plan.dependencies.some((d) => d.from === "E" && d.to === "F"));
+  assert.ok(plan.dependencies.some((d) => d.from === "E" && d.to === "F")); // M1 foundation fan-in
   assert.ok(plan.dependencies.some((d) => d.from === "E" && d.to === rev[0].key));
-  assert.ok(plan.workstreams[0].scopeGlobs.includes("src/**"));
+  assert.deepEqual(impl[0].scopeGlobs.slice(0, 1), ["src/workspace-scoped/**"]);
+  assert.ok(impl.at(-1).scopeGlobs.includes("README.md"));
 });
 
 test("seedPlanFromEpic explicit M0 with empty usedKeys", () => {
@@ -88,11 +89,11 @@ test("seedPlanFromEpic explicit M0 with empty usedKeys", () => {
     { milestone: "M0", includeReviewers: false }
   );
   assert.equal(plan.seed.milestone, "M0");
-  assert.equal(plan.workstreams.length, 2);
+  assert.equal(plan.workstreams.length, 3); // 2 bullets + wiring
   assert.equal(plan.workstreams[0].key, "A");
   assert.deepEqual(
     plan.dependencies.map((d) => `${d.from}->${d.to}`),
-    ["A->B"]
+    ["A->B", "A->C", "B->C"]
   );
 });
 
@@ -108,4 +109,43 @@ test("seedPlanFromEpic falls back without milestones", () => {
   assert.equal(plan.workstreams.length, 2);
   assert.equal(plan.seed.milestone, null);
   assert.match(plan.objective, /Seeded plan from epic/);
+});
+
+test("seedPlanFromEpic runs non-foundation milestone streams in parallel with disjoint scopes", () => {
+  const plan = seedPlanFromEpic(
+    {
+      repo: "mitchelldawkinsjr/360web-lead-engine",
+      objective: `### M5 — Revenue
+- [ ] Dashboard funnel metrics
+- [ ] Report generation costs
+- [ ] Pilot target measurement
+`,
+    },
+    { milestone: "M5", includeReviewers: true }
+  );
+  const impl = plan.workstreams.filter((w) => w.role !== "reviewer");
+  const [wiring] = impl.slice(-1);
+  const bulletKeys = impl.slice(0, -1).map((w) => w.key);
+  // No bullet waits on another bullet: only the wiring stream and reviewers have inbound edges.
+  const implEdges = plan.dependencies.filter((d) => bulletKeys.includes(d.to));
+  assert.deepEqual(implEdges, []);
+  assert.deepEqual(plan.dependencies.filter((d) => d.to === wiring.key).map((d) => d.from), bulletKeys);
+  const locks = impl.flatMap((w) => w.scopeGlobs);
+  assert.equal(new Set(locks).size, locks.length, "implementer scopes must not share a lock key");
+  assert.match(impl[0].task, /Do not edit shared index files/);
+});
+
+test("seedPlanFromEpic keeps repo-wide scope for unknown repos and single-bullet milestones", () => {
+  const unknown = seedPlanFromEpic(
+    { repo: "acme/app", objective: "### M3 — X\n- [ ] One\n- [ ] Two\n" },
+    { milestone: "M3", includeReviewers: false }
+  );
+  assert.equal(unknown.workstreams.length, 2);
+  assert.deepEqual(unknown.dependencies, []);
+  const single = seedPlanFromEpic(
+    { repo: "mitchelldawkinsjr/360web-lead-engine", objective: "### M3 — X\n- [ ] Only\n" },
+    { milestone: "M3", includeReviewers: false }
+  );
+  assert.equal(single.workstreams.length, 1);
+  assert.ok(single.workstreams[0].scopeGlobs.includes("src/**"));
 });

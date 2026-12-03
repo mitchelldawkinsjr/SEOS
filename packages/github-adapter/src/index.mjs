@@ -210,6 +210,24 @@ export function createMockGithubAdapter() {
         pull: { number, draft: false, labels, repoFullName },
       };
     },
+    async mergePullRequest({
+      repoFullName,
+      number,
+      method = "squash",
+      commitTitle = null,
+    } = {}) {
+      return {
+        ok: true,
+        merged: true,
+        method,
+        pull: {
+          number,
+          repoFullName,
+          url: `https://github.com/${repoFullName}/pull/${number}`,
+          commitTitle,
+        },
+      };
+    },
   };
 }
 
@@ -885,6 +903,43 @@ export function createLiveGithubAdapter({
           draft: false,
           labels,
           repoFullName,
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+        },
+      };
+    },
+    async mergePullRequest({
+      repoFullName,
+      number,
+      method = "squash",
+      commitTitle = null,
+    } = {}) {
+      if (!token) return { ok: false, code: "missing_token" };
+      const [owner, repo] = String(repoFullName || "").split("/");
+      if (!owner || !repo || !number) return { ok: false, code: "missing_args" };
+      const body = {
+        merge_method: ["merge", "squash", "rebase"].includes(method) ? method : "squash",
+      };
+      if (commitTitle) body.commit_title = String(commitTitle).slice(0, 240);
+      const { ok, status, json } = await rest(`/repos/${owner}/${repo}/pulls/${number}/merge`, {
+        method: "PUT",
+        body,
+      });
+      if (!ok) {
+        return {
+          ok: false,
+          code: status === 405 ? "not_mergeable" : status === 409 ? "conflict" : "merge_failed",
+          message: json?.message || `merge failed (${status})`,
+          status,
+        };
+      }
+      return {
+        ok: true,
+        merged: Boolean(json?.merged ?? true),
+        method: body.merge_method,
+        sha: json?.sha || null,
+        pull: {
+          number: Number(number),
+          repoFullName: `${owner}/${repo}`,
           url: `https://github.com/${owner}/${repo}/pull/${number}`,
         },
       };

@@ -9,7 +9,6 @@ import { WorkstreamDag } from "../components/WorkstreamDag";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
 import { cezarCockpitUrl, cezarRunUrl } from "../lib/cezar";
-import { epicItUrl, workstreamItUrl } from "../lib/it";
 import {
   formatSchedulerTickNote,
   summarizeWorkstreamPosture,
@@ -317,15 +316,6 @@ export function EpicWorkspacePage() {
             </Link>
             <a
               className="btn btn-secondary"
-              href={epicItUrl(epicId)}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Secondary: It board for this epic (local itcan.do)"
-            >
-              Open in It
-            </a>
-            <a
-              className="btn btn-secondary"
               href={
                 activeExec?.session?.sessionRef
                   ? cezarRunUrl(activeExec.session.sessionRef)
@@ -597,15 +587,6 @@ export function EpicWorkspacePage() {
                               Cancel
                             </button>
                           ) : null}
-                          <a
-                            className="btn btn-secondary"
-                            href={workstreamItUrl(String(w.id))}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title="Open It review board for this workstream"
-                          >
-                            It
-                          </a>
                         </div>
                       </td>
                     </tr>

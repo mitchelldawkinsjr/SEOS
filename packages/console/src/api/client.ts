@@ -192,6 +192,11 @@ export const api = {
     const res = await request<unknown>("/v1/capabilities");
     return { data: normalizeCapabilities(res.data) as CapabilitiesResponse, fetchedAt: res.fetchedAt };
   },
+  setAutoMerge: (enabled: boolean) =>
+    request<{ autoMerge?: boolean; swept?: unknown[] }>("/v1/settings/auto-merge", {
+      method: "POST",
+      body: JSON.stringify({ enabled, actor: "owner" }),
+    }),
   getPortfolio: async () => {
     const res = await request<unknown>("/v1/portfolio");
     return { data: normalizePortfolio(res.data) as PortfolioResponse, fetchedAt: res.fetchedAt };
@@ -348,6 +353,18 @@ export const api = {
         updatedAt?: string;
       }>;
     }>(`/v1/remote-launches${suffix}`);
+  },
+  /** Live CLI transcript from Mac worker tee (Runtime attach). */
+  getRemoteLaunchEvents: (launchId: string, opts: { after?: number; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.after != null) q.set("after", String(opts.after));
+    if (opts.limit != null) q.set("limit", String(opts.limit));
+    const suffix = q.toString() ? `?${q}` : "";
+    return request<{
+      launchId?: string;
+      lastSeq?: number;
+      events?: Array<{ seq: number; at?: string; kind?: string; text: string }>;
+    }>(`/v1/remote-launches/${encodeURIComponent(launchId)}/events${suffix}`);
   },
   getDoctor: () => request<Record<string, unknown>>("/v1/doctor"),
   getWorkersV2: () =>

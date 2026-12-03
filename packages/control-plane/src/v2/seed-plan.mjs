@@ -26,6 +26,30 @@ function scopesForRepo(repo = "") {
   return ["docs/**", "README.md", ".github/**", "tests/**"];
 }
 
+/** Shared index files every stream wants to touch; owned by one final wiring stream. */
+function sharedFilesForRepo(repo = "") {
+  const r = String(repo).toLowerCase();
+  if (r.includes("lead-engine") || r.includes("360web")) {
+    return ["README.md", "AGENTS.md", "docs/README.md", "docs/contracts/README.md", ".github/workflows/validate.yml"];
+  }
+  return null; // shortcut: per-area scopes only for repos with a known layout; add one here to parallelize it
+}
+
+/** Disjoint per-area globs so parallel writers never share a scope lock. */
+function areaScopes(slug) {
+  return [`src/${slug}/**`, `tests/${slug}-check.mjs`, `tests/fixtures/${slug}/**`, `docs/contracts/${slug.toUpperCase()}.md`];
+}
+
+const STOP = new Set(["a", "an", "and", "the", "of", "for", "to", "on", "in", "with", "add", "support", "build", "make"]);
+export function areaSlug(text, taken = new Set()) {
+  const words = String(text).toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w && !STOP.has(w));
+  const base = words.slice(0, 2).join("-") || "area";
+  let slug = base;
+  for (let i = 2; taken.has(slug); i += 1) slug = `${base}-${i}`;
+  taken.add(slug);
+  return slug;
+}
+
 function truncate(s, n) {
   const t = String(s || "").replace(/\s+/g, " ").trim();
   if (t.length <= n) return t;
@@ -125,23 +149,16 @@ export function resolveMilestoneId(objective, { milestone, lastSeeded } = {}) {
 }
 
 /**
- * Fan-in deps for M1-style foundation (first → rest); otherwise chain.
+ * Foundation milestones (M0/M1) fan in: first stream lands, the rest build on it.
+ * Every other milestone runs its streams in parallel; order is not a dependency.
  */
 function buildDependencies(implKeys, milestoneId) {
   const dependencies = [];
   if (implKeys.length <= 1) return dependencies;
-  if (String(milestoneId).toUpperCase() === "M1") {
+  if (["M0", "M1"].includes(String(milestoneId).toUpperCase())) {
     for (let i = 1; i < implKeys.length; i += 1) {
       dependencies.push({ from: implKeys[0], to: implKeys[i], condition: "merged" });
     }
-    return dependencies;
-  }
-  for (let i = 0; i < implKeys.length - 1; i += 1) {
-    dependencies.push({
-      from: implKeys[i],
-      to: implKeys[i + 1],
-      condition: "merged",
-    });
   }
   return dependencies;
 }
@@ -172,19 +189,23 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
   if (milestoneId) {
     const m = milestones.find((x) => x.id === milestoneId);
     const bullets = implementationBullets(sectionBullets(objective, m));
-    const implCount = Math.max(1, bullets.length || 1);
+    const shared = bullets.length > 1 ? sharedFilesForRepo(repo) : null;
+    const implCount = Math.max(1, bullets.length || 1) + (shared ? 1 : 0);
     const reviewSlots = includeReviewers ? implCount : 0;
     const keys = allocateKeys(usedKeys, implCount + reviewSlots);
     const implKeys = keys.slice(0, implCount);
     const reviewKeys = keys.slice(implCount);
 
     if (bullets.length) {
+      const taken = new Set();
       workstreams = bullets.map((b, i) => ({
         key: implKeys[i],
         title: truncate(b, 96),
-        task: b, // full bullet: the title is truncated for display only
+        task: shared
+          ? `${b}\n\nOwn only your scope. Do not edit shared index files (${shared.join(", ")}); the wiring stream links your work.`
+          : b, // full bullet: the title is truncated for display only
         role: i === 0 && milestoneId === "M0" ? "researcher" : "implementer",
-        scopeGlobs: [...scopes],
+        scopeGlobs: shared ? areaScopes(areaSlug(b, taken)) : [...scopes],
         milestone: milestoneId,
       }));
     } else {
@@ -204,6 +225,19 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
       milestoneId
     );
 
+    if (shared) {
+      const wiringKey = implKeys[implCount - 1];
+      for (const w of workstreams) dependencies.push({ from: w.key, to: wiringKey, condition: "merged" });
+      workstreams.push({
+        key: wiringKey,
+        title: truncate(`Wire ${milestoneId} work into indexes and CI`, 96),
+        task: `Link every ${milestoneId} contract from the shared index files and add each new tests/*-check.mjs to CI. Make all checks pass on main. Change nothing else.`,
+        role: "implementer",
+        scopeGlobs: [...shared],
+        milestone: milestoneId,
+      });
+    }
+
     if (includeReviewers) {
       const implOnly = [...workstreams];
       for (let i = 0; i < implOnly.length; i += 1) {
@@ -213,7 +247,7 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
           key: rKey,
           title: truncate(`Review ${impl.key}: ${impl.title}`, 96),
           role: "reviewer",
-          scopeGlobs: [...scopes],
+          scopeGlobs: [...impl.scopeGlobs],
           milestone: milestoneId,
           reviewsKey: impl.key,
         });

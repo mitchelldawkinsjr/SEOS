@@ -15,8 +15,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@seos/core": "file:../core",
-    "@seos/it-bridge": "file:../it-bridge"
+    "@seos/core": "file:../core"
   },
   "files": [
     "src",
