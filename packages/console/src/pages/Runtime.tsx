@@ -21,6 +21,24 @@ type RemoteLaunchRow = {
 
 type StreamEvent = { seq: number; at?: string; kind?: string; text: string };
 
+function attachLine(e: StreamEvent): string | null {
+  const text = String(e.text || "").trim();
+  if (!text) return null;
+  // Older workers teed the model catalog and empty step markers. Hide those.
+  if (/^(opencode\/|opencode-go\/)\S+$/.test(text)) return null;
+  if (/^opencode v\d/i.test(text)) return null;
+  if (
+    text === "tool_use" ||
+    text === "step_start · step-start" ||
+    text === "step_finish · step-finish"
+  ) {
+    return null;
+  }
+  const clock = e.at ? String(e.at).slice(11, 19) : "";
+  const bang = e.kind === "err" ? "! " : "";
+  return `${clock ? `${clock}  ` : ""}${bang}${text}`;
+}
+
 export function RuntimePage() {
   const scheduler = useResource(() => api.getSchedulerStatus(), []);
   const launches = useResource(() => api.getRemoteLaunches({ limit: 20 }), []);
@@ -300,8 +318,8 @@ export function RuntimePage() {
         <div className="section-head">
           <h2 id="attach-title">Attach</h2>
           <p>
-            Live CLI transcript from the Mac worker (OpenCode / Claude / Codex). Empty until a
-            claimed launch tees lines — restart idle workers once after deploy to enable tee.
+            What this session is doing: assistant text, the tool it just ran, and whether the
+            step is still calling tools or finished.
           </p>
         </div>
         <div className="attach-toolbar">
@@ -337,11 +355,10 @@ export function RuntimePage() {
         </div>
         <pre className="attach-stream" ref={streamBox} aria-live="polite">
           {streamLines.length
-            ? streamLines
-                .map((e) => `${e.kind === "err" ? "!" : " "} ${e.text}`)
-                .join("\n")
+            ? streamLines.map(attachLine).filter(Boolean).join("\n") ||
+              "No session text yet — waiting for the model to speak or call a tool."
             : attachId
-              ? "Waiting for worker stream…"
+              ? "Waiting for the session to speak or call a tool…"
               : "No claimed launch to attach."}
         </pre>
       </section>

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Auto-merge control on Status:** Turn auto-merge on/off sits in Control plane status hero actions next to Review approvals / Open portfolio (removed from Economics).
+- **API-eq rate card refreshed:** Economics estimates use current posted list $/MTok for Opus/Sonnet 5.5, GPT-6.2 Astra/Sol, Codex, GLM-5.3, and DeepSeek Flash (still estimates, not cash).
 - **Codex Mac auth 401 fix:** `@seos/adapter-codex` no longer sets `CODEX_HOME=$HOME` (misses `~/.codex/auth.json` → Responses API `401 Missing bearer`). Defaults to `$HOME/.codex` unless `CODEX_HOME` is already set (Docker mount path unchanged).
 - **Reviewer fallback:** `SEOS_V2_REVIEWER_FALLBACK=codex` (aliases `sol`/`chatgpt`) routes reviewers to **GPT-6.2 Sol** via Codex when Claude Pro's window is exhausted; `opencode`/`glm` still available as a secondary stand-in. Unset restores Sonnet. Same `.seos/review.json` contract.
 - **Claude Pro rate-limit handling:** adapter maps Claude Code JSON `You've hit your 5-hour limit…` (often hidden behind bare `exited 1`) to `rate_limited`; streaming runner tees/surfaces that text; CP parks the workstream `waiting_quota` on `rate_limited` so AT-style retry storms stop until resume.

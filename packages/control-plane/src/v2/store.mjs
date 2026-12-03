@@ -11,6 +11,7 @@ import {
 } from "@seos/execution-contracts";
 import {
   admitPaidSpend,
+  estimateApiEquivalentMicros,
   loadOwnerBudgetPolicy,
   summarizeOwnerBudget,
 } from "@seos/economics";
@@ -83,6 +84,40 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     policy,
     orgId,
 
+    getMeta(key) {
+      const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(String(key));
+      return row?.value ?? null;
+    },
+
+    setMeta(key, value) {
+      db.prepare(
+        `INSERT INTO meta(key, value) VALUES(?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      ).run(String(key), String(value));
+      return String(value);
+    },
+
+    getAutoMerge() {
+      return this.getMeta("auto_merge") === "1";
+    },
+
+    /**
+     * Owner toggle: when on, approved review-ok PRs are squash-merged without a
+     * second human click. Agents cannot flip this (E08).
+     */
+    setAutoMerge(enabled, { actor = "owner" } = {}) {
+      if (isAgentActor(actor)) {
+        throw Object.assign(new Error("only a human can toggle auto-merge"), {
+          status: 403,
+          code: "E08",
+        });
+      }
+      const on = Boolean(enabled);
+      this.setMeta("auto_merge", on ? "1" : "0");
+      // events.epic_id is required — keep the flip in meta only.
+      return { autoMerge: on, actor };
+    },
+
     getCapabilities() {
       const mode = process.env.SEOS_V2_MODE || "mock";
       const runtime =
@@ -91,10 +126,11 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         process.env.SEOS_V2_GITHUB_LIVE === "1" &&
         Boolean(process.env.GITHUB_TOKEN || process.env.GH_TOKEN) &&
         Boolean(process.env.GITHUB_WEBHOOK_SECRET);
+      const autoMerge = this.getAutoMerge();
       return {
         mode,
         contractVersion: "2.0.0-0",
-        autoMerge: false,
+        autoMerge,
         meteredEnabled: Boolean(policy.meteredEnabled),
         warmingEnabled: Boolean(policy.context?.warming?.enabled),
         adapters: {
@@ -137,7 +173,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           "Claude Pro wired via Claude Code CLI when SEOS_V2_CLAUDE_LIVE=1.",
           "ChatGPT Plus / Codex live when SEOS_V2_CODEX_LIVE=1 + CODEX_HOME auth mount.",
           "Bedrock/Ergo and metered reserve remain OFF.",
-          "Intentional OFF: auto-merge, warming, paid auto-enable.",
+          autoMerge
+            ? "Auto-merge ON — review-ok PRs squash-merge without a second human click."
+            : "Auto-merge OFF — review-ok PRs wait for a human merge (or turn auto-merge on).",
+          "Intentional OFF: warming, paid auto-enable.",
         ],
       };
     },
@@ -1828,9 +1867,18 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       capabilities = [],
       busy = false,
       meta = {},
+      mergeMeta = false,
     } = {}) {
       if (!id) throw Object.assign(new Error("worker id required"), { status: 400 });
       const ts = now();
+      let nextMeta = meta || {};
+      let nextCaps = capabilities;
+      if (mergeMeta) {
+        const prev = this.getWorkerHeartbeat(id);
+        // Claim polls send a thin meta. Keep v2/runtime from the last heartbeat.
+        nextMeta = { ...(prev?.meta || {}), ...nextMeta };
+        if (!nextCaps.length) nextCaps = prev?.capabilities || [];
+      }
       db.prepare(
         `INSERT INTO worker_heartbeats(id, capabilities_json, busy, last_seen_at, meta_json)
          VALUES (?, ?, ?, ?, ?)
@@ -1841,10 +1889,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
            meta_json = excluded.meta_json`
       ).run(
         String(id),
-        JSON.stringify(capabilities),
+        JSON.stringify(nextCaps),
         busy ? 1 : 0,
         ts,
-        JSON.stringify(meta || {})
+        JSON.stringify(nextMeta)
       );
       return this.getWorkerHeartbeat(id);
     },
@@ -2000,7 +2048,12 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             repairsUsed: accepted || conflict ? undefined : priorRejections + 1,
           },
         });
-        return { applied: true, verdict, targetState: next };
+        return {
+          applied: true,
+          verdict,
+          targetState: next,
+          targetWorkstreamId: target.id,
+        };
       });
     },
 
@@ -2856,6 +2909,30 @@ export function launchUsageObservation(orgId, row, result, ts) {
   const num = (v) => (v == null || Number.isNaN(Number(v)) ? null : Math.trunc(Number(v)));
   const reported = num(u.reportedCostMicros ?? u.actualChargeMicros);
   const role = String(intent.role || "").toLowerCase();
+  const modelId = result.model || intent.model || null;
+  const inputTotal = num(u.inputTotal);
+  const uncachedInput = num(u.uncachedInput);
+  const cacheRead = num(u.cacheRead);
+  const output = num(u.output);
+  // Provider-reported $0 on a subscription run is not useful; fill an API-equivalent.
+  let estimated = reported;
+  let provenance = u.provenance || "worker-result";
+  let confidence = u.confidence || (inputTotal == null ? "partial" : "reported");
+  if ((estimated == null || estimated === 0) && (inputTotal || output)) {
+    const card = estimateApiEquivalentMicros(modelId, {
+      inputTotal,
+      uncachedInput,
+      cacheRead,
+      output,
+    });
+    if (card) {
+      estimated = card.micros;
+      provenance = `${provenance}+rate-card`;
+      confidence = "estimated";
+    } else if (estimated === 0) {
+      estimated = null;
+    }
+  }
   return {
     schemaVersion: 1,
     orgId,
@@ -2864,22 +2941,22 @@ export function launchUsageObservation(orgId, row, result, ts) {
     attemptId: row.correlation_id || row.id,
     scope: "run",
     accountRef: intent.provider || "unknown",
-    modelId: result.model || intent.model || null,
+    modelId,
     epoch: row.id,
     sequence: 0,
     mode: "delta",
-    inputTotal: num(u.inputTotal),
-    uncachedInput: num(u.uncachedInput),
-    cacheRead: num(u.cacheRead),
+    inputTotal,
+    uncachedInput,
+    cacheRead,
     cacheWriteByTtl: u.cacheWrite == null ? null : { unknown: num(u.cacheWrite) },
-    output: num(u.output),
+    output,
     reasoningSubset: num(u.reasoningSubset),
     usageClass: role === "reviewer" ? "review" : role ? "work" : "unknown",
     actualChargeMicros: billingMode === "metered" ? reported : null,
-    estimatedChargeMicros: reported,
+    estimatedChargeMicros: estimated,
     currency: "USD",
-    provenance: u.provenance || "worker-result",
-    confidence: u.confidence || (u.inputTotal == null ? "partial" : "reported"),
+    provenance,
+    confidence,
     observedAt: ts,
     // SEOS attribution (beyond the contract minimum)
     billingMode,

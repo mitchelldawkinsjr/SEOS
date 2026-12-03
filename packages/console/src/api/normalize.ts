@@ -246,9 +246,11 @@ export function normalizeCapabilities(payload: unknown): CapabilitiesResponse {
   const mockMode = mode === "mock";
   const subscriptionsLive =
     Boolean(opencode.live) || Boolean(claudePro.live) || Boolean(chatGptPlus.live);
+  const autoMerge = Boolean(root.autoMerge);
   return {
     mode,
     mockMode,
+    autoMerge,
     capabilities: {
       mockMode,
       spendEnabled: Boolean(root.meteredEnabled),
@@ -259,6 +261,7 @@ export function normalizeCapabilities(payload: unknown): CapabilitiesResponse {
       opencodeLive: Boolean(opencode.live),
       claudeProLive: Boolean(claudePro.live),
       chatGptPlusLive: Boolean(chatGptPlus.live),
+      autoMerge,
     },
     adapters,
     probes,
@@ -308,40 +311,79 @@ export function normalizeBudgets(payload: unknown): BudgetsResponse {
   };
 }
 
+function sumFinite(values: Array<number | null | undefined>): number | null {
+  let sum = 0;
+  let any = false;
+  for (const v of values) {
+    if (v == null || !Number.isFinite(Number(v))) continue;
+    sum += Number(v);
+    any = true;
+  }
+  return any ? sum : null;
+}
+
 export function normalizeUsage(payload: unknown): UsageResponse {
   const root = asRecord(payload);
+  let slices: UsageSlice[];
   if (Array.isArray(root.slices) || Array.isArray(root.items)) {
-    return {
-      slices: (Array.isArray(root.slices) ? root.slices : root.items) as UsageSlice[],
-      totals: root.totals as UsageResponse["totals"],
-    };
+    slices = (Array.isArray(root.slices) ? root.slices : root.items) as UsageSlice[];
+  } else {
+    const observations = Array.isArray(root.observations) ? root.observations : [];
+    slices = observations.map((raw, i) => {
+      const o = asRecord(raw);
+      const cacheWrite = asRecord(o.cacheWriteByTtl);
+      const writeSum = Object.values(cacheWrite).reduce<number | null>((acc, v) => {
+        if (v == null) return acc;
+        const n = Number(v);
+        if (!Number.isFinite(n)) return acc;
+        return (acc || 0) + n;
+      }, null);
+      const estimatedRaw = o.estimatedChargeMicros as number | null;
+      return {
+        id: String(o.externalEventId || o.launchId || `obs-${i}`),
+        modelId: o.modelId != null ? String(o.modelId) : null,
+        provider:
+          o.provider != null
+            ? String(o.provider)
+            : o.accountRef != null
+              ? String(o.accountRef)
+              : null,
+        epicId: o.epicId != null ? String(o.epicId) : null,
+        workstreamId: o.workstreamId != null ? String(o.workstreamId) : null,
+        workstreamKey: o.workstreamKey != null ? String(o.workstreamKey) : null,
+        role: o.role != null ? String(o.role) : null,
+        usageClass: o.usageClass != null ? String(o.usageClass) : null,
+        outcome: o.outcome != null ? String(o.outcome) : null,
+        confidence: o.confidence != null ? String(o.confidence) : null,
+        inputTokens: o.inputTotal as number | null,
+        cacheReadTokens: o.cacheRead as number | null,
+        cacheWriteTokens: writeSum,
+        outputTokens: o.output as number | null,
+        // Keep literal 0 as null for estimates — subscription $0 is not a useful figure.
+        actualCostMicros: o.actualChargeMicros as number | null,
+        estimatedCostMicros:
+          estimatedRaw === 0 ? null : (estimatedRaw as number | null),
+        provenance: o.provenance != null ? String(o.provenance) : null,
+        billingMode: o.billingMode != null ? String(o.billingMode) : null,
+        asOf: o.observedAt != null ? String(o.observedAt) : null,
+      };
+    });
   }
-  const observations = Array.isArray(root.observations) ? root.observations : [];
-  const slices: UsageSlice[] = observations.map((raw, i) => {
-    const o = asRecord(raw);
-    const cacheWrite = asRecord(o.cacheWriteByTtl);
-    const writeSum = Object.values(cacheWrite).reduce<number | null>((acc, v) => {
-      if (v == null) return acc;
-      const n = Number(v);
-      if (!Number.isFinite(n)) return acc;
-      return (acc || 0) + n;
-    }, null);
-    return {
-      id: String(o.externalEventId || `obs-${i}`),
-      modelId: o.modelId != null ? String(o.modelId) : null,
-      provider: o.source != null ? String(o.source) : null,
-      inputTokens: o.inputTotal as number | null,
-      cacheReadTokens: o.cacheRead as number | null,
-      cacheWriteTokens: writeSum,
-      outputTokens: o.output as number | null,
-      actualCostMicros: o.actualChargeMicros as number | null,
-      estimatedCostMicros: o.estimatedChargeMicros as number | null,
-      provenance: o.provenance != null ? String(o.provenance) : null,
-      billingMode: o.confidence != null ? String(o.confidence) : null,
-      asOf: o.observedAt != null ? String(o.observedAt) : null,
-    };
-  });
-  return { slices };
+
+  const givenTotals = root.totals as UsageResponse["totals"] | undefined;
+  const totals =
+    givenTotals ||
+    ({
+      runs: slices.length,
+      inputTokens: sumFinite(slices.map((s) => s.inputTokens)),
+      cacheReadTokens: sumFinite(slices.map((s) => s.cacheReadTokens)),
+      cacheWriteTokens: sumFinite(slices.map((s) => s.cacheWriteTokens)),
+      outputTokens: sumFinite(slices.map((s) => s.outputTokens)),
+      actualCostMicros: sumFinite(slices.map((s) => s.actualCostMicros)),
+      estimatedCostMicros: sumFinite(slices.map((s) => s.estimatedCostMicros)),
+    } satisfies NonNullable<UsageResponse["totals"]>);
+
+  return { slices, totals };
 }
 
 export function normalizeApprovalsFromPortfolio(portfolio: PortfolioResponse): {

@@ -192,6 +192,11 @@ export const api = {
     const res = await request<unknown>("/v1/capabilities");
     return { data: normalizeCapabilities(res.data) as CapabilitiesResponse, fetchedAt: res.fetchedAt };
   },
+  setAutoMerge: (enabled: boolean) =>
+    request<{ autoMerge?: boolean; swept?: unknown[] }>("/v1/settings/auto-merge", {
+      method: "POST",
+      body: JSON.stringify({ enabled, actor: "owner" }),
+    }),
   getPortfolio: async () => {
     const res = await request<unknown>("/v1/portfolio");
     return { data: normalizePortfolio(res.data) as PortfolioResponse, fetchedAt: res.fetchedAt };

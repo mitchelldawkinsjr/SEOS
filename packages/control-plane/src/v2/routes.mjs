@@ -78,6 +78,30 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
       if (req.method === "GET" && pathname === "/v1/capabilities") {
         return send(res, 200, store.getCapabilities());
       }
+
+      if (req.method === "POST" && pathname === "/v1/settings/auto-merge") {
+        const body = await readBody(req);
+        const enabled = body.enabled ?? body.autoMerge;
+        if (typeof enabled !== "boolean") {
+          return send(res, 400, { error: "enabled boolean required" });
+        }
+        const result = store.setAutoMerge(enabled, { actor: body.actor || "owner" });
+        let swept = [];
+        if (enabled) {
+          const waiting = store
+            .listWorkstreams()
+            .filter(
+              (w) =>
+                (w.state === "awaiting_merge" || w.status === "awaiting_merge") &&
+                String(w.role || "").toLowerCase() === "implementer" &&
+                w.prRef
+            );
+          for (const w of waiting) {
+            swept.push(await maybeAutoMerge(store, githubAdapter, w.id));
+          }
+        }
+        return send(res, 200, { ...result, swept });
+      }
       if (req.method === "GET" && pathname === "/v1/portfolio") {
         return send(res, 200, store.getPortfolio());
       }
@@ -294,6 +318,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
               }
             }
           }
+          result.autoMerge = await maybeAutoMerge(store, githubAdapter, wsId);
         }
         return send(res, result.accepted ? 200 : 409, result);
       }
@@ -570,6 +595,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
           capabilities: body.capabilities || [],
           busy: false,
           meta: body.meta || {},
+          mergeMeta: true,
         });
         const launch = store.claimRemoteLaunch(workerId, {
           repos: Array.isArray(body.repos) ? body.repos : undefined,
@@ -584,6 +610,13 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         const result = store.completeRemoteLaunch(decodeURIComponent(launchDone[1]), body.result || body, {
           workerId: body.workerId || null,
         });
+        if (result?.bind?.review?.targetState === "awaiting_merge") {
+          result.autoMerge = await maybeAutoMerge(
+            store,
+            githubAdapter,
+            result.bind.review.targetWorkstreamId
+          );
+        }
         return send(res, 200, result);
       }
 
@@ -857,7 +890,13 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
               };
             })(),
             { name: "bedrock_ergo", ok: false, detail: "Operation not allowed / model access pending" },
-            { name: "auto_merge", ok: false, detail: "hard-disabled" },
+            {
+              name: "auto_merge",
+              ok: store.getAutoMerge(),
+              detail: store.getAutoMerge()
+                ? "ON — review-ok PRs squash-merge automatically"
+                : "OFF — review-ok PRs wait for a human (toggle on Status)",
+            },
             {
               name: "a10_owner_approval",
               ok: true,
@@ -895,6 +934,61 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
     notifier,
     backups,
   };
+}
+
+/**
+ * If auto-merge is ON and the stream is awaiting_merge with a PR, squash-merge
+ * on GitHub then markMerged. Actor is owner-auto-merge (not an agent — E15).
+ */
+async function maybeAutoMerge(store, github, workstreamId) {
+  if (!workstreamId || !store.getAutoMerge()) {
+    return { skipped: true, reason: "auto_merge_off" };
+  }
+  const ws = store.getWorkstream(workstreamId);
+  if (!ws || (ws.state !== "awaiting_merge" && ws.status !== "awaiting_merge")) {
+    return { skipped: true, reason: "not_awaiting_merge" };
+  }
+  if (!ws.prRef) return { skipped: true, reason: "no_pr" };
+  const epic = store.getEpic(ws.epicId);
+  const repo = epic?.repo;
+  const num = Number(String(ws.prRef).replace(/^.*[#/]/, ""));
+  if (!repo || !Number.isFinite(num) || num <= 0) {
+    return { skipped: true, reason: "bad_pr_ref" };
+  }
+  try {
+    if (typeof github.markPullRequestReady === "function") {
+      await github.markPullRequestReady({
+        repoFullName: repo,
+        number: num,
+        labels: ["seos:review-ok"],
+      });
+    }
+    if (typeof github.mergePullRequest !== "function") {
+      return { ok: false, reason: "merge_unsupported" };
+    }
+    const merged = await github.mergePullRequest({
+      repoFullName: repo,
+      number: num,
+      method: "squash",
+      commitTitle: `${ws.key}: ${ws.title || "SEOS auto-merge"}`,
+    });
+    if (!merged?.ok) {
+      return {
+        ok: false,
+        reason: merged?.code || "merge_failed",
+        message: merged?.message || null,
+      };
+    }
+    const result = store.markMerged(workstreamId, { actor: "owner-auto-merge" });
+    const roll = await maybeRollForwardMilestone(store, github, result);
+    return { ok: true, merged: true, result, roll, pull: merged.pull || null };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: "merge_exception",
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 /**
