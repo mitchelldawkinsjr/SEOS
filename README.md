@@ -52,24 +52,55 @@ Jobs are **chained in one workflow** (bot-added labels do not trigger other work
 
 Tier 2 (CI gates, Bugbot/Ponytail/Intent review, deploy health) is documented in [docs/recipes/](docs/recipes/) and proven on [Fasted](docs/06-case-studies/FASTED.md).
 
-## SEOS V2 (mock-first, opt-in)
+## Install SEOS V2
 
-V2 adds a transactional SQLite control plane, managed epics, dependency-aware claims, and mock execution adapters. Spec and contracts live in [`docs/specs/seos-v2/`](docs/specs/seos-v2/). Feasibility gate: [`docs/adr/0001-seos-v2-a0-feasibility.md`](docs/adr/0001-seos-v2-a0-feasibility.md). Legacy Cursor/`cursor-only` path stays the default for consumers.
+V2 runs as three parts: a **control plane** (API + scheduler + SQLite) on a server, one or more **workers** on machines that have the agent CLIs and repo checkouts, and the **Command Center** console. Specs: [`docs/specs/seos-v2/`](docs/specs/seos-v2/).
+
+**Prerequisites:** Node 20+, Docker (for the server), and on each worker the agent CLIs you route to (OpenCode, Claude Code, Codex) signed in, plus `gh` authenticated.
+
+### 1. Try it locally (no provider spend)
 
 ```bash
-npm run start:v2
-# → http://127.0.0.1:8787/healthz  (v2: true)
-# Auth: Authorization: Bearer dev
-curl -s -H "Authorization: Bearer dev" http://127.0.0.1:8787/v1/portfolio | jq .
-
-# Command Center (separate terminal)
-cd packages/console && npm install && npm run dev -- --port 5174
-# → http://127.0.0.1:5174
+npm install
+npm run start:v2                                   # control plane on http://127.0.0.1:8787 (token: dev)
+cd packages/console && npm run dev -- --port 5174  # Command Center on http://127.0.0.1:5174
+npm run verify:v2                                  # mock-path checks
 ```
 
-Default mode is `SEOS_V2_MODE=mock` (no provider spend). Live Cezar probes remain blocked until a pinned release is approved. Details: [`docs/SETUP-V2.md`](docs/SETUP-V2.md).
+### 2. Run the control plane on a server
 
-## Install SEOS
+```bash
+export CONTROL_PLANE_TOKEN=$(openssl rand -hex 32)
+export CONSOLE_API_URL=http://<plane-host>:8788          # where the console calls the API
+docker compose -f docker-compose.v2.yml up -d --build   # API :8788, console :8042
+curl -H "Authorization: Bearer $CONTROL_PLANE_TOKEN" http://127.0.0.1:8788/v1/doctor
+```
+
+Or deploy from your machine over SSH: `SEOS_SSH_HOST=user@host SEOS_V2_PUBLIC_URL=http://host:8788 npm run deploy:v2`. Keep workers on a private network (e.g. Tailscale) so the token never travels in cleartext. Details and flags: [`docs/DEPLOY-V2.md`](docs/DEPLOY-V2.md).
+
+### 3. Attach workers
+
+On each Mac (or any machine with the CLIs):
+
+```bash
+export CONTROL_PLANE_URL=http://<plane-host>:8788
+export CONTROL_PLANE_TOKEN=...                       # same token as the plane
+export SEOS_WORKER_REPOS=owner/repo:$HOME/Projects/repo
+SEOS_WORKER_SLOTS=3 bash scripts/install-mac-worker-launchd.sh   # 3 parallel workers, restart on crash/login
+```
+
+Settings are saved to `~/.seos/worker.env`. Use `bash scripts/start-mac-worker-v2.sh` to run one in the foreground instead. Each launch gets its own git worktree. See [`packages/mac-worker/README.md`](packages/mac-worker/README.md).
+
+### 4. Connect a repo and start an epic
+
+```bash
+npm run repo:wire:v2 -- owner/repo              # labels, ingest workflow, secrets, webhook
+npm run repo:wire:v2 -- owner/repo --issue 1    # label an issue → draft epic
+```
+
+Approve the plan in the Command Center; the plane then schedules workstreams in parallel across your workers, reviewer agents check each PR, and you merge. More: [`docs/SETUP-V2.md`](docs/SETUP-V2.md).
+
+## Install SEOS V1
 
 ### Option A — CLI (fastest)
 
