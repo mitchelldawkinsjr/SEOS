@@ -1,0 +1,230 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  resolveRepoCwd,
+  workerRepos,
+  launchBranch,
+  prepareWorktree,
+  cleanupWorktree,
+  commitAndPushBranch,
+  runV2Launch,
+  prepareReviewWorktree,
+  readReviewVerdict,
+  syncWithBase,
+  branchHasWork,
+  leftoverConflicts,
+} from "../src/run-v2-launch.mjs";
+
+const git = (cwd, ...args) =>
+  execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+function tempRepo() {
+  const dir = mkdtempSync(join(tmpdir(), "seos-wt-"));
+  const repo = join(dir, "widgets");
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "t@example.test");
+  git(repo, "config", "user.name", "t");
+  writeFileSync(join(repo, "a.txt"), "a\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "init");
+  return { dir, repo, env: { SEOS_WORKTREE_ROOT: join(dir, "wt") } };
+}
+
+test("resolveRepoCwd uses SEOS_WORKER_REPOS map", () => {
+  const dir = mkdtempSync(join(tmpdir(), "seos-repo-"));
+  try {
+    const cwd = resolveRepoCwd("acme/widgets", {
+      SEOS_WORKER_REPOS: `acme/widgets:${dir}`,
+    });
+    assert.equal(cwd, dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveRepoCwd never falls back to the worker cwd", () => {
+  assert.equal(resolveRepoCwd("acme/missing", {}), null);
+  assert.equal(resolveRepoCwd(null, {}), null);
+});
+
+test("workerRepos lists mapped and root checkouts", () => {
+  const { dir, repo } = tempRepo();
+  try {
+    const repos = workerRepos({
+      SEOS_WORKER_REPOS: `acme/widgets:${repo},acme/gone:/nope`,
+      SEOS_WORKER_REPO_ROOT: dir,
+    });
+    assert.deepEqual(repos, ["acme/widgets", "*/widgets"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("launchBranch prefers intent.branch then key", () => {
+  assert.equal(launchBranch({ intent: { branch: "x" } }), "x");
+  assert.equal(launchBranch({ intent: { workstreamKey: "A b" } }), "seos/A-b");
+  assert.equal(
+    launchBranch({ workstreamId: "ws_0123456789abcdef", intent: { workstreamKey: "A" } }),
+    "seos/A-89abcdef"
+  );
+});
+
+test("parallel launches get isolated worktrees; dirty ones are kept", () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    const a = prepareWorktree(repo, "seos/A", "main", env);
+    const b = prepareWorktree(repo, "seos/B", "main", env);
+    assert.notEqual(a, b);
+    assert.equal(git(a, "rev-parse", "--abbrev-ref", "HEAD"), "seos/A");
+    assert.equal(git(b, "rev-parse", "--abbrev-ref", "HEAD"), "seos/B");
+    assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "main");
+    // Leftover worktree on the same branch is reused, not wiped.
+    writeFileSync(join(a, "wip.txt"), "wip\n");
+    assert.equal(prepareWorktree(repo, "seos/A", "main", env), a);
+    assert.equal(existsSync(join(a, "wip.txt")), true);
+    assert.equal(cleanupWorktree(repo, a), false);
+    // Commit captures agent leftovers (push fails: no origin) and then cleanup succeeds.
+    assert.equal(commitAndPushBranch(a, "seos/A", "wip"), false);
+    assert.match(git(repo, "log", "-1", "--format=%s", "seos/A"), /wip/);
+    assert.equal(cleanupWorktree(repo, a), true);
+    assert.equal(existsSync(a), false);
+    // Retry resumes the branch with prior commits.
+    const again = prepareWorktree(repo, "seos/A", "main", env);
+    assert.equal(existsSync(join(again, "wip.txt")), true);
+    assert.equal(cleanupWorktree(repo, b), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("runV2Launch refuses repos this worker does not have", async () => {
+  const r = await runV2Launch({ intent: { repo: "acme/missing" } }, {});
+  assert.equal(r.ok, false);
+  assert.equal(r.code, "repo_not_available");
+});
+
+test("review worktree is a fresh detached checkout of the PR branch", () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    const impl = prepareWorktree(repo, "seos/F-1", "main", env);
+    writeFileSync(join(impl, "f.txt"), "f\n");
+    commitAndPushBranch(impl, "seos/F-1", "F work");
+    const head = git(repo, "rev-parse", "seos/F-1");
+    const { path, headSha } = prepareReviewWorktree(repo, "seos/J-1", "seos/F-1", env);
+    assert.equal(headSha, head);
+    assert.equal(existsSync(join(path, "f.txt")), true);
+    assert.equal(git(path, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD"); // detached
+    // Verdict file makes it dirty; reviewer cleanup forces removal.
+    mkdirSync(join(path, ".seos"));
+    writeFileSync(join(path, ".seos", "review.json"), JSON.stringify({ verdict: "Request Changes", summary: "s", findings: [{ path: "f.txt", line: "1", issue: "x" }] }));
+    const v = readReviewVerdict(path);
+    assert.equal(v.verdict, "request_changes");
+    assert.deepEqual(v.findings[0], { path: "f.txt", line: 1, severity: null, issue: "x", fix: null });
+    assert.equal(cleanupWorktree(repo, path), false);
+    assert.equal(cleanupWorktree(repo, path, { force: true }), true);
+    // Re-preparing replaces any leftover with the current head.
+    assert.equal(prepareReviewWorktree(repo, "seos/J-1", "seos/F-1", env).headSha, head);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readReviewVerdict rejects missing or unknown verdicts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "seos-verdict-"));
+  try {
+    assert.equal(readReviewVerdict(dir), null);
+    mkdirSync(join(dir, ".seos"));
+    writeFileSync(join(dir, ".seos", "review.json"), JSON.stringify({ verdict: "maybe" }));
+    assert.equal(readReviewVerdict(dir), null);
+    writeFileSync(join(dir, ".seos", "review.json"), "{not json");
+    assert.equal(readReviewVerdict(dir), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reviewer with no PR to review finishes as a skip without a run", async () => {
+  const { dir, repo } = tempRepo();
+  try {
+    const r = await runV2Launch(
+      { id: "rl_x", intent: { repo: "acme/widgets", role: "reviewer", reviewTarget: { workstreamId: "ws_1", prRef: null } } },
+      { SEOS_WORKER_REPOS: `acme/widgets:${repo}` }
+    );
+    assert.equal(r.ok, true);
+    assert.equal(r.review.verdict, "skip");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("stale branch is merged with base; leftover conflicts block the push", () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    git(repo, "remote", "add", "origin", repo); // origin/main tracks local main
+    writeFileSync(join(repo, "index.md"), "- one\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "index");
+    git(repo, "fetch", "-q", "origin");
+    const wt = prepareWorktree(repo, "seos/G", "main", env);
+    writeFileSync(join(wt, "index.md"), "- one\n- g\n");
+    git(wt, "commit", "-qam", "g entry");
+    assert.deepEqual(syncWithBase(wt, "main"), [], "already current");
+
+    // Sibling merges a non-overlapping change: merged cleanly.
+    writeFileSync(join(repo, "b.txt"), "b\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "sibling b");
+    assert.deepEqual(syncWithBase(wt, "main"), []);
+    assert.equal(existsSync(join(wt, "b.txt")), true);
+
+    // Sibling appends to the same index: conflict is handed to the agent.
+    writeFileSync(join(repo, "index.md"), "- one\n- f\n");
+    git(repo, "commit", "-qam", "sibling f");
+    assert.deepEqual(syncWithBase(wt, "main"), ["index.md"]);
+    assert.deepEqual(leftoverConflicts(wt), ["index.md"]);
+    const before = git(wt, "rev-parse", "HEAD");
+    assert.equal(commitAndPushBranch(wt, "seos/G", "x"), false);
+    assert.equal(git(wt, "rev-parse", "HEAD"), before, "markers never committed");
+    // Staged with markers still blocked; resolved is clear.
+    git(wt, "add", "index.md");
+    assert.deepEqual(leftoverConflicts(wt), ["index.md"]);
+    writeFileSync(join(wt, "index.md"), "- one\n- f\n- g\n");
+    git(wt, "add", "index.md");
+    assert.deepEqual(leftoverConflicts(wt), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("branchHasWork is false until the branch has its own commit", () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    git(repo, "remote", "add", "origin", repo);
+    git(repo, "fetch", "-q", "origin");
+    const wt = prepareWorktree(repo, "seos/O", "main", env);
+    assert.equal(branchHasWork(wt, "main"), false, "fresh branch off main has no work");
+    writeFileSync(join(wt, "x.txt"), "x\n");
+    git(wt, "add", ".");
+    git(wt, "commit", "-qm", "work");
+    assert.equal(branchHasWork(wt, "main"), true);
+    assert.equal(branchHasWork(null, "main"), true, "unknown checkout never fails a run on a guess");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("findMarkerPullRequest finds the PR an agent opened on its own branch", async () => {
+  const { findMarkerPullRequest } = await import("../src/github-protocol.mjs");
+  let argv = null;
+  const run = (a) => ((argv = a), { ok: true, stdout: JSON.stringify([{ url: "https://github.com/o/r/pull/31", headRefName: "m2/portable-site-export" }]) });
+  assert.deepEqual(findMarkerPullRequest("o/r", "ws_abc", { run }), { url: "https://github.com/o/r/pull/31", branch: "m2/portable-site-export" });
+  assert.ok(argv.includes('"seos:workstream:ws_abc" in:body'));
+  assert.equal(findMarkerPullRequest("o/r", "ws_abc", { run: () => ({ ok: true, stdout: "[]" }) }), null);
+  assert.equal(findMarkerPullRequest("o/r", "ws_abc", { run: () => ({ ok: false, stdout: "" }) }), null);
+  assert.equal(findMarkerPullRequest(null, "ws_abc", { run }), null);
+});

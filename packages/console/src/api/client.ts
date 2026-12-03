@@ -1,0 +1,393 @@
+import type {
+  AgentsResponse,
+  ApiErrorBody,
+  ApprovalsResponse,
+  BudgetsResponse,
+  CapabilitiesResponse,
+  CreateEpicBody,
+  EpicDetail,
+  PortfolioResponse,
+  TimelineResponse,
+  UsageResponse,
+  WorkstreamsResponse,
+} from "./types";
+import {
+  defaultPlanBody,
+  normalizeApprovalsFromPortfolio,
+  normalizeBudgets,
+  normalizeCapabilities,
+  normalizePortfolio,
+  normalizeTimeline,
+  normalizeUsage,
+  normalizeWorkstreams,
+  unwrapEpic,
+} from "./normalize";
+
+type RuntimeConfig = {
+  apiUrl?: string;
+  token?: string;
+};
+
+declare global {
+  interface Window {
+    __SEOS__?: RuntimeConfig;
+  }
+}
+
+function runtimeConfig(): RuntimeConfig {
+  if (typeof window !== "undefined" && window.__SEOS__) {
+    return window.__SEOS__;
+  }
+  return {};
+}
+
+function resolveApiUrl(): string {
+  return (
+    runtimeConfig().apiUrl ||
+    import.meta.env.VITE_API_URL ||
+    "http://127.0.0.1:8787"
+  ).replace(/\/$/, "");
+}
+
+const TOKEN_KEY = "seos.controlPlaneToken";
+
+/**
+ * The control-plane token is entered once in this browser and kept in
+ * localStorage. It is never served by the console (config.js is public).
+ * VITE_API_TOKEN / "dev" only apply to local dev builds.
+ */
+function storedToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function hasApiToken(): boolean {
+  return Boolean(storedToken() || runtimeConfig().token || import.meta.env.VITE_API_TOKEN);
+}
+
+export function setApiToken(token: string) {
+  localStorage.setItem(TOKEN_KEY, token.trim());
+}
+
+export function clearApiToken() {
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+function resolveApiToken(): string {
+  return storedToken() || runtimeConfig().token || import.meta.env.VITE_API_TOKEN || "dev";
+}
+
+export class ApiError extends Error {
+  status: number;
+  body: ApiErrorBody | null;
+
+  constructor(status: number, message: string, body: ApiErrorBody | null = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export function getApiConfig() {
+  return { apiUrl: resolveApiUrl(), token: resolveApiToken() };
+}
+
+export type PlanStream = {
+  key: string;
+  title?: string;
+  role: string;
+  scopeGlobs: string[];
+  reviewsKey?: string;
+};
+export type Milestone = {
+  id: string;
+  title: string;
+  status: "done" | "running" | "draft" | "not_started";
+  next?: boolean;
+  bullets: { checked: boolean; text: string }[];
+  progress: { merged: number; total: number } | null;
+  digest: string | null;
+};
+export type MilestonesResponse = {
+  epicId: string;
+  autoApprove: boolean;
+  milestones: Milestone[];
+  draft: {
+    milestone: string | null;
+    revision: number;
+    digest: string;
+    plan: {
+      workstreams: PlanStream[];
+      dependencies?: { from: string; to: string; condition?: string }[];
+      [k: string]: unknown;
+    };
+  } | null;
+};
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+): Promise<{ data: T; fetchedAt: string }> {
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${resolveApiToken()}`);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  headers.set("Accept", "application/json");
+
+  const res = await fetch(`${resolveApiUrl()}${path}`, { ...init, headers });
+  const fetchedAt = new Date().toISOString();
+
+  if (res.status === 204) {
+    return { data: {} as T, fetchedAt };
+  }
+
+  let body: unknown = null;
+  const text = await res.text();
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = { message: text };
+    }
+  }
+
+  if (res.status === 401) {
+    // Wrong or rotated token: forget it and let the token gate ask again.
+    clearApiToken();
+    window.dispatchEvent(new Event("seos:unauthorized"));
+  }
+
+  if (!res.ok) {
+    const err = (body || {}) as ApiErrorBody;
+    throw new ApiError(
+      res.status,
+      err.message || err.error || `Request failed (${res.status})`,
+      err,
+    );
+  }
+
+  return { data: body as T, fetchedAt };
+}
+
+function listField<T>(
+  payload: object | null | undefined,
+  keys: string[],
+): T[] {
+  if (!payload) return [];
+  const record = payload as Record<string, unknown>;
+  for (const key of keys) {
+    const value = record[key];
+    if (Array.isArray(value)) return value as T[];
+  }
+  return [];
+}
+
+export const api = {
+  getCapabilities: async () => {
+    const res = await request<unknown>("/v1/capabilities");
+    return { data: normalizeCapabilities(res.data) as CapabilitiesResponse, fetchedAt: res.fetchedAt };
+  },
+  getPortfolio: async () => {
+    const res = await request<unknown>("/v1/portfolio");
+    return { data: normalizePortfolio(res.data) as PortfolioResponse, fetchedAt: res.fetchedAt };
+  },
+  getEpics: async () => {
+    const res = await request<unknown>("/v1/epics");
+    return { data: normalizePortfolio(res.data) as PortfolioResponse, fetchedAt: res.fetchedAt };
+  },
+  getEpic: async (id: string) => {
+    const res = await request<unknown>(`/v1/epics/${encodeURIComponent(id)}`);
+    return { data: unwrapEpic(res.data) as EpicDetail, fetchedAt: res.fetchedAt };
+  },
+  getEpicTimeline: async (id: string) => {
+    const res = await request<unknown>(`/v1/epics/${encodeURIComponent(id)}/timeline`);
+    return { data: normalizeTimeline(res.data) as TimelineResponse, fetchedAt: res.fetchedAt };
+  },
+  createEpic: async (body: CreateEpicBody) => {
+    const res = await request<unknown>("/v1/epics", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    return { data: unwrapEpic(res.data) as EpicDetail, fetchedAt: res.fetchedAt };
+  },
+  planEpic: async (id: string, body: Record<string, unknown> = {}) => {
+    // Empty / no workstreams → CP seeds next incomplete milestone from epic.objective.
+    const hasStreams =
+      Array.isArray((body as { workstreams?: unknown }).workstreams) &&
+      (body as { workstreams: unknown[] }).workstreams.length > 0;
+    const payload =
+      body.plan || hasStreams || body.milestone
+        ? body
+        : { ...defaultPlanBody(), milestone: undefined };
+    const res = await request<unknown>(`/v1/epics/${encodeURIComponent(id)}/plan`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    return { data: unwrapEpic(res.data) as EpicDetail, fetchedAt: res.fetchedAt };
+  },
+  refreshEpic: async (id: string) => {
+    const res = await request<MilestonesResponse & { changed: boolean }>(
+      `/v1/epics/${encodeURIComponent(id)}/refresh`,
+      { method: "POST" },
+    );
+    return { data: res.data, fetchedAt: res.fetchedAt };
+  },
+  getMilestones: async (id: string) => {
+    const res = await request<MilestonesResponse>(`/v1/epics/${encodeURIComponent(id)}/milestones`);
+    return { data: res.data, fetchedAt: res.fetchedAt };
+  },
+  approveEpic: async (id: string, body: { digest?: string; actor?: string } = {}) => {
+    const res = await request<unknown>(`/v1/epics/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", ...body }),
+    });
+    return { data: unwrapEpic(res.data) as EpicDetail, fetchedAt: res.fetchedAt };
+  },
+  getWorkstreams: async (epicId?: string) => {
+    const q = epicId ? `?epicId=${encodeURIComponent(epicId)}` : "";
+    const res = await request<unknown>(`/v1/workstreams${q}`);
+    return {
+      data: normalizeWorkstreams(res.data) as WorkstreamsResponse,
+      fetchedAt: res.fetchedAt,
+    };
+  },
+  pauseWorkstream: (id: string, body: { actor?: string; reason?: string } = {}) =>
+    request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/pause`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", ...body }),
+    }),
+  allowFixup: (id: string) =>
+    request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/allow-fixup`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner" }),
+    }),
+  resumeWorkstream: (id: string, body: { actor?: string } = {}) =>
+    request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/resume`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", ...body }),
+    }),
+  cancelWorkstream: (id: string, body: { actor?: string; reason?: string } = {}) =>
+    request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", ...body }),
+    }),
+  reviewWorkstream: (id: string, body: Record<string, unknown>) =>
+    request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/review`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  ackMessage: (eventId: string, body: { recipientAgentId: string }) =>
+    request<Record<string, unknown>>(`/v1/messages/${encodeURIComponent(eventId)}/ack`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getLessons: (opts: { epicId?: string; workstreamId?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.epicId) q.set("epicId", opts.epicId);
+    if (opts.workstreamId) q.set("workstreamId", opts.workstreamId);
+    const suffix = q.toString() ? `?${q}` : "";
+    return request<{ lessons?: unknown[] }>(`/v1/lessons${suffix}`);
+  },
+  getUsage: async () => {
+    const res = await request<unknown>("/v1/usage");
+    return { data: normalizeUsage(res.data) as UsageResponse, fetchedAt: res.fetchedAt };
+  },
+  getBudgets: async () => {
+    const res = await request<unknown>("/v1/budgets");
+    return { data: normalizeBudgets(res.data) as BudgetsResponse, fetchedAt: res.fetchedAt };
+  },
+  getAgents: () => request<AgentsResponse>("/v1/agents"),
+  getSchedulerStatus: () =>
+    request<{
+      enabled?: boolean;
+      running?: boolean;
+      intervalMs?: number;
+      holder?: string;
+      inFlight?: boolean;
+      execution?: string;
+      workers?: Array<{
+        id: string;
+        busy?: boolean;
+        healthy?: boolean;
+        lastSeenAt?: string;
+        capabilities?: string[];
+        meta?: Record<string, unknown>;
+      }>;
+      last?: {
+        at?: string | null;
+        ok?: boolean | null;
+        launched?: number;
+        deferred?: number;
+        error?: string | null;
+        durationMs?: number | null;
+        reason?: string;
+      };
+    }>("/v1/scheduler/status"),
+  getRemoteLaunches: (opts: { state?: string; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.state) q.set("state", opts.state);
+    if (opts.limit != null) q.set("limit", String(opts.limit));
+    const suffix = q.toString() ? `?${q}` : "";
+    return request<{
+      launches?: Array<{
+        id: string;
+        workstreamId?: string;
+        epicId?: string;
+        state?: string;
+        correlationId?: string;
+        claimedBy?: string | null;
+        claimedAt?: string | null;
+        intent?: Record<string, unknown>;
+        result?: Record<string, unknown> | null;
+        createdAt?: string;
+        updatedAt?: string;
+      }>;
+    }>(`/v1/remote-launches${suffix}`);
+  },
+  getDoctor: () => request<Record<string, unknown>>("/v1/doctor"),
+  getWorkersV2: () =>
+    request<{
+      workers?: Array<{
+        id: string;
+        busy?: boolean;
+        healthy?: boolean;
+        lastSeenAt?: string;
+        capabilities?: string[];
+        meta?: Record<string, unknown>;
+      }>;
+    }>("/v1/workers/v2"),
+  /** Admit ready workstreams (claim + launch). Control plane also auto-ticks by default. */
+  schedulerTick: (body: { holder?: string } = {}) =>
+    request<{
+      launched?: unknown[];
+      deferred?: unknown[];
+      mode?: string;
+      error?: string;
+      auto?: Record<string, unknown>;
+    }>("/v1/scheduler/tick", {
+      method: "POST",
+      body: JSON.stringify({ holder: "seos-console", ...body }),
+    }),
+  getContextIntelligence: () => request<Record<string, unknown>>("/v1/context"),
+  getApprovals: async () => {
+    try {
+      return await request<ApprovalsResponse>("/v1/approvals");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        const portfolio = await api.getPortfolio();
+        return {
+          data: normalizeApprovalsFromPortfolio(portfolio.data),
+          fetchedAt: portfolio.fetchedAt,
+        };
+      }
+      throw err;
+    }
+  },
+};
+
+export { listField };

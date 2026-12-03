@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "kind": "e37-opencode-pilot",
+  "spendUsd": 0,
+  "funding": "OpenCode Go",
+  "bedrock": false,
+  "pinned": {
+    "harness": "opencode",
+    "models": {
+      "baseline": "opencode-go/glm-5.3",
+      "optimized": "opencode-go/deepseek-v4.1-flash"
+    },
+    "resolve": {
+      "baseline": "preferred",
+      "optimized": "preferred",
+      "preferredPair": true,
+      "fallbackUsed": false
+    }
+  },
+  "matchedTasks": [
+    {
+      "id": "pair-opencode-1",
+      "baseline": {
+        "ok": true,
+        "model": "opencode-go/glm-5.3",
+        "source": "preferred",
+        "routeId": "opencode/go/glm-5.3",
+        "runRef": "run_1dd1b98e-869b-4a91-b61f-be27a1fa90bc",
+        "sessionRef": "ses_seos_46c3fcea7dc9466fb780",
+        "usage": {
+          "source": "opencode",
+          "mode": "delta",
+          "inputTotal": 14683,
+          "output": 29,
+          "reasoningSubset": 30,
+          "cacheRead": 1216,
+          "cacheWrite": 0,
+          "actualChargeMicros": 0,
+          "provenance": "opencode-step_finish",
+          "confidence": "observed"
+        },
+        "context": "unscoped GLM 5.3"
+      },
+      "optimized": {
+        "ok": true,
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "source": "preferred",
+        "routeId": "opencode/go/deepseek-flash",
+        "runRef": "run_7ec527a9-19cd-4f58-9dbd-9780adc40c74",
+        "sessionRef": "ses_seos_b8a12aeb4c5b4731b2f3",
+        "usage": {
+          "source": "opencode",
+          "mode": "delta",
+          "inputTotal": 15952,
+          "output": 20,
+          "reasoningSubset": 0,
+          "cacheRead": 512,
+          "cacheWrite": 0,
+          "actualChargeMicros": 0,
+          "provenance": "opencode-step_finish",
+          "confidence": "observed"
+        },
+        "manifestDigest": "fc6d1ecde76cbddf9b290f51fb44aff19c851c6cee97158be003ad3e6d4c148f",
+        "context": "scoped DeepSeek Flash + manifest digest"
+      },
+      "outcome": "live-pair-preferred",
+      "failures": [],
+      "uncertainty": "Quality/acceptance not judged; token deltas are observational only. Not a savings claim."
+    }
+  ],
+  "nextGate": "Bedrock/Ergo still blocked; paid E37 slice ≤$5 after AWS model access."
+}

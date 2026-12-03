@@ -14,6 +14,10 @@
   "engines": {
     "node": ">=20"
   },
+  "dependencies": {
+    "@seos/core": "file:../core",
+    "@seos/it-bridge": "file:../it-bridge"
+  },
   "files": [
     "src",
     "README.md"

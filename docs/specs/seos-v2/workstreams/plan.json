@@ -1,0 +1,136 @@
+{
+  "schemaVersion": 1,
+  "ownerApprovalRequired": true,
+  "autoMerge": false,
+  "workstreams": [
+    {
+      "id": "A0",
+      "dependsOn": [],
+      "scope": "feasibility",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "A1",
+      "dependsOn": [
+        "A0"
+      ],
+      "scope": "contracts",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "A2",
+      "dependsOn": [
+        "A1"
+      ],
+      "scope": "control-plane",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "A3",
+      "dependsOn": [
+        "A1",
+        "A2"
+      ],
+      "scope": "runtime",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "A4",
+      "dependsOn": [
+        "A1",
+        "A2"
+      ],
+      "scope": "github",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "A5",
+      "dependsOn": [
+        "A3",
+        "A4"
+      ],
+      "scope": "messaging",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "A6",
+      "dependsOn": [
+        "A2",
+        "A3"
+      ],
+      "scope": "economics",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "C1",
+      "dependsOn": [
+        "A1",
+        "A3",
+        "A4",
+        "A5"
+      ],
+      "scope": "context-foundations",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "C2",
+      "dependsOn": [
+        "A6",
+        "C1"
+      ],
+      "scope": "cache-policy",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "A7",
+      "dependsOn": [
+        "A4",
+        "A5",
+        "A6",
+        "C2"
+      ],
+      "scope": "scheduler",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "A8",
+      "dependsOn": [
+        "A7"
+      ],
+      "scope": "validation",
+      "integrationGateDependencies": []
+    },
+    {
+      "id": "A9",
+      "dependsOn": [
+        "A1"
+      ],
+      "scope": "console-mock-first",
+      "integrationGateDependencies": [
+        "A5",
+        "A6",
+        "A7",
+        "A8",
+        "C1",
+        "C2"
+      ]
+    },
+    {
+      "id": "A10",
+      "dependsOn": [
+        "A2",
+        "A3",
+        "A4",
+        "A5",
+        "A6",
+        "A7",
+        "A8",
+        "A9",
+        "C1",
+        "C2"
+      ],
+      "scope": "packaging-pilot",
+      "integrationGateDependencies": []
+    }
+  ]
+}

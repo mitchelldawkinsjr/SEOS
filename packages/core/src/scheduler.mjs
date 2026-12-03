@@ -1,0 +1,544 @@
+import { createMockAdapter } from "@seos/adapter-mock";
+import { rankReadyWorkstreams, workstreamBranch } from "./index.mjs";
+import { createRuntimeAdapter, runtimeMode } from "./runtime.mjs";
+
+/**
+ * One scheduling authority: admit ready workstreams through the V2 store,
+ * then start runs via the configured runtime adapter — or enqueue for a
+ * remote Mac/Linux worker when SEOS_V2_EXECUTION=remote.
+ */
+export function createScheduler({
+  store,
+  adapter,
+  maxConcurrent = 3,
+  routeSignals = {},
+  execution = executionTarget(),
+} = {}) {
+  let runtime = adapter || null;
+  let runtimeReady = null;
+
+  async function ensureRuntime() {
+    if (runtime) return runtime;
+    if (!runtimeReady) {
+      runtimeReady = createRuntimeAdapter({ mode: runtimeMode() }).then((r) => {
+        runtime = r;
+        return r;
+      });
+    }
+    return runtimeReady;
+  }
+
+  return {
+    get runtime() {
+      return runtime || createMockAdapter();
+    },
+    async tick({ holder = "seos-core", routeSignals: tickSignals } = {}) {
+      const remote = execution === "remote";
+      const rt = remote ? null : await ensureRuntime();
+
+      let reclaimed = [];
+      if (remote && typeof store.reclaimStaleRemoteLaunches === "function") {
+        try {
+          reclaimed = store.reclaimStaleRemoteLaunches()?.reclaimed || [];
+        } catch {
+          reclaimed = [];
+        }
+      }
+
+      const workstreams = store.listWorkstreams();
+      // Cooldown streams with repeated remote launch failures so one bad stream
+      // (e.g. H timing out) cannot starve siblings that share scope locks.
+      const failureCounts =
+        typeof store.countRecentRemoteLaunchFailures === "function"
+          ? store.countRecentRemoteLaunchFailures({ windowMs: 45 * 60_000 })
+          : {};
+      const cooled = new Set(
+        Object.entries(failureCounts)
+          .filter(([, n]) => Number(n) >= 2)
+          .map(([id]) => id)
+      );
+      const eligible = workstreams.filter((w) => {
+        if (!cooled.has(w.id)) return true;
+        const readyPeers = workstreams.filter(
+          (o) =>
+            o.id !== w.id &&
+            o.epicId === w.epicId &&
+            ["ready", "queued"].includes(o.state || o.status) &&
+            !cooled.has(o.id)
+        );
+        // Keep cooling while a peer can run; otherwise allow retry.
+        return readyPeers.length === 0;
+      });
+      const ranked = rankReadyWorkstreams(eligible, {
+        maxConcurrent: store.policy?.maxConcurrentWorkstreams || maxConcurrent,
+        routeSignals: { ...routeSignals, ...(tickSignals || {}) },
+      });
+
+      const deferred = [];
+      for (const id of cooled) {
+        if (eligible.some((w) => w.id === id)) continue;
+        const ws = workstreams.find((w) => w.id === id);
+        if (ws && ["ready", "queued"].includes(ws.state || ws.status)) {
+          deferred.push({
+            workstreamId: ws.id,
+            workstreamKey: ws.key || null,
+            decision: "defer",
+            reason: `cooldown after ${failureCounts[id] || 2}+ recent launch failures`,
+            code: "launch_failure_cooldown",
+            ok: false,
+            deferred: true,
+          });
+        }
+      }
+      for (const item of ranked.deferred) {
+        const decision = item.decision || {};
+        if (typeof store.recordRouteDecision === "function") {
+          store.recordRouteDecision(item.workstream.id, decision);
+        }
+        deferred.push({
+          workstreamId: item.workstream.id,
+          workstreamKey: item.workstream.key || null,
+          decision: decision.decision,
+          reason: decision.reason,
+          code: decision.code,
+          ok: false,
+          deferred: true,
+        });
+      }
+
+      const workerOk =
+        !remote ||
+        (typeof store.hasHealthyRemoteWorker === "function" &&
+          store.hasHealthyRemoteWorker());
+
+      const launched = [];
+      for (const item of ranked.admit) {
+        const ws = item.workstream;
+
+        if (remote && !workerOk) {
+          deferred.push({
+            workstreamId: ws.id,
+            workstreamKey: ws.key || null,
+            decision: "defer",
+            reason: "no healthy remote worker",
+            code: "no_remote_worker",
+            ok: false,
+            deferred: true,
+          });
+          continue;
+        }
+
+        let claim = null;
+        try {
+          claim = store.claimWorkstream(ws.id, { holder });
+        } catch (err) {
+          if (err.status !== 409) throw err;
+          // Report instead of silently skipping, so a scope-locked stream doesn't look stuck.
+          deferred.push({
+            workstreamId: ws.id,
+            workstreamKey: ws.key || null,
+            decision: "defer",
+            reason: err.message,
+            code: err.code === "E03" ? "scope_locked" : err.code || "claim_conflict",
+            ok: false,
+            deferred: true,
+          });
+          continue;
+        }
+
+        const matrixIntent = mapRoleToMatrixIntent(ws.role);
+        const intent = buildLaunchIntent(store, ws, matrixIntent);
+
+        try {
+          if (remote) {
+            const launch = store.enqueueRemoteLaunch({
+              workstreamId: ws.id,
+              epicId: ws.epicId,
+              correlationId: claim.correlationId,
+              leaseId: claim.leaseId,
+              attemptId: claim.attemptId,
+              intent,
+            });
+            launched.push({
+              workstreamId: ws.id,
+              workstreamKey: ws.key || null,
+              leaseId: claim.leaseId,
+              attemptId: claim.attemptId,
+              correlationId: claim.correlationId,
+              remoteLaunchId: launch.id,
+              ok: true,
+              pending: true,
+              execution: "remote",
+            });
+            continue;
+          }
+
+          const start = await rt.start(intent, claim.correlationId);
+
+          // Known adapter denial / launch failure — release so a later tick can retry.
+          if (start && start.ok === false) {
+            const released = store.failLaunch(claim.correlationId, {
+              code: start.code || "launch_failed",
+              message: start.message || start.code || "launch failed",
+            });
+            launched.push({
+              workstreamId: ws.id,
+              workstreamKey: ws.key || null,
+              leaseId: claim.leaseId,
+              attemptId: claim.attemptId,
+              correlationId: claim.correlationId,
+              error: start.message || start.code,
+              code: start.code || "launch_failed",
+              ok: false,
+              released: Boolean(released?.released),
+            });
+            continue;
+          }
+
+          const runRef = start?.runRef;
+          if (!runRef) {
+            // Ambiguous start result — fail closed; do not retry blindly.
+            const recovery = store.reconcileLaunch(claim.correlationId);
+            launched.push({
+              workstreamId: ws.id,
+              workstreamKey: ws.key || null,
+              leaseId: claim.leaseId,
+              attemptId: claim.attemptId,
+              correlationId: claim.correlationId,
+              ok: false,
+              code: "E12",
+              recovery,
+            });
+            continue;
+          }
+
+          const bound = store.reconcileLaunch(claim.correlationId, {
+            discoveredRunRef: runRef,
+          });
+
+          // C1: bind session + checkpoint against approved plan digest when store supports it.
+          let session = null;
+          let checkpoint = null;
+          let contextError = null;
+          try {
+            const approved =
+              typeof store.getApprovedPlan === "function"
+                ? store.getApprovedPlan(ws.epicId)
+                : null;
+            const planDigest = approved?.digest || null;
+            if (typeof store.bindSession === "function") {
+              session = store.bindSession({
+                workstreamId: ws.id,
+                agentId: holder,
+                sessionRef: start.sessionRef || runRef,
+                planDigest,
+                manifestDigest: start.manifestDigest || null,
+              });
+            }
+            if (planDigest && typeof store.saveCheckpoint === "function") {
+              checkpoint = store.saveCheckpoint(ws.id, {
+                planDigest,
+                sessionRef: start.sessionRef || runRef,
+                runRef,
+                model: start.model || null,
+                nextAction: start.state === "terminal" ? "done" : "continue",
+              });
+            }
+          } catch (ctxErr) {
+            contextError = ctxErr.message || String(ctxErr);
+          }
+
+          let finished = null;
+          if (
+            start.state === "terminal" &&
+            typeof store.finishTerminalAttempt === "function"
+          ) {
+            finished = store.finishTerminalAttempt(ws.id, {
+              runRef,
+              model: start.model || null,
+              actor: holder,
+              summary: `Attempt finished for ${ws.key || ws.id}`,
+            });
+          }
+
+          launched.push({
+            workstreamId: ws.id,
+            workstreamKey: ws.key || null,
+            leaseId: claim.leaseId,
+            attemptId: claim.attemptId,
+            correlationId: claim.correlationId,
+            runRef,
+            sessionRef: start.sessionRef,
+            model: start.model,
+            ok: true,
+            bound: bound?.action === "bound" || bound?.action === "reuse",
+            sessionId: session?.id || null,
+            checkpointId: checkpoint?.id || null,
+            contextError,
+            execution: "local",
+            finished: Boolean(finished && !finished.duplicate),
+            unlocked: finished?.unlocked || [],
+          });
+        } catch (err) {
+          // Post-claim exception: uncertain whether the runtime accepted the start.
+          const recovery = store.reconcileLaunch(claim.correlationId);
+          launched.push({
+            workstreamId: ws.id,
+            workstreamKey: ws.key || null,
+            leaseId: claim.leaseId,
+            attemptId: claim.attemptId,
+            correlationId: claim.correlationId,
+            ok: false,
+            code: "E12",
+            error: err.message || String(err),
+            recovery,
+          });
+        }
+      }
+      return {
+        launched,
+        deferred,
+        reclaimed,
+        mode: runtimeMode(),
+        execution,
+        capabilities: rt ? await rt.capabilities() : { remote: true },
+      };
+    },
+  };
+}
+
+export function executionTarget(env = process.env) {
+  const v = String(env.SEOS_V2_EXECUTION || "local").toLowerCase();
+  return v === "remote" || v === "worker" ? "remote" : "local";
+}
+
+export function buildLaunchIntent(store, ws, matrixIntent) {
+  let epic = null;
+  try {
+    epic = typeof store.getEpic === "function" ? store.getEpic(ws.epicId) : null;
+  } catch {
+    epic = null;
+  }
+  // Keep CLI argv small — huge epic dumps blow OpenCode timeouts without helping the agent.
+  const objective = String(epic?.objective || "").slice(0, 900);
+  const title = ws.title || ws.key || ws.id;
+  const ctx = planContext(store, ws, epic);
+  const scopes = Array.isArray(ws.scopeGlobs) ? ws.scopeGlobs.join(", ") : "";
+  const hubRef = epic?.githubIssueRef || null;
+  const childRef = ws.githubIssueRef || null;
+  const isReviewer = String(ws.role || "").toLowerCase() === "reviewer";
+  const reviewTarget = isReviewer ? findReviewTarget(store, ws) : null;
+  const fixup = !isReviewer && ws.state === "changes_requested" ? reviewFindings(store, ws) : null;
+  const basePrompt = isReviewer && reviewTarget?.prRef
+    ? reviewerPrompt(ws, reviewTarget, epic, objective, planContext(store, { ...ws, key: reviewTarget.key, title: reviewTarget.title }, epic))
+    : ws.prompt ||
+    [
+      `SEOS workstream ${ws.key || ws.id}: ${title}`,
+      `Role: ${ws.role || matrixIntent.role}`,
+      ctx.task ? `Task (full requirement): ${ctx.task}` : null,
+      scopes ? `Scope globs: ${scopes} (only create or edit files matching these; other streams own the rest)` : null,
+      epic?.repo ? `Repo: ${epic.repo}` : null,
+      hubRef ? `Hub issue: ${hubRef}` : null,
+      childRef ? `Work thread: ${childRef}` : null,
+      ctx.brief
+        ? `Milestone brief (your task is one bullet; Acceptance lines are what the milestone must prove):\n${ctx.brief}`
+        : objective
+          ? `Epic objective (excerpt):\n${objective}`
+          : null,
+      "",
+      isReviewer
+        ? "You are the independent reviewer. Check exact SHA, scope globs, and tests. Do not merge. Post findings on the PR and work thread."
+        : `Do the smallest concrete step toward this workstream. The working directory is already on branch ${workstreamBranch(ws)}: commit your work there. Do not create or switch branches, push, or open a pull request; SEOS pushes this branch and opens the PR. Prefer docs/contracts/fixtures over speculative code.`,
+      "When done, summarize what changed in 3–6 bullets: features/behavior, files touched, tests added/updated, and coverage notes if any.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  const prompt = fixup ? `${basePrompt}\n\n${fixup}` : basePrompt;
+
+  return {
+    workstreamId: ws.id,
+    workstreamKey: ws.key || null,
+    epicId: ws.epicId,
+    repo: epic?.repo || null,
+    role: ws.role || matrixIntent.role,
+    label: matrixIntent.label,
+    provider: matrixIntent.provider,
+    scopeGlobs: ws.scopeGlobs,
+    title,
+    githubIssueRef: hubRef,
+    hubIssueRef: hubRef,
+    childIssueRef: childRef,
+    workstreamGithubRef: childRef,
+    branch: workstreamBranch(ws),
+    reviewTarget,
+    repair: Boolean(fixup),
+    prompt,
+    runnerHint: isReviewer ? "any" : "mac",
+  };
+}
+
+/** Implementer stream a reviewer covers (plan `reviewsKey`), with its PR/branch. */
+export function findReviewTarget(store, ws) {
+  try {
+    const plan = store.getApprovedPlan?.(ws.epicId)?.plan;
+    const key = (plan?.workstreams || []).find((p) => p.key === ws.key)?.reviewsKey;
+    if (!key) return null;
+    const t = (store.listWorkstreams({ epicId: ws.epicId }) || []).find((w) => w.key === key);
+    if (!t) return null;
+    return {
+      workstreamId: t.id,
+      key: t.key,
+      title: t.title || t.key,
+      prRef: t.prRef || null,
+      branch: t.branch || null,
+      scopeGlobs: t.scopeGlobs || [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Full task + milestone brief for a stream. The plan's `task` holds the full
+ * bullet; older plans only have the truncated title, so match it back to the
+ * bullet in the milestone's section of the epic objective.
+ */
+export function planContext(store, ws, epic) {
+  let plan = null;
+  try {
+    plan = store.getApprovedPlan?.(ws.epicId)?.plan || null;
+  } catch {
+    plan = null;
+  }
+  const entry = (plan?.workstreams || []).find((p) => p.key === ws.key) || null;
+  const milestone = entry?.milestone || plan?.seed?.milestone || null;
+  const brief = milestone ? milestoneSection(epic?.objective, milestone) : null;
+  let task = entry?.task || null;
+  if (!task && brief) {
+    const stem = String(ws.title || "").replace(/…$/, "").trim();
+    task = stem
+      ? brief
+          .split("\n")
+          .map((l) => l.replace(/^- \[[ xX]?\]\s+/, "").trim())
+          .find((l) => l.startsWith(stem)) || null
+      : null;
+  }
+  return { task, brief, milestone };
+}
+
+function milestoneSection(objective, id) {
+  const text = String(objective || "");
+  const re = new RegExp(`^#{2,3}\\s*${id}\\s*[—–:\\-].*$`, "im");
+  const m = re.exec(text);
+  if (!m) return null;
+  const rest = text.slice(m.index);
+  const next = rest.slice(m[0].length).search(/\n#{2,3}\s+/);
+  return (next === -1 ? rest : rest.slice(0, m[0].length + next)).trim().slice(0, 4000);
+}
+
+function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
+  return [
+    `SEOS review ${ws.key} of workstream ${t.key}: ${t.title}`,
+    `You are the independent code reviewer for ${t.prRef}.`,
+    `The working directory is a read-only checkout of branch ${t.branch} at the PR head.`,
+    ctx.task ? `The workstream's full requirement: ${ctx.task}` : null,
+    t.scopeGlobs?.length ? `Approved scope: ${t.scopeGlobs.join(", ")}` : null,
+    epic?.repo ? `Repo: ${epic.repo}` : null,
+    ctx.brief
+      ? `Milestone brief (judge the change against its bullet and the Acceptance lines it touches):\n${ctx.brief}`
+      : objective
+        ? `Epic objective (excerpt):\n${objective}`
+        : null,
+    "",
+    "Review the change: run `git diff origin/main...HEAD`, read the changed files, and run the relevant tests/checks if the repo has them.",
+    "Check correctness, scope (no files outside the approved scope), tests, and security. Do not edit, commit or push repository files.",
+    "When done, write your verdict as JSON to .seos/review.json (create the folder):",
+    '{"verdict":"approve"|"request_changes","summary":"2-5 sentences","findings":[{"path":"src/x.ts","line":12,"severity":"blocker|major|minor","issue":"what is wrong","fix":"what to change"}]}',
+    'Use "request_changes" only for blocker/major issues that must be fixed before merge; minor notes can go with "approve".',
+  ]
+    .filter((l) => l !== null)
+    .join("\n");
+}
+
+/** Fixup instructions from the latest rejected review of this implementer stream. */
+function reviewFindings(store, ws) {
+  const v = store.latestReviewVerdict?.(ws.id);
+  if (!v || v.accepted !== false) return null;
+  const findings = (v.findings || [])
+    .slice(0, 30)
+    .map((f) => `- ${f.path || "?"}${f.line ? `:${f.line}` : ""} [${f.severity || "major"}] ${f.issue || ""}${f.fix ? ` — fix: ${f.fix}` : ""}`);
+  return [
+    `FIXUP: the reviewer requested changes on ${ws.prRef || "your PR"}. Address every finding on this same branch, commit, and stay within scope.`,
+    v.summary ? `Review summary: ${String(v.summary).slice(0, 1500)}` : null,
+    findings.length ? `Findings:\n${findings.join("\n")}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/**
+ * Role → owner-matrix label/provider.
+ * Architect split: `complex-architect` / complex+architect → GPT-6.2 Astra;
+ * plain architect → GPT-6.2 Sol. Astra is reserved for high-consequence work
+ * (greenfield product spec, multi-agent contracts, security/multi-tenant infra,
+ * stack decisions, architecture recovery after failed agents) — set the role
+ * explicitly; SEOS does not auto-classify complexity.
+ */
+export function mapRoleToMatrixIntent(role = "") {
+  const r = String(role || "").toLowerCase();
+  // Prefer exact owner-budget roles when workstream carries them.
+  if (r === "reviewer" || r.includes("reviewer")) {
+    return {
+      role: "Implementation and review",
+      label: "Sonnet 5.5",
+      provider: "Claude Pro",
+    };
+  }
+  // Complex architect before plain architect / generic complex.
+  if (
+    r.includes("complex-architect") ||
+    r.includes("complex architect") ||
+    (r.includes("complex") && r.includes("architect"))
+  ) {
+    return {
+      role: "Complex architect",
+      label: "GPT-6.2 Astra",
+      provider: "ChatGPT Plus",
+    };
+  }
+  if (r.includes("architect")) {
+    return { role: "Architect", label: "GPT-6.2 Sol", provider: "ChatGPT Plus" };
+  }
+  if (r.includes("implementation and review") || (r.includes("review") && r.includes("implement"))) {
+    return {
+      role: "Implementation and review",
+      label: "Sonnet 5.5",
+      provider: "Claude Pro",
+    };
+  }
+  if (r.includes("complex") || r.includes("autonomous")) {
+    return {
+      role: "Complex autonomous workstreams",
+      label: "Ergo",
+      provider: "Amazon Bedrock",
+    };
+  }
+  if (r.includes("overflow")) {
+    return {
+      role: "Overflow",
+      label: "Best available model",
+      provider: "Metered API reserve",
+    };
+  }
+  if (r.includes("coord") || r.includes("test") || r.includes("doc") || r.includes("research")) {
+    return { role: "Coordinator", label: "DeepSeek Flash", provider: "OpenCode Go" };
+  }
+  if (r.includes("review")) {
+    return {
+      role: "Implementation and review",
+      label: "Sonnet 5.5",
+      provider: "Claude Pro",
+    };
+  }
+  return { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" };
+}

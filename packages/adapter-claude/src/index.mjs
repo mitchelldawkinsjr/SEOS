@@ -1,0 +1,201 @@
+/**
+ * Claude Pro adapter via Claude Code CLI (`claude -p`).
+ * Subscription-funded (Sonnet/Opus 5.5) — not Bedrock metered.
+ */
+import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { admitModelId, loadCapabilityRegistry } from "@seos/economics";
+import {
+  CLAUDE_PRO_CATALOG,
+  listClaudeCatalogEntries,
+  resolveClaudeModel,
+  isClaudeProLabel,
+} from "./models.mjs";
+
+export {
+  CLAUDE_PRO_CATALOG,
+  listClaudeCatalogEntries,
+  resolveClaudeModel,
+  isClaudeProLabel,
+} from "./models.mjs";
+
+const execFileAsync = promisify(execFile);
+const DEFAULT_BIN = process.env.SEOS_CLAUDE_BIN || "claude";
+
+async function probeClaude({ bin = DEFAULT_BIN, runner = execFileAsync } = {}) {
+  try {
+    const { stdout } = await runner(bin, ["--version"], {
+      timeout: 15_000,
+      env: process.env,
+    });
+    return { ok: true, version: String(stdout || "").trim() };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+export function createClaudeAdapter({
+  bin = DEFAULT_BIN,
+  live = process.env.SEOS_V2_CLAUDE_LIVE === "1",
+  runner = execFileAsync,
+  registry = null,
+} = {}) {
+  const capabilityRegistry = registry || loadCapabilityRegistry();
+  const runs = new Map();
+  const byCorrelation = new Map();
+
+  return {
+    name: "claude",
+    funding: "Claude Pro",
+
+    async capabilities() {
+      const probe = await probeClaude({ bin, runner });
+      return {
+        idempotentStart: true,
+        lookup: true,
+        catalog: listClaudeCatalogEntries().map((e) => e.label),
+        liveAuthorized: live && probe.ok,
+        subscription: "Claude Pro",
+        pinned: probe,
+        paidRoutesAuthorized: false,
+        bedrockRoutesAuthorized: false,
+      };
+    },
+
+    async resolveModel({ label, model } = {}) {
+      const resolved = resolveClaudeModel({ label, model });
+      if (!resolved.ok) return resolved;
+      const admission = admitModelId(capabilityRegistry, resolved.modelId);
+      // Also try route by label-based routeId
+      if (!admission.ok) {
+        const byLabel = admitModelId(
+          capabilityRegistry,
+          resolved.label === "Opus 5.5" ? "claude-pro/opus-5.5" : "claude-pro/sonnet-5.5"
+        );
+        if (!byLabel.ok) return { ok: false, code: admission.code, message: admission.message };
+        return { ...resolved, routeId: byLabel.routeId, admitted: true };
+      }
+      return { ...resolved, routeId: admission.routeId, admitted: true };
+    },
+
+    async start(intent, correlationId) {
+      if (byCorrelation.has(correlationId)) return byCorrelation.get(correlationId);
+      if (!live) {
+        return {
+          ok: false,
+          code: "live_disabled",
+          unsupported: true,
+          message: "Set SEOS_V2_CLAUDE_LIVE=1 for Claude Pro runs",
+        };
+      }
+      const resolved = await this.resolveModel({
+        label: intent?.label || "Sonnet 5.5",
+        model: intent?.model,
+      });
+      if (!resolved.ok) {
+        return { ok: false, code: resolved.code, message: resolved.message, unsupported: true };
+      }
+
+      const prompt = intent?.prompt || "SEOS Claude Pro workstream: reply with exactly: ok";
+      let raw;
+      try {
+        const cwd = intent?.cwd || intent?.workdir || undefined;
+        const args = ["-p", prompt, "--model", resolved.modelId, "--output-format", "json"];
+        if (cwd) {
+          // Worker launch in an isolated worktree: allow edits there plus bounded shell
+          // (git/tests). Variadic --allowedTools must stay last so it can't eat the prompt.
+          args.push(
+            "--permission-mode",
+            "acceptEdits",
+            "--allowedTools",
+            "Read",
+            "Grep",
+            "Glob",
+            "Edit",
+            "Write",
+            "Bash(git:*)",
+            "Bash(npm:*)",
+            "Bash(npx:*)",
+            "Bash(node:*)",
+            "Bash(mkdir:*)",
+            "Bash(ls:*)"
+          );
+        }
+        const { stdout } = await runner(bin, args, {
+          cwd,
+          timeout: Number(intent?.timeoutMs || 180_000),
+          maxBuffer: 8 * 1024 * 1024,
+          env: process.env,
+        });
+        raw = JSON.parse(String(stdout || "{}"));
+      } catch (err) {
+        return {
+          ok: false,
+          code: "launch_failed",
+          message: String(err?.message || err),
+        };
+      }
+
+      const runRef = String(raw.session_id || randomUUID());
+      const usage = raw.usage
+        ? {
+            source: "claude",
+            mode: "delta",
+            uncachedInput: raw.usage.input_tokens || 0,
+            inputTotal:
+              (raw.usage.input_tokens || 0) +
+              (raw.usage.cache_creation_input_tokens || 0) +
+              (raw.usage.cache_read_input_tokens || 0),
+            output: raw.usage.output_tokens || 0,
+            cacheRead: raw.usage.cache_read_input_tokens || 0,
+            cacheWrite: raw.usage.cache_creation_input_tokens || 0,
+            reasoningSubset: null, // not reported separately by claude -p
+            // API-equivalent price claude computes; on a Pro subscription this is not cash.
+            reportedCostMicros: raw.total_cost_usd != null ? Math.round(raw.total_cost_usd * 1_000_000) : null,
+            confidence: "reported",
+            provenance: "claude-print-json",
+          }
+        : null;
+
+      const out = {
+        ok: true,
+        runRef,
+        sessionRef: runRef,
+        correlationId,
+        model: resolved.modelId,
+        label: resolved.label,
+        funding: "Claude Pro",
+        result: raw.result || null,
+        usage,
+        harness: "claude",
+      };
+      runs.set(runRef, out);
+      byCorrelation.set(correlationId, out);
+      return out;
+    },
+
+    async lookup(correlationId) {
+      const hit = byCorrelation.get(correlationId);
+      return hit ? { ok: true, ...hit } : { ok: false, code: "not_found" };
+    },
+
+    async getRun(runRef) {
+      const hit = runs.get(runRef);
+      return hit ? { ok: true, run: hit } : { ok: false, code: "not_found" };
+    },
+
+    async cancel() {
+      return { ok: false, code: "unsupported", message: "Claude print runs are one-shot" };
+    },
+
+    async readUsage(runRef) {
+      const hit = runs.get(runRef);
+      return hit?.usage
+        ? { ok: true, usage: hit.usage }
+        : { ok: false, code: "not_found" };
+    },
+  };
+}
+
+export { probeClaude };

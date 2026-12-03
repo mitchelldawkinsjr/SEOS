@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "source": "Owner Cursor CSV, aggregate only",
+  "periodStartUtc": "2026-11-01T15:42:03.228Z",
+  "periodEndUtc": "2026-11-30T22:39:59.194Z",
+  "events": 1650,
+  "reportedEvents": 1544,
+  "missingEvents": 106,
+  "uncachedInput": 78754761,
+  "cacheWrite": 3669123,
+  "cacheRead": 1509431850,
+  "output": 8991652,
+  "total": 1600847386,
+  "numericChargesUsd": "9.98",
+  "kindCounts": {
+    "Included": 1569,
+    "Credit": 62,
+    "On-Demand": 19
+  },
+  "sessionAttributionAvailable": false,
+  "resolvedAutoModelAvailable": false
+}

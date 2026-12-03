@@ -1,0 +1,100 @@
+name: SEOS V2 ingest
+
+on:
+  issues:
+    types: [opened, labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Issue number to ingest
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  ingest:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && (
+        contains(join(github.event.issue.labels.*.name, ','), 'seos:managed') ||
+        github.event.label.name == 'seos:managed'
+      ))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve issue
+        id: issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const n = context.payload.inputs?.issue_number
+              ? Number(context.payload.inputs.issue_number)
+              : context.payload.issue.number;
+            const { data: issue } = await github.rest.issues.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: n,
+            });
+            const labels = (issue.labels || []).map((l) => l.name);
+            if (!labels.includes('seos:managed')) {
+              core.setFailed('Issue lacks seos:managed label');
+              return;
+            }
+            core.setOutput('number', String(issue.number));
+            core.setOutput('title', issue.title);
+            core.setOutput('body', issue.body || '');
+            core.setOutput('html_url', issue.html_url);
+
+      - name: Create draft epic on control plane
+        id: epic
+        env:
+          CONTROL_PLANE_URL: ${{ secrets.CONTROL_PLANE_URL }}
+          CONTROL_PLANE_TOKEN: ${{ secrets.CONTROL_PLANE_TOKEN }}
+          ISSUE_TITLE: ${{ steps.issue.outputs.title }}
+          ISSUE_BODY: ${{ steps.issue.outputs.body }}
+          ISSUE_URL: ${{ steps.issue.outputs.html_url }}
+          ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CONTROL_PLANE_URL:-}" ] || [ -z "${CONTROL_PLANE_TOKEN:-}" ]; then
+            echo "CONTROL_PLANE_URL / CONTROL_PLANE_TOKEN secrets required"
+            exit 1
+          fi
+          BASE="${CONTROL_PLANE_URL%/}"
+          OBJ=$(printf '%s\n\nSource: %s (#%s)\nMode: opencode (Bedrock OFF)\n' \
+            "$ISSUE_BODY" "$ISSUE_URL" "$ISSUE_NUMBER")
+          PAYLOAD=$(jq -n \
+            --arg title "$ISSUE_TITLE" \
+            --arg objective "$OBJ" \
+            --arg repo "${{ github.repository }}" \
+            --arg issueRef "${{ github.repository }}#${ISSUE_NUMBER}" \
+            '{title:$title, objective:$objective, repoFullName:$repo, githubIssueRef:$issueRef}')
+          RESP=$(curl -fsS -X POST "$BASE/v1/epics" \
+            -H "Authorization: Bearer ${CONTROL_PLANE_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD")
+          echo "$RESP" | jq .
+          EPIC_ID=$(echo "$RESP" | jq -r '.epic.id // .epicId // empty')
+          if [ -z "$EPIC_ID" ] || [ "$EPIC_ID" = "null" ]; then
+            echo "Control plane did not return epic.id"
+            exit 1
+          fi
+          echo "epic_id=$EPIC_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Comment epic link on issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const epicId = '${{ steps.epic.outputs.epic_id }}';
+            const mode = 'opencode';
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: Number('${{ steps.issue.outputs.number }}'),
+              body: [
+                `SEOS V2 draft epic created: \`${epicId}\``,
+                `Runtime mode: \`${mode}\` (no auto-approve, no Bedrock).`,
+                `Approve the plan on the control plane before any claim/scheduler tick.`,
+              ].join('\n'),
+            });

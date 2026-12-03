@@ -1,0 +1,145 @@
+# SEOS V2 local setup (mock-first)
+
+## Prerequisites
+
+- Node 20+
+- Python 3 (pack integrity check only)
+
+## Launch
+
+```bash
+npm install
+npm run start:v2
+# separate terminal:
+cd packages/console && npm run dev -- --port 5174
+```
+
+Control plane: `http://127.0.0.1:8787`  
+Command Center: `http://127.0.0.1:5174`  
+Auth header: `Authorization: Bearer dev`  
+Health: `GET /healthz` → `{ "v2": true }`  
+Doctor: `GET /v1/doctor`
+
+## Verify (mock path)
+
+```bash
+npm run verify:v2
+```
+
+## Remaining
+
+1. **Bedrock/Ergo** — deferred (AWS access). First paid E37 slice ≤$5 after admission proof.
+2. **Cezar mode flip** — keep `SEOS_V2_MODE=opencode` until `CEZ_DRY_RUN=0` + `modeFlipReady: true`.
+
+A10 owner approval: **signed 2026-12-01** (`docs/specs/seos-v2/A10-OWNER-APPROVAL.md`).
+
+Owner matrix runtime (mode `opencode`): OpenCode Go + Claude Pro (Claude Code CLI) + ChatGPT Plus/Codex by role.
+
+## Live OpenCode
+
+```bash
+SEOS_V2_MODE=opencode SEOS_V2_OPENCODE_LIVE=1
+# Auto-admit ready workstreams (default on). Disable with SEOS_V2_SCHEDULER_AUTO=0.
+SEOS_V2_SCHEDULER_AUTO=1
+SEOS_V2_SCHEDULER_INTERVAL_MS=15000
+# Heavy CLI work on an attached Mac (recommended). VPS-only CLIs: SEOS_V2_EXECUTION=local
+SEOS_V2_EXECUTION=remote
+
+# On your Mac (separate terminal), after VPS is up:
+#   export CONTROL_PLANE_URL=http://82.25.91.63:8788
+#   export CONTROL_PLANE_TOKEN=...
+#   export SEOS_WORKER_REPOS=mitchelldawkinsjr/360web-lead-engine:$HOME/Projects/360web-lead-engine
+#   bash scripts/start-mac-worker-v2.sh
+
+npm run pilot:v2:opencode
+```
+
+## It boards (optional secondary UI)
+
+[It](https://github.com/Aaryan-Kapoor/it) is a local agent workspace on your Mac — not the Command Center. Use it for Accept / Revise / Block scratchpads while agents run.
+
+```bash
+# once on the Mac
+curl -fsSL https://github.com/Aaryan-Kapoor/it/releases/latest/download/install.sh | sh
+it setup
+
+# publish a board for a remote launch (same slug Runtime "Open in It" uses)
+npm run it:publish -- publish launch <launchId> --epic <epicId> --summary "Review output"
+```
+
+Console links default to `http://127.0.0.1:4700` (`VITE_IT_BASE_URL` / `SEOS_IT_BASE_URL` to override). Mac worker writes `~/.seos/it-handoff.json` on claim/complete.
+
+## Cezar matrix
+
+```bash
+CEZAR_BASE_URL=http://127.0.0.1:4321 npm run probe:cezar
+```
+
+## GitHub assets
+
+- Sandbox: [mitchelldawkinsjr/seos-v2-sandbox](https://github.com/mitchelldawkinsjr/seos-v2-sandbox)
+- Portfolio Project: [SEOS V2 #3](https://github.com/users/mitchelldawkinsjr/projects/3)
+- Deploy: [`docs/DEPLOY-V2.md`](DEPLOY-V2.md)
+- Owner pack: [`docs/specs/seos-v2/A10-OWNER-APPROVAL.md`](specs/seos-v2/A10-OWNER-APPROVAL.md)
+
+## Wire a new managed repo
+
+```bash
+# labels + ingest workflow + CONTROL_PLANE_* secrets + webhook
+npm run repo:wire:v2 -- owner/repo
+
+# also label an existing issue (triggers ingest → draft epic)
+npm run repo:wire:v2 -- owner/repo --issue 1
+```
+
+Defaults pull `CONTROL_PLANE_TOKEN` / `GITHUB_WEBHOOK_SECRET` from the VPS `/opt/apps/seos-v2/.env` and point `CONTROL_PLANE_URL` at `http://82.25.91.63:8788`. Override with env if needed.
+
+## GitHub Projects projection (optional)
+
+```bash
+SEOS_V2_GITHUB_LIVE=1
+SEOS_V2_GITHUB_PROJECT_OWNER=mitchelldawkinsjr
+SEOS_V2_GITHUB_PROJECT_NUMBER=3
+# plus GITHUB_TOKEN / GH_TOKEN with `project` + `repo` scopes, and GITHUB_WEBHOOK_SECRET
+```
+
+- `GET /v1/github/project` — project meta + field map  
+- `POST /v1/github/project/sync` — `{ "epicId" }` or `{ "githubIssueRef": "owner/repo#n" }`  
+- `POST /v1/github/project/reconcile` — returns Ready **scheduling requests** only (never approvals)
+
+`SEOS Gate=Ready` on the board requests a schedule tick; plan/spend approval still happens in SEOS.
+
+### Milestones: plan → review → run
+
+Epic page in the console → **Milestones** panel (API: `GET /v1/epics/:id/milestones`):
+
+1. Each `### Mn — title` section of the epic objective is listed as Done / Running / Plan drafted / Not started; the next one is flagged.
+2. **Plan Mn** drafts a plan: one implementer per unchecked bullet (Acceptance bullets become the reviewers' checklist), each with a reviewer.
+3. Edit each stream's scope globs (disjoint folders run in parallel; overlapping scopes run one at a time) and the order (`A > B`), then **Save draft**.
+4. **Approve & run** approves that digest, creates the work threads and starts the workers.
+
+When the last implementer of a milestone merges (webhook or the board sync's PR poll), the next milestone's plan is **drafted** for review. Set `SEOS_V2_MILESTONE_AUTO_APPROVE=1` to approve and run it automatically instead.
+
+### Review loop (automatic)
+
+Each reviewer stream reviews its implementer's PR (plan `reviewsKey`):
+
+1. The worker checks out the PR head (detached, throwaway) and runs the reviewer there; the agent writes `.seos/review.json` (`approve` | `request_changes`, summary, findings).
+2. The worker posts the verdict as a PR review comment with the reviewed SHA. GitHub won't let the PR author approve their own PR, so it is a comment review, not an approval.
+3. **approve** → PR marked ready for review (out of draft), implementer `awaiting_merge` (board: Review until you merge).
+4. **request_changes** → implementer `changes_requested`: the scheduler re-runs it on the same branch with the findings in its prompt (fixup pushed to the same PR), then the reviewer re-reviews the new head. After `SEOS_V2_MAX_REPAIRS` (default 1) rejected reviews it goes to `waiting_human`.
+
+Re-run a completed reviewer: `POST /v1/workstreams/:id/rerun`.
+
+### Board swimlanes (automatic)
+
+Every 60s (`SEOS_V2_BOARD_SYNC_MS`; off with `SEOS_V2_BOARD_SYNC=0`) the plane moves each workstream's child issue, and the epic hub issue, on the project's **Status** field:
+
+| Status | When |
+|---|---|
+| Todo | planned, awaiting approval, blocked on a dependency, ready, queued, failed; or PR closed unmerged |
+| In Progress | leased / running / waiting / validating |
+| Review | run finished and its draft PR is open |
+| Done | PR merged (also marks the workstream `merged` if the webhook missed it), cancelled, or finished with nothing to merge (reviewer/no-change) |
+
+Only changed cards are written. Status: `GET /v1/github/board`; force a pass: `POST /v1/github/board/sync`. Token needs the `project` scope.

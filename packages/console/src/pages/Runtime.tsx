@@ -1,0 +1,387 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { api, listField } from "../api/client";
+import { DataState } from "../components/DataState";
+import { useResource } from "../hooks/useResource";
+import { formatWhen } from "../lib/format";
+import { cezarCockpitUrl } from "../lib/cezar";
+import { epicItUrl, itSiteUrl, launchItUrl, workerItUrl } from "../lib/it";
+import { launchForWorker, resolveLaunchModel } from "../lib/launchModel";
+
+type RemoteLaunchRow = {
+  id: string;
+  workstreamId?: string;
+  epicId?: string;
+  state?: string;
+  claimedBy?: string | null;
+  intent?: Record<string, unknown>;
+  result?: Record<string, unknown> | null;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export function RuntimePage() {
+  const scheduler = useResource(() => api.getSchedulerStatus(), []);
+  const launches = useResource(() => api.getRemoteLaunches({ limit: 20 }), []);
+  const doctor = useResource(() => api.getDoctor(), []);
+  const [liveAt, setLiveAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const tick = async () => {
+      await Promise.all([
+        scheduler.reload({ silent: true }),
+        launches.reload({ silent: true }),
+        doctor.reload({ silent: true }),
+      ]);
+      if (!cancelled) setLiveAt(new Date().toISOString());
+    };
+    const id = window.setInterval(() => {
+      void tick();
+    }, 8_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [scheduler.reload, launches.reload, doctor.reload]);
+
+  const sched =
+    scheduler.state.status === "success" ||
+    (scheduler.state.status === "error" && scheduler.state.data)
+      ? scheduler.state.data
+      : null;
+
+  const launchRows =
+    launches.state.status === "success" ||
+    (launches.state.status === "error" && launches.state.data)
+      ? listField<RemoteLaunchRow>(launches.state.data!, ["launches", "items"])
+      : [];
+
+  const checks =
+    doctor.state.status === "success" && Array.isArray(doctor.state.data?.checks)
+      ? (doctor.state.data.checks as Array<{ name: string; ok: boolean; detail?: string }>)
+      : [];
+
+  const workers = Array.isArray(sched?.workers) ? sched!.workers! : [];
+  const execution = String(sched?.execution || "local");
+  const autoOn = Boolean(sched?.enabled && sched?.running);
+
+  return (
+    <div className="page runtime-live">
+      <header className="page-head row">
+        <div>
+          <p className="page-kicker">
+            <span className="route">Runtime</span>
+            <span className="slash" aria-hidden="true">
+              /
+            </span>
+            <span className="path">/v1/scheduler/status</span>
+          </p>
+          <h1>Live execution</h1>
+          <p>
+            VPS orchestration pulse — auto-tick, remote Mac workers, and launch queue. Polls
+            quietly every 8s without remounting panels.
+          </p>
+        </div>
+        <div className="hero-actions">
+          <span className="live-pulse" role="status" title="Background poll">
+            <span className="dot-live" aria-hidden="true" />
+            {liveAt ? `Updated ${formatWhen(liveAt)}` : "Live"}
+          </span>
+          <Link className="btn btn-secondary" to="/portfolio">
+            Portfolio
+          </Link>
+          <a
+            className="btn btn-secondary"
+            href={itSiteUrl()}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Opens local It (itcan.do). Requires It on this machine."
+          >
+            It site
+          </a>
+          <a
+            className="btn btn-secondary"
+            href={cezarCockpitUrl()}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Private Cezar cockpit — SSH tunnel: ssh -L 4321:127.0.0.1:4321 root@82.25.91.63"
+          >
+            Cezar
+          </a>
+        </div>
+      </header>
+
+      <section className="panel" aria-labelledby="pulse-title">
+        <div className="section-head">
+          <h2 id="pulse-title">Scheduler pulse</h2>
+          <p>Control plane admission loop and execution target.</p>
+        </div>
+        <DataState state={scheduler.state} onRetry={scheduler.reload}>
+          {() => (
+            <dl className="metric-strip" aria-label="Scheduler metrics">
+              <div>
+                <dt>Auto-tick</dt>
+                <dd>
+                  <span className={autoOn ? "pill pill-teal" : "pill pill-amber"}>
+                    {autoOn ? "on" : "off"}
+                  </span>
+                </dd>
+              </div>
+              <div>
+                <dt>Interval</dt>
+                <dd className="mono">
+                  {Math.round((sched?.intervalMs || 0) / 1000) || "—"}s
+                </dd>
+              </div>
+              <div>
+                <dt>Execution</dt>
+                <dd>
+                  <span
+                    className={
+                      execution === "remote" ? "pill pill-teal" : "pill pill-amber"
+                    }
+                  >
+                    {execution}
+                  </span>
+                </dd>
+              </div>
+              <div>
+                <dt>Last tick</dt>
+                <dd>
+                  {sched?.last?.at ? formatWhen(sched.last.at) : "—"}
+                  {sched?.last ? (
+                    <span className="muted">
+                      {" "}
+                      · launched {sched.last.launched ?? 0} · deferred{" "}
+                      {sched.last.deferred ?? 0}
+                      {sched.last.error ? ` · ${sched.last.error}` : ""}
+                    </span>
+                  ) : null}
+                </dd>
+              </div>
+            </dl>
+          )}
+        </DataState>
+      </section>
+
+      <section className="panel" aria-labelledby="workers-title">
+        <div className="section-head">
+          <h2 id="workers-title">Workers</h2>
+          <p>Attached Mac/Linux runners for remote launches.</p>
+        </div>
+        {workers.length === 0 ? (
+          <p className="muted">
+            No workers registered. Start{" "}
+            <code className="mono">scripts/start-mac-worker-v2.sh</code> on your Mac.
+          </p>
+        ) : (
+          <div className="worker-grid">
+            {workers.map((w) => {
+              const launch = launchForWorker(String(w.id), launchRows);
+              const modelInfo = resolveLaunchModel(launch);
+              const itHref = launch?.id
+                ? launchItUrl(String(launch.id))
+                : workerItUrl(String(w.id));
+              const wsKey =
+                launch?.intent && typeof launch.intent === "object"
+                  ? String(
+                      (launch.intent as { workstreamKey?: string }).workstreamKey ||
+                        launch.workstreamId ||
+                        "",
+                    )
+                  : "";
+              return (
+              <article
+                key={w.id}
+                className={`worker-card ${w.healthy ? "ok" : "stale"}`}
+              >
+                <header>
+                  <h3 className="mono">{w.id}</h3>
+                  <span className={w.healthy ? "pill pill-teal tight" : "pill pill-danger tight"}>
+                    {w.healthy ? (w.busy ? "busy" : "idle") : "stale"}
+                  </span>
+                </header>
+                <p className="muted">
+                  last seen {formatWhen(w.lastSeenAt)}
+                  {Array.isArray(w.capabilities) && w.capabilities.length
+                    ? ` · ${w.capabilities.slice(0, 4).join(", ")}`
+                    : ""}
+                </p>
+                {modelInfo.model || wsKey ? (
+                  <p className="worker-model">
+                    {modelInfo.model ? (
+                      <>
+                        <span className="muted">
+                          {modelInfo.source === "result" ? "model " : "selected "}
+                        </span>
+                        <span className="mono" title={modelInfo.selected || undefined}>
+                          {modelInfo.model}
+                        </span>
+                      </>
+                    ) : null}
+                    {modelInfo.model && wsKey ? " · " : null}
+                    {wsKey ? (
+                      <>
+                        <span className="muted">ws </span>
+                        <span className="mono">{wsKey}</span>
+                      </>
+                    ) : null}
+                  </p>
+                ) : null}
+                <footer className="hero-actions tight">
+                  <a
+                    className="btn btn-secondary"
+                    href={itHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Secondary: open the It board for this worker/launch on this machine"
+                  >
+                    Open in It
+                  </a>
+                </footer>
+              </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="panel" aria-labelledby="queue-title">
+        <div className="section-head">
+          <h2 id="queue-title">Remote launch queue</h2>
+          <p>Recent claim → Mac CLI → bind cycle.</p>
+        </div>
+        <DataState
+          state={launches.state}
+          onRetry={launches.reload}
+          empty={launches.state.status === "success" && launchRows.length === 0}
+          emptyMessage="No remote launches yet."
+        >
+          {() => (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Launch</th>
+                  <th scope="col">State</th>
+                  <th scope="col">Model</th>
+                  <th scope="col">Workstream</th>
+                  <th scope="col">Worker</th>
+                  <th scope="col">When</th>
+                  <th scope="col">It</th>
+                </tr>
+              </thead>
+              <tbody>
+                {launchRows.map((row) => {
+                  const intent = (row.intent || {}) as Record<string, unknown>;
+                  const key = String(intent.workstreamKey || row.workstreamId || "—");
+                  const modelInfo = resolveLaunchModel(row);
+                  return (
+                    <tr key={row.id}>
+                      <td className="mono">{String(row.id).slice(0, 18)}</td>
+                      <td>
+                        <span
+                          className={
+                            row.state === "done"
+                              ? "pill pill-teal tight"
+                              : row.state === "failed"
+                                ? "pill pill-danger tight"
+                                : row.state === "claimed"
+                                  ? "pill pill-amber tight"
+                                  : "pill tight"
+                          }
+                        >
+                          {row.state}
+                        </span>
+                      </td>
+                      <td>
+                        {modelInfo.model ? (
+                          <span
+                            className="mono"
+                            title={
+                              modelInfo.source === "result" && modelInfo.selected
+                                ? `selected ${modelInfo.selected}`
+                                : modelInfo.source === "intent"
+                                  ? "matrix selection (not bound yet)"
+                                  : undefined
+                            }
+                          >
+                            {modelInfo.model}
+                            {modelInfo.source === "intent" ? (
+                              <span className="muted"> · selected</span>
+                            ) : null}
+                          </span>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
+                      </td>
+                      <td>
+                        <span className="mono">{key}</span>
+                        {row.epicId ? (
+                          <>
+                            {" · "}
+                            <Link to={`/epics/${encodeURIComponent(String(row.epicId))}`}>
+                              epic
+                            </Link>
+                          </>
+                        ) : null}
+                      </td>
+                      <td className="mono">{row.claimedBy || "—"}</td>
+                      <td>{formatWhen(row.updatedAt || row.createdAt)}</td>
+                      <td>
+                        <a
+                          className="btn btn-secondary"
+                          href={launchItUrl(String(row.id))}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open stable It board for this launch (publish via seos-it if missing)"
+                        >
+                          Open in It
+                        </a>
+                        {row.epicId ? (
+                          <>
+                            {" "}
+                            <a
+                              className="muted"
+                              href={epicItUrl(String(row.epicId))}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              epic board
+                            </a>
+                          </>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </DataState>
+      </section>
+
+      <section className="panel" aria-labelledby="doctor-title">
+        <div className="section-head">
+          <h2 id="doctor-title">Doctor</h2>
+          <p>Fail-closed checks for live path.</p>
+        </div>
+        <DataState state={doctor.state} onRetry={doctor.reload}>
+          {() => (
+            <ul className="doctor-grid">
+              {checks.map((c) => (
+                <li key={c.name} className={c.ok ? "ok" : "bad"}>
+                  <span className={c.ok ? "pill pill-teal tight" : "pill pill-danger tight"}>
+                    {c.ok ? "ok" : "fail"}
+                  </span>
+                  <strong className="mono">{c.name}</strong>
+                  <span className="muted">{c.detail || ""}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </DataState>
+      </section>
+    </div>
+  );
+}

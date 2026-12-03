@@ -1,0 +1,81 @@
+# Build from monorepo root:
+#   docker build -f packages/control-plane/Dockerfile.v2 .
+FROM node:22-bookworm-slim
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ curl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+# Pin OpenCode CLI for doctor/probe; LIVE stays 0 so ticks fail-closed until explicitly enabled.
+RUN curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.3.0 --no-modify-path \
+  && ln -sf /root/.opencode/bin/opencode /usr/local/bin/opencode \
+  && opencode --version
+
+# Claude Code CLI for Claude Pro (Sonnet/Opus 5.5) subscription routes.
+RUN curl -fsSL https://claude.ai/install.sh | bash \
+  && ln -sf /root/.local/bin/claude /usr/local/bin/claude \
+  && claude --version || true
+
+# ChatGPT Plus / Codex CLI (auth mounted at runtime via SEOS_CODEX_HOME).
+RUN npm install -g @openai/codex@0.173.0 \
+  && ln -sf "$(npm root -g)/@openai/codex/bin/codex.js" /usr/local/bin/codex \
+  && codex --version || true
+
+COPY package.json ./
+COPY packages/control-plane/package.json ./packages/control-plane/
+COPY packages/execution-contracts/package.json ./packages/execution-contracts/
+COPY packages/adapter-mock/package.json ./packages/adapter-mock/
+COPY packages/adapter-cezar/package.json ./packages/adapter-cezar/
+COPY packages/adapter-opencode/package.json ./packages/adapter-opencode/
+COPY packages/adapter-claude/package.json ./packages/adapter-claude/
+COPY packages/adapter-codex/package.json ./packages/adapter-codex/
+COPY packages/github-adapter/package.json ./packages/github-adapter/
+COPY packages/economics/package.json ./packages/economics/
+COPY packages/context-intelligence/package.json ./packages/context-intelligence/
+COPY packages/messaging/package.json ./packages/messaging/
+COPY packages/core/package.json ./packages/core/
+COPY packages/dispatch/package.json ./packages/dispatch/
+COPY packages/cli/package.json ./packages/cli/
+COPY packages/mac-worker/package.json ./packages/mac-worker/
+COPY packages/validation/package.json ./packages/validation/
+
+RUN npm install --omit=dev \
+  --workspace=@seos/control-plane \
+  --workspace=@seos/execution-contracts \
+  --workspace=@seos/economics \
+  --workspace=@seos/core \
+  --workspace=@seos/adapter-mock \
+  --workspace=@seos/adapter-opencode \
+  --workspace=@seos/adapter-claude \
+  --workspace=@seos/adapter-codex \
+  --workspace=@seos/adapter-cezar \
+  --workspace=@seos/validation \
+  --workspace=@seos/github-adapter \
+  --workspace=@seos/context-intelligence
+
+COPY docs/specs/seos-v2 ./docs/specs/seos-v2
+COPY packages/execution-contracts ./packages/execution-contracts
+COPY packages/economics ./packages/economics
+COPY packages/core ./packages/core
+COPY packages/adapter-mock ./packages/adapter-mock
+COPY packages/adapter-opencode ./packages/adapter-opencode
+COPY packages/adapter-claude ./packages/adapter-claude
+COPY packages/adapter-codex ./packages/adapter-codex
+COPY packages/adapter-cezar ./packages/adapter-cezar
+COPY packages/github-adapter ./packages/github-adapter
+COPY packages/validation ./packages/validation
+COPY packages/messaging ./packages/messaging
+COPY packages/context-intelligence ./packages/context-intelligence
+COPY packages/control-plane ./packages/control-plane
+
+ENV NODE_ENV=production
+ENV PORT=8787
+ENV SEOS_DATA_DIR=/data
+ENV SEOS_V2_ENABLED=1
+ENV SEOS_V2_MODE=opencode
+ENV SEOS_V2_OPENCODE_LIVE=0
+ENV SEOS_V2_DB=/data/seos-v2.sqlite
+WORKDIR /app/packages/control-plane
+EXPOSE 8787
+VOLUME ["/data"]
+CMD ["node", "src/server.mjs"]

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "pin": "cezar-run@0.20.0",
+  "examples": [
+    {
+      "name": "health",
+      "request": { "method": "GET", "path": "/api/v1/health" },
+      "response": {
+        "status": 200,
+        "body": { "ok": true, "version": "0.20.0" }
+      },
+      "notes": "Shape illustrative; exact fields follow pinned contract package."
+    },
+    {
+      "name": "start-run",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/runs",
+        "body": {
+          "task": "[redacted SEOS workstream prompt]",
+          "workflow": "quick-task",
+          "correlationId": "corr_example"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": { "id": "run_example", "status": "queued" }
+      },
+      "notes": "correlationId is accepted but not idempotent upstream on v0.20.0."
+    },
+    {
+      "name": "cancel-run",
+      "request": { "method": "POST", "path": "/api/v1/runs/run_example/cancel", "body": {} },
+      "response": { "status": 200, "body": { "ok": true } }
+    }
+  ]
+}

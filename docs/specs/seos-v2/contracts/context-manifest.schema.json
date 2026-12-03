@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Context manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "orgId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repoId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "baseCommit": {
+      "type": "string",
+      "minLength": 1
+    },
+    "planDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "roleVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "policyVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "templateVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "toolsetDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "manifestDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sourceRefs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "segments": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Context segment",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "S0",
+              "S1",
+              "S2",
+              "S3",
+              "D1",
+              "D2",
+              "D3"
+            ]
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "repo",
+              "public"
+            ]
+          },
+          "contentRef": {
+            "type": "string",
+            "minLength": 1
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tokenEstimate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "tokenizerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "visibility",
+          "contentRef",
+          "digest",
+          "bytes",
+          "tokenEstimate",
+          "tokenizerId"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "orgId",
+    "repoId",
+    "baseCommit",
+    "planDigest",
+    "roleVersion",
+    "policyVersion",
+    "templateVersion",
+    "toolsetDigest",
+    "manifestDigest",
+    "createdAt",
+    "sourceRefs",
+    "segments"
+  ]
+}

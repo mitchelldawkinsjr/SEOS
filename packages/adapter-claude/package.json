@@ -1,0 +1,20 @@
+{
+  "name": "@seos/adapter-claude",
+  "version": "2.0.0-0",
+  "description": "SEOS V2 Claude Pro (Claude Code CLI) adapter — Sonnet/Opus 5.5",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@seos/economics": "*"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

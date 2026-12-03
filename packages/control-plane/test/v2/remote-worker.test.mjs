@@ -1,0 +1,291 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createV2Store } from "../../src/v2/store.mjs";
+import { createScheduler } from "@seos/core/scheduler";
+import { createMockAdapter } from "@seos/adapter-mock";
+
+function tempStore() {
+  const dir = mkdtempSync(join(tmpdir(), "seos-remote-"));
+  const store = createV2Store(join(dir, "remote.sqlite"), { orgId: "org_remote" });
+  return {
+    store,
+    cleanup: () => {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function approveOne(store) {
+  const epic = store.createEpic({ title: "Remote", objective: "remote worker path" });
+  store.proposePlan(epic.id, {
+    objective: "remote worker path",
+    workstreams: [{ key: "A", role: "researcher", scopeGlobs: ["docs/**"] }],
+    dependencies: [],
+  });
+  store.approvePlan(epic.id, { actor: "owner" });
+  return { epic, ws: store.listWorkstreams({ epicId: epic.id })[0] };
+}
+
+test("remote tick queues launch only when worker healthy", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    approveOne(store);
+    const scheduler = createScheduler({
+      store,
+      adapter: createMockAdapter(),
+      execution: "remote",
+    });
+
+    const blocked = await scheduler.tick({ holder: "test" });
+    assert.equal(blocked.launched.length, 0);
+    assert.ok(blocked.deferred.some((d) => d.code === "no_remote_worker"));
+
+    store.upsertWorkerHeartbeat({ id: "mac-1", capabilities: ["v2-remote"], busy: false });
+    const tick = await scheduler.tick({ holder: "test" });
+    assert.equal(tick.launched.length, 1);
+    assert.equal(tick.launched[0].pending, true);
+    assert.ok(tick.launched[0].remoteLaunchId);
+
+    const launch = store.claimRemoteLaunch("mac-1");
+    assert.ok(launch);
+    assert.equal(launch.state, "claimed");
+
+    const done = store.completeRemoteLaunch(
+      launch.id,
+      {
+        ok: true,
+        runRef: "run_remote_1",
+        sessionRef: "ses_remote_1",
+        model: "opencode-go/glm-5.3",
+        state: "terminal",
+      },
+      { workerId: "mac-1" }
+    );
+    assert.equal(done.launch.state, "done");
+    const ws = store.getWorkstream(launch.workstreamId);
+    assert.equal(ws.state, "completed");
+    assert.equal(ws.attempt?.state, "terminal");
+    assert.equal(ws.attempt?.runRef, "run_remote_1");
+  } finally {
+    cleanup();
+  }
+});
+
+test("reclaimStaleRemoteLaunches releases abandoned claims back to ready", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({
+      store,
+      adapter: createMockAdapter(),
+      execution: "remote",
+    });
+    await scheduler.tick({ holder: "test" });
+    const launch = store.claimRemoteLaunch("mac-1");
+    assert.equal(launch.state, "claimed");
+    assert.equal(store.getWorkstream(launch.workstreamId).state, "leased");
+
+    // Pretend the worker died immediately after claim.
+    store.upsertWorkerHeartbeat({
+      id: "mac-1",
+      busy: true,
+      // force unhealthy by backdating via direct SQL is unavailable; use maxAge=0
+    });
+    const result = store.reclaimStaleRemoteLaunches({
+      maxAgeSeconds: 0,
+      hardMaxSeconds: 0,
+      staleWorkerSeconds: 1,
+    });
+    assert.ok(result.reclaimed.some((r) => r.launchId === launch.id));
+    assert.equal(store.getRemoteLaunch(launch.id).state, "failed");
+    assert.equal(store.getWorkstream(launch.workstreamId).state, "ready");
+    assert.equal(store.getWorkerHeartbeat("mac-1").busy, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("terminal finish unlocks dependent workstreams", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const epic = store.createEpic({ title: "Chain", objective: "deps" });
+    store.proposePlan(epic.id, {
+      objective: "deps",
+      workstreams: [
+        { key: "A", role: "researcher", scopeGlobs: ["docs/**"] },
+        { key: "B", role: "implementer", scopeGlobs: ["docs/**"] },
+      ],
+      dependencies: [{ from: "A", to: "B" }],
+    });
+    store.approvePlan(epic.id, { actor: "owner" });
+    const byKey = Object.fromEntries(
+      store.listWorkstreams({ epicId: epic.id }).map((w) => [w.key, w])
+    );
+    assert.equal(byKey.A.state, "ready");
+    assert.equal(byKey.B.state, "blocked_dependency");
+
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({
+      store,
+      adapter: createMockAdapter(),
+      execution: "remote",
+    });
+    const tick = await scheduler.tick({ holder: "test" });
+    assert.equal(tick.launched.length, 1);
+    const launch = store.claimRemoteLaunch("mac-1");
+    store.completeRemoteLaunch(
+      launch.id,
+      {
+        ok: true,
+        runRef: "run_a",
+        sessionRef: "ses_a",
+        model: "opencode-go/glm-5.3",
+        state: "terminal",
+      },
+      { workerId: "mac-1" }
+    );
+    assert.equal(store.getWorkstream(byKey.A.id).state, "completed");
+    assert.equal(store.getWorkstream(byKey.B.id).state, "ready");
+  } finally {
+    cleanup();
+  }
+});
+
+test("claim is idempotent per worker and filtered by repo", () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const { epic, ws } = approveOne(store);
+    const launch = store.enqueueRemoteLaunch({
+      workstreamId: ws.id,
+      epicId: epic.id,
+      correlationId: "corr_repo_1",
+      intent: { repo: "acme/widgets" },
+    });
+    assert.equal(store.claimRemoteLaunch("mac-a", { repos: ["acme/other"] }), null);
+    const first = store.claimRemoteLaunch("mac-a", { repos: ["*/widgets"] });
+    assert.equal(first.id, launch.id);
+    // Lost-response retry returns the same launch instead of a second one.
+    assert.equal(store.claimRemoteLaunch("mac-a", { repos: ["*/widgets"] }).id, launch.id);
+    assert.equal(store.claimRemoteLaunch("mac-b"), null);
+    assert.equal(store.isRemoteLaunchHeld(launch.id, "mac-a"), true);
+    assert.equal(store.isRemoteLaunchHeld(launch.id, "mac-b"), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("complete is fenced to the claim holder", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const queued = store.listRemoteLaunches({ state: "queued" })[0];
+    assert.throws(
+      () => store.completeRemoteLaunch(queued.id, { ok: true, runRef: "r" }, { workerId: "mac-1" }),
+      (e) => e.status === 409 && e.code === "launch_not_claimed"
+    );
+    const launch = store.claimRemoteLaunch("mac-1");
+    assert.throws(
+      () => store.completeRemoteLaunch(launch.id, { ok: true, runRef: "r" }, { workerId: "mac-2" }),
+      (e) => e.status === 409 && e.code === "stale_worker"
+    );
+    const done = store.completeRemoteLaunch(
+      launch.id,
+      { ok: true, runRef: "r", state: "terminal" },
+      { workerId: "mac-1" }
+    );
+    assert.equal(done.launch.state, "done");
+    assert.equal(store.isRemoteLaunchHeld(launch.id, "mac-1"), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("launch heartbeat renews lease; a silent launch is reclaimed while worker lives", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const launch = store.claimRemoteLaunch("mac-1");
+    const before = store.getWorkstream(launch.workstreamId).lease.expiresAt;
+    assert.equal(store.heartbeatRemoteLaunch(launch.id, "mac-2"), false);
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(store.heartbeatRemoteLaunch(launch.id, "mac-1"), true);
+    assert.ok(store.getRemoteLaunch(launch.id).heartbeatAt);
+    assert.ok(store.getWorkstream(launch.workstreamId).lease.expiresAt > before);
+    // Worker heartbeat is fresh, but this launch stopped heartbeating.
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: true });
+    const result = store.reclaimStaleRemoteLaunches({ staleWorkerSeconds: 0 });
+    assert.ok(result.reclaimed.some((r) => r.launchId === launch.id));
+    assert.equal(store.getWorkstream(launch.workstreamId).state, "ready");
+  } finally {
+    cleanup();
+  }
+});
+
+test("launch without launch heartbeats is not reclaimed early (older workers)", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const launch = store.claimRemoteLaunch("mac-1");
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: true });
+    const result = store.reclaimStaleRemoteLaunches({ staleWorkerSeconds: 90 });
+    assert.equal(result.reclaimed.length, 0);
+    assert.equal(store.getRemoteLaunch(launch.id).state, "claimed");
+  } finally {
+    cleanup();
+  }
+});
+
+test("remote launch intent carries an id-suffixed branch", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const { ws } = approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const launch = store.claimRemoteLaunch("mac-1");
+    assert.equal(launch.intent.branch, `seos/A-${ws.id.slice(-8)}`);
+  } finally {
+    cleanup();
+  }
+});
+
+test("reviewer takes no scope locks; overlapping implementer is reported scope_locked", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const epic = store.createEpic({ title: "Scopes", objective: "parallel review" });
+    const scope = ["docs/**", "src/**"];
+    store.proposePlan(epic.id, {
+      objective: "parallel review",
+      workstreams: [
+        { key: "F", role: "implementer", scopeGlobs: scope },
+        { key: "G", role: "implementer", scopeGlobs: scope },
+        { key: "I", role: "reviewer", scopeGlobs: scope },
+      ],
+      dependencies: [],
+    });
+    store.approvePlan(epic.id, { actor: "owner" });
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    const tick = await scheduler.tick({ holder: "test" });
+    const keys = tick.launched.map((l) => l.workstreamKey).sort();
+    assert.deepEqual(keys, ["F", "I"]);
+    const g = tick.deferred.find((d) => d.workstreamKey === "G");
+    assert.equal(g?.code, "scope_locked");
+  } finally {
+    cleanup();
+  }
+});

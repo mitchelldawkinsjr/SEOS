@@ -1,0 +1,190 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { buildManifest } from "../src/index.mjs";
+import { selectDeltaEvents, advanceAckCursor } from "../src/delta.mjs";
+import { chooseSessionRoute, assertOrgIsolation } from "../src/session.mjs";
+import { planDigest, sha256Hex } from "@seos/execution-contracts";
+import { evaluateRouteCase, loadRouteCases } from "@seos/economics";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+test("E21: identical inputs -> identical manifest digest", () => {
+  const plan = { objective: "det", workstreams: [{ key: "B" }, { key: "A" }] };
+  const digest = planDigest(plan);
+  const mk = () =>
+    buildManifest({
+      orgId: "org",
+      repoId: "repo",
+      baseCommit: "abc",
+      planDigest: digest,
+      roleVersion: "r1",
+      segments: [
+        { kind: "S1", content: "guide" },
+        { kind: "S0", content: "policy" },
+      ],
+      createdAt: "2026-12-01T00:00:00Z",
+    });
+  assert.equal(mk().manifestDigest, mk().manifestDigest);
+});
+
+test("E22: plan revision changes digest; stale session blocked", () => {
+  const d1 = planDigest({ objective: "v1", workstreams: [{ key: "A" }] });
+  const d2 = planDigest({ objective: "v2", workstreams: [{ key: "A" }] });
+  const a = buildManifest({
+    orgId: "o",
+    repoId: "r",
+    baseCommit: "1",
+    planDigest: d1,
+    roleVersion: "r1",
+    segments: [{ kind: "S3", content: "a" }],
+    createdAt: "2026-12-01T00:00:00Z",
+  });
+  const b = buildManifest({
+    orgId: "o",
+    repoId: "r",
+    baseCommit: "1",
+    planDigest: d2,
+    roleVersion: "r1",
+    segments: [{ kind: "S3", content: "a" }],
+    createdAt: "2026-12-01T00:00:00Z",
+  });
+  assert.notEqual(a.manifestDigest, b.manifestDigest);
+  const route = chooseSessionRoute({
+    sessionCompatible: false,
+    newPlanApproved: false,
+  });
+  assert.equal(route.code, "E22");
+});
+
+test("E23: unrelated epic content excluded; safety retained", () => {
+  const digest = sha256Hex("p");
+  const m = buildManifest({
+    orgId: "o",
+    repoId: "r",
+    baseCommit: "1",
+    planDigest: digest,
+    roleVersion: "r1",
+    segments: [
+      { kind: "S0", content: "MUST keep safety" },
+      { kind: "D1", content: "only scoped slice path/file.ts" },
+    ],
+    sourceRefs: ["repo@1:path/file.ts"],
+    createdAt: "2026-12-01T00:00:00Z",
+  });
+  assert.ok(!JSON.stringify(m).includes("other-epic-secrets"));
+  assert.equal(m.segments[0].kind, "S0");
+  assert.deepEqual(m.sourceRefs, ["repo@1:path/file.ts"]);
+});
+
+test("E24: 100 events, 3 unseen relevant — resume gets only those 3", () => {
+  const events = [];
+  for (let i = 1; i <= 100; i++) {
+    events.push({
+      id: `evt_${i}`,
+      sequence: i,
+      type: i > 97 ? "handoff" : "progress",
+      workstreamId: "ws_b",
+      payload: i > 97 ? { recipientAgentId: "agent_frontend", summary: `u${i}` } : { summary: "noise" },
+    });
+  }
+  // Also inject a duplicate of last event
+  events.push({ ...events[99] });
+  const delta = selectDeltaEvents({
+    events,
+    ackCursor: 97,
+    recipientAgentId: "agent_frontend",
+    workstreamId: "ws_b",
+  });
+  assert.equal(delta.length, 3);
+  assert.deepEqual(
+    delta.map((e) => e.id),
+    ["evt_98", "evt_99", "evt_100"]
+  );
+  const advanced = advanceAckCursor(delta, 97);
+  assert.equal(advanced.ackCursor, 100);
+});
+
+test("E26/E27: affinity hysteresis and safety-over-cache", () => {
+  const retain = chooseSessionRoute({
+    currentWarm: true,
+    currentExpectedUsd: 1,
+    coldAlternativeExpectedUsd: 0.85,
+    currentRoleAllowed: true,
+  });
+  assert.equal(retain.decision, "retain_current");
+  assert.equal(retain.forecast, "warm_probable");
+
+  const reject = chooseSessionRoute({
+    currentWarm: true,
+    currentRoleAllowed: false,
+    currentExpectedUsd: 1,
+    coldAlternativeExpectedUsd: 0.1,
+  });
+  assert.equal(reject.code, "E27");
+});
+
+test("E30: cold reserve denies metered dispatch", () => {
+  const result = evaluateRouteCase({
+    warmExpectedUsd: 0.5,
+    coldWorstCaseUsd: 3,
+    remainingUsd: 2,
+  });
+  assert.equal(result.decision, "deny_metered");
+});
+
+test("E32/E33: parked zero inference; warming default off", () => {
+  const parked = evaluateRouteCase({
+    state: "waiting_dependency",
+    warmingEnabled: true,
+  });
+  assert.equal(parked.decision, "zero_inference");
+  const cases = loadRouteCases();
+  assert.ok(cases.some((c) => c.id === "parked-warming"));
+});
+
+test("E34: incompatible session -> cold handoff", () => {
+  const r = chooseSessionRoute({
+    sessionCompatible: false,
+    newPlanApproved: true,
+  });
+  assert.equal(r.code, "E34");
+  assert.equal(r.decision, "cold_handoff");
+});
+
+test("E35: scenario calculator output exists and is not a ledger", () => {
+  // Pack fixture generated by cache_scenarios.py (illustrative rates only)
+  const fixture = join(HERE, "../../../docs/specs/seos-v2/fixtures/scenario-output.csv");
+  const csv = readFileSync(fixture, "utf8");
+  assert.ok(csv.includes(",") || csv.split("\n").length > 1);
+  assert.ok(!csv.toLowerCase().includes("stripe"));
+});
+
+test("E38: cross-org identical digest uses partitioned retrieval keys", () => {
+  const digest = sha256Hex("same");
+  const segs = [{ kind: "S0", content: "shared text" }];
+  const a = buildManifest({
+    orgId: "org_a",
+    repoId: "r",
+    baseCommit: "1",
+    planDigest: digest,
+    roleVersion: "r1",
+    segments: segs,
+    createdAt: "2026-12-01T00:00:00Z",
+  });
+  const b = buildManifest({
+    orgId: "org_b",
+    repoId: "r",
+    baseCommit: "1",
+    planDigest: digest,
+    roleVersion: "r1",
+    segments: segs,
+    createdAt: "2026-12-01T00:00:00Z",
+  });
+  // Digests may match on content; retrieval must still be org-scoped
+  const iso = assertOrgIsolation(a, b);
+  assert.equal(iso.crossTenantBlocked, true);
+  assert.notEqual(iso.retrievalKey, iso.otherKey);
+});

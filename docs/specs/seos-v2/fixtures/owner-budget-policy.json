@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 3,
+  "title": "Final SEOS + Cezar spending matrix",
+  "approvedAt": "2026-12-01",
+  "timezone": "America/Detroit",
+  "currency": "USD",
+  "monthlyRangeUsd": { "min": 50, "max": 100 },
+  "providers": [
+    {
+      "provider": "OpenCode Go",
+      "models": ["GLM 5.3", "DeepSeek Flash"],
+      "monthlyCostUsd": 10,
+      "costKind": "fixed",
+      "optional": false
+    },
+    {
+      "provider": "Claude Pro",
+      "models": ["Sonnet 5.5", "Opus 5.5"],
+      "monthlyCostUsd": 20,
+      "costKind": "fixed",
+      "optional": false
+    },
+    {
+      "provider": "ChatGPT Plus",
+      "models": ["GPT-6.2 Sol", "GPT-6.2 Astra", "Codex"],
+      "monthlyCostUsd": 20,
+      "costKind": "fixed",
+      "optional": false
+    },
+    {
+      "provider": "Amazon Bedrock",
+      "models": ["Ergo"],
+      "monthlyCostUsd": { "min": 0, "max": 20 },
+      "costKind": "metered_subcap",
+      "optional": true,
+      "enabled": false
+    },
+    {
+      "provider": "Metered API reserve",
+      "models": ["Best available model"],
+      "monthlyCostUsd": { "min": 0, "max": 30 },
+      "costKind": "metered_reserve",
+      "optional": true,
+      "enabled": false
+    },
+    {
+      "provider": "VS Code",
+      "models": [],
+      "monthlyCostUsd": 0,
+      "costKind": "fixed",
+      "optional": false
+    },
+    {
+      "provider": "SEOS + Cezar",
+      "models": [],
+      "monthlyCostUsd": 0,
+      "costKind": "fixed",
+      "optional": false,
+      "notes": "Cezar intended free execution/comms when pinned; OpenCode is interim sandbox runtime"
+    }
+  ],
+  "totals": {
+    "fixedFloorUsd": 50,
+    "optionalBedrockMaxUsd": 20,
+    "optionalMeteredReserveMaxUsd": 30,
+    "monthlyMinUsd": 50,
+    "monthlyMaxUsd": 100
+  },
+  "enforcement": {
+    "strictestWins": true,
+    "autoEnablePaidRoutes": false,
+    "bedrockEnabled": false,
+    "meteredReserveEnabled": false,
+    "bedrockEnableAfter": ["aws_account_verified", "explicit_route_enable"],
+    "e37InitialPilotSliceUsd": 5,
+    "notes": "Floor $50 always (OpenCode Go + Claude Pro + ChatGPT Plus). Bedrock Ergo and metered reserve optional up to $20/$30. First live E37 slice ≤$5 of Bedrock subcap."
+  },
+  "agentRouting": [
+    {
+      "role": "Coordinator",
+      "preferredModel": "DeepSeek Flash",
+      "provider": "OpenCode Go"
+    },
+    {
+      "role": "Complex architect",
+      "preferredModel": "GPT-6.2 Astra",
+      "provider": "ChatGPT Plus",
+      "targetShare": 0.25,
+      "notes": "~25% of architecture work. Force Astra only for: greenfield product spec; multi-agent shared contracts; security/multi-tenant infra; consequential stack decisions; architecture recovery after other agents failed. Otherwise use Architect → Sol."
+    },
+    {
+      "role": "Architect",
+      "preferredModel": "GPT-6.2 Sol",
+      "provider": "ChatGPT Plus",
+      "targetShare": 0.75,
+      "notes": "~75% of architecture work. Routine architecture: epic creation, issue decomposition, acceptance criteria, dependency mapping."
+    },
+    {
+      "role": "Daily implementation",
+      "preferredModel": "GLM 5.3",
+      "provider": "OpenCode Go"
+    },
+    {
+      "role": "Implementation and review",
+      "preferredModel": "Sonnet 5.5",
+      "provider": "Claude Pro"
+    },
+    {
+      "role": "Complex autonomous workstreams",
+      "preferredModel": "Ergo",
+      "provider": "Amazon Bedrock"
+    },
+    {
+      "role": "Testing / documentation",
+      "preferredModel": "DeepSeek Flash",
+      "provider": "OpenCode Go"
+    },
+    {
+      "role": "Overflow",
+      "preferredModel": "Best available model",
+      "provider": "Metered API reserve"
+    }
+  ]
+}

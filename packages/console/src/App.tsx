@@ -1,0 +1,31 @@
+import { Navigate, Route, Routes } from "react-router-dom";
+import { Shell } from "./components/Shell";
+import { TokenGate } from "./components/TokenGate";
+import { ApprovalsPage } from "./pages/Approvals";
+import { ContextPage } from "./pages/Context";
+import { EconomicsPage } from "./pages/Economics";
+import { EpicWorkspacePage } from "./pages/EpicWorkspace";
+import { InboxPage } from "./pages/Inbox";
+import { OnboardingPage } from "./pages/Onboarding";
+import { PortfolioPage } from "./pages/Portfolio";
+import { RuntimePage } from "./pages/Runtime";
+
+export function App() {
+  return (
+    <TokenGate>
+      <Routes>
+        <Route element={<Shell />}>
+          <Route index element={<OnboardingPage />} />
+          <Route path="runtime" element={<RuntimePage />} />
+          <Route path="portfolio" element={<PortfolioPage />} />
+          <Route path="epics/:id" element={<EpicWorkspacePage />} />
+          <Route path="economics" element={<EconomicsPage />} />
+          <Route path="context" element={<ContextPage />} />
+          <Route path="inbox" element={<InboxPage />} />
+          <Route path="approvals" element={<ApprovalsPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </TokenGate>
+  );
+}

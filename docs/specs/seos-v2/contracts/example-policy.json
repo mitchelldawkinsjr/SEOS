@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "status": "proposed-not-live",
+  "monthlySubscriptionUsd": 50,
+  "monthlyMeteredCapUsd": 50,
+  "meteredEnabled": false,
+  "perWorkstreamInitialPaidCapUsd": 2,
+  "billingTimezone": "America/Detroit",
+  "maxConcurrentWorkstreams": 3,
+  "maxPerRepo": 2,
+  "maxRepairAttempts": 1,
+  "requirePlanApproval": true,
+  "autoMerge": false,
+  "ownerBudget": {
+    "policyRef": "docs/specs/seos-v2/fixtures/owner-budget-policy.json",
+    "monthlyMinUsd": 50,
+    "monthlyMaxUsd": 100,
+    "optionalBedrockMaxUsd": 20,
+    "optionalMeteredReserveMaxUsd": 30,
+    "bedrockEnabled": false,
+    "meteredReserveEnabled": false,
+    "e37InitialPilotSliceUsd": 5,
+    "sandboxRuntime": "opencode"
+  },
+  "context": {
+    "segmentSoftLimits": {
+      "roleRepo": 12000,
+      "contracts": 8000,
+      "eventDelta": 2000,
+      "handoff": 4000,
+      "failureExcerpt": 1000
+    },
+    "compactionSoftFraction": 0.7,
+    "compactionHardFraction": 0.85,
+    "switchMinSavingsFraction": 0.2,
+    "switchMinSavingsUsd": 0.1,
+    "warming": {
+      "enabled": false,
+      "parkedAllowed": false,
+      "maxRequestsPerPause": 2,
+      "maxPauseMinutes": 10,
+      "maxPauseUsd": 0.05,
+      "monthlySubcapUsd": 1
+    }
+  }
+}
