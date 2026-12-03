@@ -70,7 +70,7 @@ test("seedPlanFromEpic prefers incomplete milestone and non-colliding keys", () 
   assert.equal(impl.length, 5); // 4 bullets + wiring stream for shared index files
   assert.equal(rev.length, 5);
   assert.equal(impl[0].key, "E");
-  assert.ok(plan.dependencies.some((d) => d.from === "E" && d.to === "F")); // M1 foundation fan-in
+  assert.ok(!plan.dependencies.some((d) => d.from === "E" && d.to === "F"), "no foundation fan-in: bullets run in parallel");
   assert.ok(plan.dependencies.some((d) => d.from === "E" && d.to === rev[0].key));
   assert.deepEqual(impl[0].scopeGlobs.slice(0, 1), ["src/workspace-scoped/**"]);
   assert.ok(impl.at(-1).scopeGlobs.includes("README.md"));
@@ -93,7 +93,7 @@ test("seedPlanFromEpic explicit M0 with empty usedKeys", () => {
   assert.equal(plan.workstreams[0].key, "A");
   assert.deepEqual(
     plan.dependencies.map((d) => `${d.from}->${d.to}`),
-    ["A->B", "A->C", "B->C"]
+    ["A->C", "B->C"]
   );
 });
 
@@ -135,13 +135,18 @@ test("seedPlanFromEpic runs non-foundation milestone streams in parallel with di
   assert.match(impl[0].task, /Do not edit shared index files/);
 });
 
-test("seedPlanFromEpic keeps repo-wide scope for unknown repos and single-bullet milestones", () => {
-  const unknown = seedPlanFromEpic(
-    { repo: "acme/app", objective: "### M3 — X\n- [ ] One\n- [ ] Two\n" },
-    { milestone: "M3", includeReviewers: false }
-  );
-  assert.equal(unknown.workstreams.length, 2);
-  assert.deepEqual(unknown.dependencies, []);
+test("seedPlanFromEpic parallelizes any repo with disjoint scopes; single bullet keeps repo-wide scope", () => {
+  for (const repo of ["acme/app", "mitchelldawkinsjr/SEOS"]) {
+    const plan = seedPlanFromEpic(
+      { repo, objective: "### M3 — X\n- [ ] One thing\n- [ ] Two thing\n" },
+      { milestone: "M3", includeReviewers: false }
+    );
+    const [a, b, wiring] = plan.workstreams;
+    assert.equal(plan.workstreams.length, 3, repo);
+    assert.deepEqual(plan.dependencies.map((d) => `${d.from}->${d.to}`), [`${a.key}->${wiring.key}`, `${b.key}->${wiring.key}`]);
+    const locks = [a, b, wiring].flatMap((w) => w.scopeGlobs);
+    assert.equal(new Set(locks).size, locks.length, `${repo}: scopes must not share a lock key`);
+  }
   const single = seedPlanFromEpic(
     { repo: "mitchelldawkinsjr/360web-lead-engine", objective: "### M3 — X\n- [ ] Only\n" },
     { milestone: "M3", includeReviewers: false }

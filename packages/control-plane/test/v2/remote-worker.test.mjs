@@ -110,6 +110,66 @@ test("reclaimStaleRemoteLaunches releases abandoned claims back to ready", async
   }
 });
 
+test("a launch no worker claims is released after the hard max, not left leased forever", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const [queued] = store.listRemoteLaunches({ state: "queued" });
+    assert.equal(store.getWorkstream(queued.workstreamId).state, "leased");
+    assert.deepEqual(store.reclaimStaleRemoteLaunches().reclaimed, [], "young queued launch is left alone");
+    const result = store.reclaimStaleRemoteLaunches({ maxAgeSeconds: 0, hardMaxSeconds: 0 });
+    assert.ok(result.reclaimed.some((r) => r.launchId === queued.id));
+    assert.equal(store.getRemoteLaunch(queued.id).state, "failed");
+    assert.equal(store.getWorkstream(queued.workstreamId).state, "ready");
+  } finally {
+    cleanup();
+  }
+});
+
+test("re-planning keeps in-flight and launched rows by key (no FK error) and rewires edges", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const epic = store.createEpic({ title: "Replan", objective: "x" });
+    const ws = (key, glob) => ({ key, role: "implementer", scopeGlobs: [glob] });
+    store.proposePlan(epic.id, {
+      objective: "serial",
+      workstreams: [ws("A", "a/**"), ws("B", "b/**"), ws("C", "c/**")],
+      dependencies: [{ from: "A", to: "B", condition: "merged" }],
+    });
+    store.approvePlan(epic.id, { actor: "owner" });
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    // A and C launch (history rows reference them); then C's launch fails back to ready.
+    await createScheduler({ store, adapter: createMockAdapter(), execution: "remote" }).tick({ holder: "t" });
+    const byKey = () => Object.fromEntries(store.listWorkstreams({ epicId: epic.id }).map((w) => [w.key, w]));
+    const before = byKey();
+    assert.equal(before.A.state, "leased");
+    const cLaunch = store.listRemoteLaunches({ state: "queued" }).find((l) => l.workstreamId === before.C.id);
+    store.failLaunch(cLaunch.correlationId, { code: "launch_failed" });
+    assert.equal(byKey().C.state, "ready");
+    store.bindWorkstreamGithub(before.B.id, { githubIssueRef: "o/r#3" });
+
+    store.proposePlan(epic.id, {
+      objective: "parallel",
+      workstreams: [ws("A", "a/**"), ws("B", "b/**"), ws("D", "d/**")],
+      dependencies: [],
+    });
+    store.approvePlan(epic.id, { actor: "owner" });
+    const after = byKey();
+    assert.equal(after.A.id, before.A.id);
+    assert.equal(after.A.state, "leased", "in-flight stream keeps running");
+    assert.equal(after.B.id, before.B.id);
+    assert.equal(after.B.state, "ready", "edge from A is gone");
+    assert.equal(after.B.githubIssueRef, "o/r#3", "issue link survives the re-plan");
+    assert.equal(after.D.state, "ready");
+    assert.equal(after.C.state, "cancelled", "dropped stream with history is cancelled, not deleted");
+  } finally {
+    cleanup();
+  }
+});
+
 test("terminal finish unlocks dependent workstreams", async () => {
   const { store, cleanup } = tempStore();
   try {
@@ -266,18 +326,16 @@ test("remote launch intent carries an id-suffixed branch", async () => {
 test("reviewer takes no scope locks; overlapping implementer is reported scope_locked", async () => {
   const { store, cleanup } = tempStore();
   try {
-    const epic = store.createEpic({ title: "Scopes", objective: "parallel review" });
     const scope = ["docs/**", "src/**"];
-    store.proposePlan(epic.id, {
-      objective: "parallel review",
-      workstreams: [
-        { key: "F", role: "implementer", scopeGlobs: scope },
-        { key: "G", role: "implementer", scopeGlobs: scope },
-        { key: "I", role: "reviewer", scopeGlobs: scope },
-      ],
-      dependencies: [],
-    });
-    store.approvePlan(epic.id, { actor: "owner" });
+    // G lives in a second epic on the same repo: one plan can't hold overlapping parallel writers.
+    for (const workstreams of [
+      [{ key: "F", role: "implementer", scopeGlobs: scope }, { key: "I", role: "reviewer", scopeGlobs: scope }],
+      [{ key: "G", role: "implementer", scopeGlobs: scope }],
+    ]) {
+      const epic = store.createEpic({ title: "Scopes", objective: "parallel review" });
+      store.proposePlan(epic.id, { objective: "parallel review", workstreams, dependencies: [] });
+      store.approvePlan(epic.id, { actor: "owner" });
+    }
     store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
     const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
     const tick = await scheduler.tick({ holder: "test" });

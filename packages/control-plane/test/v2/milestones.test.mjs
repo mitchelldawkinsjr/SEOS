@@ -43,12 +43,12 @@ test("milestone status walks not_started → draft → running → done, and fla
     s = status();
     assert.equal(s.milestones[1].status, "draft");
     assert.equal(s.draft.milestone, "M1");
-    assert.deepEqual(s.draft.plan.workstreams.filter((w) => w.role !== "reviewer").length, 2, "acceptance is not a stream");
+    assert.deepEqual(s.draft.plan.workstreams.filter((w) => w.role !== "reviewer").length, 3, "acceptance is not a stream; 2 bullets + wiring");
 
     store.approvePlan(epic.id, { actor: "owner" });
     s = status();
     assert.equal(s.milestones[1].status, "running");
-    assert.deepEqual(s.milestones[1].progress, { merged: 0, total: 2 });
+    assert.deepEqual(s.milestones[1].progress, { merged: 0, total: 3 });
     assert.equal(s.draft, null);
 
     for (const w of store.listWorkstreams({ epicId: epic.id }).filter((w) => w.role !== "reviewer")) {
@@ -62,9 +62,9 @@ test("milestone status walks not_started → draft → running → done, and fla
   }
 });
 
-test("seed keeps every implementation bullet (M2 has 6)", () => {
+test("seed keeps every implementation bullet (M2 has 6) plus the wiring stream", () => {
   const plan = seedPlanFromEpic({ objective: OBJECTIVE, repo: "o/r" }, { milestone: "M2" });
-  assert.equal(plan.workstreams.filter((w) => w.role === "implementer").length, 6);
+  assert.equal(plan.workstreams.filter((w) => w.role === "implementer").length, 7);
 });
 
 test("a merge found by board-sync polling triggers the milestone hook", async () => {
@@ -87,6 +87,9 @@ test("a merge found by board-sync polling triggers the milestone hook", async ()
     await sync.runOnce();
     assert.deepEqual(calls, [], "milestone not complete yet");
     github.setPullRequestState("https://github.com/o/r/pull/2", { state: "closed", merged: true });
+    await sync.runOnce();
+    assert.deepEqual(calls, [], "wiring stream still open");
+    github.setPullRequestState("https://github.com/o/r/pull/3", { state: "closed", merged: true });
     await sync.runOnce();
     assert.deepEqual(calls, ["M1"]);
   } finally {

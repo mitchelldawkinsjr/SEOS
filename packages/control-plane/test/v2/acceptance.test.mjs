@@ -102,20 +102,38 @@ test("E02: DAG — C waits for A merge; A and B independent", () => {
 test("E03/E04: overlapping scope blocks; unique lease", () => {
   const { store, cleanup } = tempStore();
   try {
-    const epic = store.createEpic({ title: "E03", objective: "scope" });
-    store.proposePlan(epic.id, {
-      objective: "scope",
-      workstreams: [
-        { key: "A", scopeGlobs: ["packages/shared/**"] },
-        { key: "B", scopeGlobs: ["packages/shared/**"] },
-      ],
-      dependencies: [],
+    // One plan can't hold overlapping parallel writers (E_NOT_PARALLEL), so the
+    // runtime lock guards two epics on the same repo.
+    const [a, b] = ["A", "B"].map((key) => {
+      const epic = store.createEpic({ title: `E03 ${key}`, objective: "scope" });
+      store.proposePlan(epic.id, { objective: "scope", workstreams: [{ key, scopeGlobs: ["packages/shared/**"] }], dependencies: [] });
+      store.approvePlan(epic.id, { actor: "owner" });
+      return store.listWorkstreams({ epicId: epic.id })[0];
     });
-    store.approvePlan(epic.id, { actor: "owner" });
-    const [a, b] = store.listWorkstreams({ epicId: epic.id });
     store.claimWorkstream(a.id);
     assert.throws(() => store.claimWorkstream(b.id), (err) => err.code === "E03");
     assert.throws(() => store.claimWorkstream(a.id), (err) => err.code === "E04");
+  } finally {
+    cleanup();
+  }
+});
+
+test("E_NOT_PARALLEL: a plan with unordered writers sharing a scope is rejected", () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const epic = store.createEpic({ title: "par", objective: "scope" });
+    const ws = [
+      { key: "A", scopeGlobs: ["packages/shared/**"] },
+      { key: "B", scopeGlobs: ["packages/shared/**"] },
+      { key: "R", role: "reviewer", scopeGlobs: ["packages/shared/**"] },
+    ];
+    assert.throws(
+      () => store.proposePlan(epic.id, { objective: "scope", workstreams: ws, dependencies: [] }),
+      (err) => err.code === "E_NOT_PARALLEL" && /A\+B share packages\/shared/.test(err.message)
+    );
+    // Ordered by a dependency, or disjoint: accepted.
+    store.proposePlan(epic.id, { objective: "scope", workstreams: ws, dependencies: [{ from: "A", to: "B", condition: "merged" }] });
+    store.proposePlan(epic.id, { objective: "scope", workstreams: [ws[0], { key: "B", scopeGlobs: ["packages/other/**"] }], dependencies: [] });
   } finally {
     cleanup();
   }

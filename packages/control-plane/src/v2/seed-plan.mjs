@@ -9,7 +9,7 @@
 
 function scopesForRepo(repo = "") {
   const r = String(repo).toLowerCase();
-  if (r.includes("/seos") && !r.includes("sandbox") && !r.includes("lead")) {
+  if (isSeosRepo(repo)) {
     return ["docs/**", "packages/**", ".github/**"];
   }
   if (r.includes("lead-engine") || r.includes("360web")) {
@@ -26,17 +26,24 @@ function scopesForRepo(repo = "") {
   return ["docs/**", "README.md", ".github/**", "tests/**"];
 }
 
+function isSeosRepo(repo = "") {
+  const r = String(repo).toLowerCase();
+  return r.includes("/seos") && !r.includes("sandbox") && !r.includes("lead");
+}
+
 /** Shared index files every stream wants to touch; owned by one final wiring stream. */
 function sharedFilesForRepo(repo = "") {
   const r = String(repo).toLowerCase();
   if (r.includes("lead-engine") || r.includes("360web")) {
     return ["README.md", "AGENTS.md", "docs/README.md", "docs/contracts/README.md", ".github/workflows/validate.yml"];
   }
-  return null; // shortcut: per-area scopes only for repos with a known layout; add one here to parallelize it
+  if (isSeosRepo(repo)) return ["README.md", "package.json", "package-lock.json", "docs/README.md", ".github/**"];
+  return ["README.md", "AGENTS.md", "package.json", "docs/README.md", ".github/**"];
 }
 
-/** Disjoint per-area globs so parallel writers never share a scope lock. */
-function areaScopes(slug) {
+/** Disjoint per-area globs so parallel writers never share a scope lock (locks match exact keys). */
+function areaScopes(slug, repo = "") {
+  if (isSeosRepo(repo)) return [`packages/${slug}/**`, `docs/specs/${slug}/**`];
   return [`src/${slug}/**`, `tests/${slug}-check.mjs`, `tests/fixtures/${slug}/**`, `docs/contracts/${slug.toUpperCase()}.md`];
 }
 
@@ -149,21 +156,6 @@ export function resolveMilestoneId(objective, { milestone, lastSeeded } = {}) {
 }
 
 /**
- * Foundation milestones (M0/M1) fan in: first stream lands, the rest build on it.
- * Every other milestone runs its streams in parallel; order is not a dependency.
- */
-function buildDependencies(implKeys, milestoneId) {
-  const dependencies = [];
-  if (implKeys.length <= 1) return dependencies;
-  if (["M0", "M1"].includes(String(milestoneId).toUpperCase())) {
-    for (let i = 1; i < implKeys.length; i += 1) {
-      dependencies.push({ from: implKeys[0], to: implKeys[i], condition: "merged" });
-    }
-  }
-  return dependencies;
-}
-
-/**
  * @param {{ title?: string, objective?: string, repo?: string, repoFullName?: string }} epic
  * @param {{ milestone?: string, usedKeys?: string[], lastSeeded?: string, includeReviewers?: boolean }} [opts]
  */
@@ -205,7 +197,7 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
           ? `${b}\n\nOwn only your scope. Do not edit shared index files (${shared.join(", ")}); the wiring stream links your work.`
           : b, // full bullet: the title is truncated for display only
         role: i === 0 && milestoneId === "M0" ? "researcher" : "implementer",
-        scopeGlobs: shared ? areaScopes(areaSlug(b, taken)) : [...scopes],
+        scopeGlobs: shared ? areaScopes(areaSlug(b, taken), repo) : [...scopes],
         milestone: milestoneId,
       }));
     } else {
@@ -220,20 +212,15 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
       ];
     }
 
-    dependencies = buildDependencies(
-      workstreams.map((w) => w.key),
-      milestoneId
-    );
-
     if (shared) {
       const wiringKey = implKeys[implCount - 1];
       for (const w of workstreams) dependencies.push({ from: w.key, to: wiringKey, condition: "merged" });
       workstreams.push({
         key: wiringKey,
         title: truncate(`Wire ${milestoneId} work into indexes and CI`, 96),
-        task: `Link every ${milestoneId} contract from the shared index files and add each new tests/*-check.mjs to CI. Make all checks pass on main. Change nothing else.`,
+        task: `Link every ${milestoneId} stream's work from the shared index files and add each new test to CI. Make all checks pass on main. Change nothing else.`,
         role: "implementer",
-        scopeGlobs: [...shared],
+        scopeGlobs: [...new Set([...shared, ...scopes])], // integrator runs last, alone, so it may touch anything
         milestone: milestoneId,
       });
     }

@@ -347,14 +347,46 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
            VALUES (?, ?, ?, ?, ?, 0, ?)`
         ).run(planId, epicId, revision, digest, JSON.stringify(plan), ts);
 
-        // Replace draft workstreams for unapproved plans
+        // Re-plan in place: a key already on a live row keeps that row (its history, lease
+        // and GitHub issue); deleting it would break FKs once a stream has ever launched.
         db.prepare("DELETE FROM dependency_edges WHERE epic_id = ?").run(epicId);
-        db.prepare(
-          `DELETE FROM workstreams WHERE epic_id = ? AND state IN ('planned','awaiting_approval','blocked_dependency','ready')`
-        ).run(epicId);
+        const replaceable = ["planned", "awaiting_approval", "blocked_dependency", "ready"];
+        const finished = ["merged", "completed", "cancelled", "failed"];
+        const live = new Map(
+          db
+            .prepare("SELECT * FROM workstreams WHERE epic_id = ? ORDER BY created_at ASC")
+            .all(epicId)
+            .filter((w) => !finished.includes(w.state))
+            .map((w) => [w.key, w])
+        );
+        const planKeys = new Set(plan.workstreams.map((w) => w.key));
+        for (const row of live.values()) {
+          if (planKeys.has(row.key) || !replaceable.includes(row.state)) continue;
+          try {
+            db.prepare("DELETE FROM workstreams WHERE id = ?").run(row.id);
+          } catch {
+            db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(
+              WorkstreamState.cancelled,
+              ts,
+              row.id
+            );
+          }
+        }
 
         const keyToId = {};
         for (const ws of plan.workstreams) {
+          const scope = JSON.stringify(ws.scopeGlobs || ws.scope || []);
+          const existing = live.get(ws.key);
+          if (existing) {
+            keyToId[ws.key] = existing.id;
+            const state = replaceable.includes(existing.state)
+              ? WorkstreamState.awaiting_approval
+              : existing.state; // in flight (e.g. leased): keep running, only its edges change
+            db.prepare(
+              `UPDATE workstreams SET title = ?, role = ?, state = ?, scope_globs = ?, updated_at = ? WHERE id = ?`
+            ).run(ws.title || ws.key, ws.role || "implementer", state, scope, ts, existing.id);
+            continue;
+          }
           const wsId = newId("ws");
           keyToId[ws.key] = wsId;
           db.prepare(
@@ -368,7 +400,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             ws.title || ws.key,
             ws.role || "implementer",
             WorkstreamState.awaiting_approval,
-            JSON.stringify(ws.scopeGlobs || ws.scope || []),
+            scope,
             ts,
             ts
           );
@@ -2290,7 +2322,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     } = {}) {
       const claimed = db
         .prepare(
-          `SELECT * FROM remote_launches WHERE state = 'claimed' ORDER BY claimed_at ASC`
+          `SELECT * FROM remote_launches WHERE state IN ('claimed', 'queued') ORDER BY created_at ASC`
         )
         .all();
       const workers = this.listWorkerHeartbeats({ staleSeconds: staleWorkerSeconds });
@@ -2313,15 +2345,21 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         // Only launches from workers that send launchId heartbeats can go silent.
         const launchSilent =
           Number.isFinite(hbAt) && Date.now() - hbAt >= Number(staleWorkerSeconds) * 1000;
-        const due =
-          ageMs >= hardMaxMs || launchSilent || (ageMs >= maxAgeMs && !workerHealthy);
+        // Queued past the hard max = no worker serves this repo; free the lease so it surfaces.
+        const unclaimed = row.state === "queued";
+        const due = unclaimed
+          ? ageMs >= hardMaxMs
+          : ageMs >= hardMaxMs || launchSilent || (ageMs >= maxAgeMs && !workerHealthy);
         if (!due) continue;
+        const code = unclaimed ? "unclaimed_remote_launch" : "stale_remote_claim";
 
         let released = null;
         try {
           released = this.failLaunch(row.correlation_id, {
-            code: "stale_remote_claim",
-            message: `Remote claim abandoned after ${Math.round(ageMs / 1000)}s (worker=${row.claimed_by || "none"}; healthy=${workerHealthy})`,
+            code,
+            message: unclaimed
+              ? `No worker claimed launch after ${Math.round(ageMs / 1000)}s (does any worker have a checkout of this repo?)`
+              : `Remote claim abandoned after ${Math.round(ageMs / 1000)}s (worker=${row.claimed_by || "none"}; healthy=${workerHealthy})`,
           });
         } catch (err) {
           // Attempt already bound / missing — still close the launch row + busy flag.
@@ -2333,18 +2371,19 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }
 
         db.prepare(
-          `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ? AND state = 'claimed'`
+          `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ? AND state = ?`
         ).run(
           JSON.stringify({
             ok: false,
-            code: "stale_remote_claim",
+            code,
             ageSeconds: Math.round(ageMs / 1000),
             workerId: row.claimed_by || null,
             workerHealthy,
             failLaunch: released,
           }),
           ts,
-          row.id
+          row.id,
+          row.state
         );
 
         if (row.claimed_by) {
@@ -2359,8 +2398,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           workstreamId: row.workstream_id,
           type: "blocker",
           payload: {
-            summary: `Reclaimed stale remote launch ${row.id}`,
-            code: "stale_remote_claim",
+            summary: unclaimed ? `No worker claimed remote launch ${row.id}` : `Reclaimed stale remote launch ${row.id}`,
+            code,
             launchId: row.id,
             workerId: row.claimed_by || null,
             ageSeconds: Math.round(ageMs / 1000),
@@ -3052,5 +3091,40 @@ function validatePlanDag(plan) {
   }
   if (seen !== keys.size) {
     throw Object.assign(new Error("plan dependencies must be acyclic"), { status: 400 });
+  }
+  assertParallelReady(plan, adj);
+}
+
+/**
+ * Writers the DAG lets run at once must not share a scope lock key, or the lock
+ * silently serializes them. Ordered pairs (a dependency path) and reviewers are fine.
+ */
+function assertParallelReady(plan, adj) {
+  const reach = (from) => {
+    const seen = new Set();
+    const stack = [...adj[from]];
+    while (stack.length) {
+      const n = stack.pop();
+      if (!seen.has(n)) (seen.add(n), stack.push(...adj[n]));
+    }
+    return seen;
+  };
+  const writers = plan.workstreams.filter((w) => String(w.role || "").toLowerCase() !== "reviewer");
+  const after = Object.fromEntries(writers.map((w) => [w.key, reach(w.key)]));
+  const clashes = [];
+  for (let i = 0; i < writers.length; i += 1) {
+    for (let j = i + 1; j < writers.length; j += 1) {
+      const [a, b] = [writers[i], writers[j]];
+      if (after[a.key].has(b.key) || after[b.key].has(a.key)) continue;
+      const bLocks = new Set(normalizeScope(b.scopeGlobs));
+      const shared = normalizeScope(a.scopeGlobs).filter((g) => bLocks.has(g));
+      if (shared.length) clashes.push(`${a.key}+${b.key} share ${shared.join(", ")}`);
+    }
+  }
+  if (clashes.length) {
+    throw Object.assign(
+      new Error(`plan not parallel-ready: ${clashes.join("; ")}. Give them disjoint scopeGlobs or add a dependency.`),
+      { status: 400, code: "E_NOT_PARALLEL" }
+    );
   }
 }
