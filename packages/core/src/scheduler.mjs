@@ -432,6 +432,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
     branch: workstreamBranch(ws),
     reviewTarget,
     repair: Boolean(fixup),
+    deliverable: ctx.deliverable || null, // "runtime" → the gate proves features in a browser
     prompt,
     ...(resumeSession ? { resumeSession, resumePrompt } : {}),
     contextManifest,
@@ -525,6 +526,12 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
     "",
     t.verification
       ? `Pre-review gate: ${t.verification.status} at ${String(t.verification.headSha || "?").slice(0, 12)} (${(t.verification.results || []).map((r) => r.name).join(", ") || "no commands"}). If HEAD differs from that commit, treat the evidence as stale and re-run the checks.`
+      : null,
+    t.verification?.artifacts?.length && t.verification.proofRef?.commit && epic?.repo
+      ? `PROOF FIRST: judge each criterion against this evidence before reading the diff (screenshots per feature, command artifacts):\n${t.verification.artifacts
+          .slice(0, 20)
+          .map((a) => `- ${a.feature || a.name || a.path}: https://github.com/${epic.repo}/blob/${t.verification.proofRef.commit}/proof/${a.path}`)
+          .join("\n")}\nThen read the diff for defects, scope and policy.`
       : null,
     "Review the change: run `git diff origin/main...HEAD`, read the changed files, and run the relevant tests/checks if the repo has them.",
     "Check correctness, scope (no files outside the approved scope), tests, and security. Do not edit, commit or push repository files.",

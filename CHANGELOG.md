@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Proof artifacts (review the proof, not the diff)**: `verify.json` command `artifacts`; `.seos/feature-map.json` drives a headless-browser proof for runtime streams (screenshots; HTTP/console/page errors and missing text are defects). Proof is published to `seos-proof/<branch>` (never the PR branch), shown in the PR body, recorded on the verification event, and linked first in reviewer prompts. Acceptance lines carry `FT-…` feature ids.
 - **Repository policy gate + revert rate**: the No-LLM gate now enforces `.seos/bans.json` (banned patterns, import boundaries, workaround comments) and `.seos/deprecated.json` (no new references), on added lines only, read from the base branch. CI runs the same check (`scripts/check-policy.mjs`). SEOS ships its own `verify.json` + package-boundary bans. Workers scan base-branch history for reverted PRs; the panel's headline tile is **revert rate** (unknown until the first scan).
 - **Efficiency slice 2 (P4/P5/P6/P8, gate-proven acceptance, CI)**: see `docs/specs/seos-v2/EFFICIENCY.md`.
   - **Acceptance by evidence:** `` Acceptance: … (verify: `cmd`) `` puts the command in the approved plan; the worker gate runs it; a merged stream whose gate passed the criterion counts as accepted without a manual tick.

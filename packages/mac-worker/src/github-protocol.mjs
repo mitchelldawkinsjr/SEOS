@@ -3,6 +3,7 @@
  * Uses `gh` CLI when available; never edits another workstream's branch.
  */
 import { spawnSync } from "node:child_process";
+import { proofMarkdown } from "./proof.mjs";
 
 function gh(args, { cwd } = {}) {
   const r = spawnSync("gh", args, {
@@ -270,6 +271,8 @@ export function buildDraftPrBody({
     resolved ? `Model: \`${resolved}\`` : null,
     "",
     narrative,
+    // Reviewers judge the proof first: gate results, acceptance checks, screenshots.
+    result?.verification ? `\n${proofMarkdown(result.verification, intent?.repo || null)}` : null,
     "",
     "---",
     `seos:workstream:${workstreamId}`,
