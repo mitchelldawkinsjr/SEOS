@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:f
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { runVerification, verificationFixPrompt } from "./verify.mjs";
+import { publishProof } from "./proof.mjs";
 import { validateReviewResult } from "@seos/execution-contracts";
 
 function parseRepoMap(env) {
@@ -434,7 +435,9 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     branchHasWork(intent.cwd, base);
   if (gate) {
     const criteria = intent.acceptanceChecks || [];
-    verification = await runVerification(intent.cwd, { base, env, criteria });
+    const proof = intent.deliverable === "runtime";
+    const dropProof = (v) => v?.proofDir && rmSync(v.proofDir, { recursive: true, force: true });
+    verification = await runVerification(intent.cwd, { base, env, criteria, proof });
     const retries = Math.max(0, Number(env.SEOS_V2_VERIFY_RETRIES ?? 1));
     for (let i = 0; verification.status === "failed" && i < retries; i += 1) {
       onLog?.({ kind: "status", text: `verification failed · fixing in this run (${i + 1}/${retries})` });
@@ -445,8 +448,18 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       if (!again || again.ok === false) break;
       usage = sumUsage(usage, again.usage || null);
       commitLocal(intent.cwd, `${msg} — verification fix ${i + 1}`);
-      verification = await runVerification(intent.cwd, { base, env, criteria });
+      dropProof(verification);
+      verification = await runVerification(intent.cwd, { base, env, criteria, proof });
     }
+    // Proof goes to its own ref (never the PR branch) and is linked from the PR and the event.
+    if (verification.status === "passed" && verification.artifacts?.length && verification.proofDir) {
+      const ref = publishProof(intent.cwd, branch, verification.artifacts.map((a) => ({ root: verification.proofDir, path: a.path })), {
+        push: env.SEOS_V2_PROOF_PUSH !== "0",
+      });
+      if (ref) verification.proofRef = ref;
+    }
+    dropProof(verification);
+    delete verification.proofDir;
     onLog?.({ kind: "status", text: `verification ${verification.status}` });
     if (verification.status === "failed" || verification.status === "env_failed") {
       const bad = verification.results.find((r) => r.class !== "passed");

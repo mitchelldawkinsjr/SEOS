@@ -107,6 +107,25 @@ policy file is `environment`. CI runs the same check on every SEOS PR (`scripts/
 SEOS's own policy (`.seos/bans.json`) enforces package boundaries: the console is an HTTP client,
 adapters are leaves, core sits below the control plane, and contracts stay pure.
 
+### Proof artifacts: review the proof, not the diff
+
+- **Command artifacts:** a `verify.json` command may list `"artifacts": ["proof/**"]`. Matching files are
+  moved out of the worktree straight away, so they can never be committed to the PR branch.
+- **Feature proof:** used by runtime streams. `.seos/feature-map.json`
+  ([schema](contracts/feature-map.schema.json)) names user-facing features
+  (`FT-inbox` → `/leads`, expected text). The gate starts the app, opens each feature in headless
+  Chromium (Playwright), and saves a screenshot.
+  - An HTTP error, console error, page error or missing text is a `defect`.
+  - An app that never serves is a `defect`.
+  - A missing start tool (exit 126/127) or a missing browser is `environment`. Install the browser with
+    `npx playwright install chromium`.
+- **Publishing:** when the gate passes, proof is committed to `refs/heads/seos-proof/<branch>` using a
+  throwaway index (the PR branch is untouched) and pushed. `SEOS_V2_PROOF_PUSH=0` keeps it local.
+- **PR body:** a "Proof" section with gate results, acceptance checks, and inline screenshots.
+- **Verification event:** records artifact digests and the proof commit.
+- **Reviewers** get "PROOF FIRST" links and judge each criterion against them before reading the diff.
+- **Acceptance lines** that mention `FT-…` ids carry them as `features` on the criterion.
+
 ## P3: structured review result
 
 Reviewers write [`contracts/review-result.schema.json`](contracts/review-result.schema.json) to

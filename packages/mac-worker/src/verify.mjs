@@ -12,7 +12,11 @@
  * No profile → status "not_configured": existing behavior, recorded so it shows as unknown.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { runPolicy } from "./policy.mjs";
+import { copyFileSync, mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { readBaseJson, runPolicy } from "./policy.mjs";
+import { describeArtifact, dropUntracked, filesMatching, runFeatureProof } from "./proof.mjs";
 
 const ENV_ALLOW = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL", "NVM_DIR", "VOLTA_HOME"];
 const TAIL = 4000;
@@ -34,6 +38,7 @@ export function loadVerifyProfile(worktree, base = "main") {
           run: c.run,
           timeoutMs: Math.min(Math.max(Number(c.timeout_s) || 600, 1), 3600) * 1000,
           setup: c.setup === true,
+          artifacts: Array.isArray(c.artifacts) ? c.artifacts.map(String) : [],
         }));
       return { commands, invalid: p?.schema_version !== 1 || !commands.length };
     } catch {
@@ -102,7 +107,12 @@ function runCommand(command, { cwd, env, timeoutMs }) {
   });
 }
 
-export async function runVerification(worktree, { base = "main", env = process.env, criteria = [] } = {}) {
+/**
+ * @param {object} [opts]
+ * @param {boolean} [opts.proof] runtime stream: also prove .seos/feature-map.json features in a browser
+ * @returns verification; `proofDir` (local temp folder) holds `artifacts`, paths relative to it
+ */
+export async function runVerification(worktree, { base = "main", env = process.env, criteria = [], proof = false, launch } = {}) {
   let headSha = null;
   try {
     headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8" }).trim();
@@ -116,7 +126,8 @@ export async function runVerification(worktree, { base = "main", env = process.e
     .map((c) => ({ name: c.id, run: c.command, timeoutMs: 600_000, setup: false, criterion: c.id }));
   // Bans / boundaries / deprecated paths on added lines: no install needed, so it runs first.
   const policy = runPolicy(worktree, base);
-  if (!profile && !checks.length && !policy) return { status: "not_configured", headSha, results: [], criteria: [] };
+  const featureMap = proof ? readBaseJson(worktree, base, ".seos/feature-map.json") : null;
+  if (!profile && !checks.length && !policy && !featureMap) return { status: "not_configured", headSha, results: [], criteria: [] };
   profile ||= { commands: [], invalid: false };
   if (profile.invalid) {
     // A broken profile is missing infrastructure, never a pass.
@@ -128,6 +139,9 @@ export async function runVerification(worktree, { base = "main", env = process.e
     };
   }
   const results = policy ? [policy] : [];
+  const artifacts = [];
+  let dir = null;
+  const proofDir = () => (dir ||= mkdtempSync(join(tmpdir(), "seos-proof-")));
   for (const c of policy?.class === "environment" ? [] : [...profile.commands, ...checks]) {
     const t0 = Date.now();
     const r = await runCommand(c.run, { cwd: worktree, env: gateEnv(env), timeoutMs: c.timeoutMs });
@@ -136,7 +150,25 @@ export async function runVerification(worktree, { base = "main", env = process.e
     if (c.setup && cls === "defect") cls = "environment";
     const out = `${r.out}${r.error ? `\n${r.error.message}` : ""}${timedOut ? `\ntimed out after ${c.timeoutMs / 1000}s` : ""}`;
     results.push({ name: c.name, command: c.run, exitCode: r.status ?? null, durationMs: Date.now() - t0, class: cls, tail: out.slice(-TAIL), ...(c.criterion ? { criterion: c.criterion } : {}) });
+    if (c.artifacts?.length) {
+      // Move proof out of the worktree at once, so no later commit can sweep it into the PR branch.
+      const found = filesMatching(worktree, c.artifacts);
+      for (const rel of found) {
+        mkdirSync(dirname(join(proofDir(), rel)), { recursive: true });
+        copyFileSync(join(worktree, rel), join(proofDir(), rel));
+        artifacts.push(describeArtifact(proofDir(), rel, { command: c.name }));
+      }
+      dropUntracked(worktree, found);
+    }
     if (cls === "environment") break; // later commands would fail the same way
+  }
+  if (featureMap && !results.some((r) => r.class === "environment")) {
+    const p = featureMap.invalid
+      ? { name: "proof", command: ".seos/feature-map.json", exitCode: null, durationMs: 0, class: "environment", tail: featureMap.invalid, artifacts: [] }
+      : await runFeatureProof(worktree, { featureMap, env: gateEnv(env), launch, outDir: proofDir() });
+    artifacts.push(...p.artifacts);
+    const { artifacts: _a, ...entry } = p;
+    results.push(entry);
   }
   const status = results.some((r) => r.class === "environment")
     ? "env_failed"
@@ -149,7 +181,7 @@ export async function runVerification(worktree, { base = "main", env = process.e
     const r = byId.get(id);
     return { id, status: !r ? "not_run" : r.class === "passed" ? "passed" : r.class === "defect" ? "failed" : "env_failed", exitCode: r?.exitCode ?? null };
   });
-  return { status, headSha, results, criteria: criteriaOut };
+  return { status, headSha, results, criteria: criteriaOut, artifacts, ...(dir ? { proofDir: dir } : {}) };
 }
 
 /** Fix-up prompt for the same implementer: only the failing commands and their output. */

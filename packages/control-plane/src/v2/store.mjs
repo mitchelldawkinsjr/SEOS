@@ -2724,6 +2724,14 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
               launchId: row.id,
               attemptId: row.correlation_id || null,
               criteria: (v.criteria || []).slice(0, 50).map((c) => ({ id: c.id, status: c.status, exitCode: c.exitCode ?? null })),
+              artifacts: (v.artifacts || []).slice(0, 40).map((a) => ({
+                path: String(a.path),
+                sha256: a.sha256 || null,
+                bytes: a.bytes ?? null,
+                feature: a.feature || null,
+                name: a.name || null,
+              })),
+              proofRef: v.proofRef?.commit ? { commit: String(v.proofRef.commit), ref: String(v.proofRef.ref || "") } : null,
               results: (v.results || []).slice(0, 20).map((r) => ({
                 name: r.name,
                 command: r.command,

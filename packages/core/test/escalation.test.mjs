@@ -79,3 +79,17 @@ test("P6 + P8 + AC: manifest by segment, approved rules first, acceptance checks
   const again = buildLaunchIntent(storeStub({ rules }), ws, daily);
   assert.equal(again.contextManifest.segments[1].digest, i.contextManifest.segments[1].digest, "stable prefix unchanged between attempts");
 });
+
+test("Phase C: runtime intent asks for proof; reviewers get proof links before the diff", () => {
+  const impl = buildLaunchIntent(storeStub({ entry: { deliverable: "runtime" } }), ws, daily);
+  assert.equal(impl.deliverable, "runtime");
+  const store = {
+    ...storeStub(),
+    getEpic: () => ({ id: "e", repo: "o/r", objective: "" }),
+    getApprovedPlan: () => ({ digest: "a".repeat(64), plan: { workstreams: [{ key: "A" }, { key: "R", reviewsKey: "A" }] } }),
+    listWorkstreams: () => [{ id: "t", key: "A", title: "Inbox", prRef: "https://github.com/o/r/pull/1", branch: "seos/A-1", scopeGlobs: [] }],
+    latestVerification: () => ({ status: "passed", headSha: "b".repeat(40), results: [], artifacts: [{ path: "screens/FT-inbox.png", feature: "FT-inbox" }], proofRef: { commit: "c".repeat(40) } }),
+  };
+  const rev = buildLaunchIntent(store, { id: "r", key: "R", epicId: "e", role: "reviewer", state: "ready" }, mapRoleToMatrixIntent("reviewer"));
+  assert.match(rev.prompt, /PROOF FIRST[\s\S]*FT-inbox: https:\/\/github\.com\/o\/r\/blob\/c{40}\/proof\/screens\/FT-inbox\.png/);
+});

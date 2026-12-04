@@ -106,6 +106,8 @@ function acceptanceCriteria(bullets) {
         requirement: b.text.replace(/^acceptance\s*:?\s*/i, "").replace(VERIFY_CMD, "").trim(),
         verification: cmd ? { type: "command", command: cmd } : { type: "manual" },
         blocking: true,
+        // Feature-map ids (FT-…) the criterion is about: proof screenshots are judged against them.
+        ...(b.text.match(/\bFT-[\w-]+/g) ? { features: [...new Set(b.text.match(/\bFT-[\w-]+/g))] } : {}),
       };
     });
 }
