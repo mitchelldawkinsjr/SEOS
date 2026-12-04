@@ -14,6 +14,24 @@
 - Execution: `SEOS_V2_EXECUTION=remote` — VPS schedules; attach Mac via `scripts/start-mac-worker-v2.sh` for heavy CLI/repo work (`SEOS_V2_EXECUTION=local` keeps CLIs on VPS)
 - Intentionally OFF: Bedrock/Ergo, auto-merge, metered reserve, SEOS warming, paid route auto-enable
 
+## Provider allowance spent
+
+A spent subscription parks the workstream (`rate_limited` → waiting for the owner) instead of retrying. That holds for Claude Pro and, since this change, OpenCode Go (weekly/5-hour/usage caps, 429, no credits).
+
+To keep work moving while a provider is spent, set a stand-in in the VPS `.env` and restart, then resume the parked workstreams. The deploy script keeps these values across redeploys.
+
+| Spent | Setting | Effect |
+|---|---|---|
+| Claude Pro | `SEOS_V2_REVIEWER_FALLBACK=codex` (or `opencode`) | Complex reviews and complex implementation → GPT-6.2 Sol (or GLM 5.3) |
+| OpenCode Go | `SEOS_V2_OPENCODE_FALLBACK=codex` (or `claude`) | GLM 5.3 and DeepSeek Flash roles (daily implementation, verification author, routine work) → GPT-6.2 Sol (or Sonnet 5.5) |
+
+```bash
+ssh -i ~/.ssh/github_actions_deploy root@82.25.91.63 \
+  'cd /opt/apps/seos-v2 && sed -i "/^SEOS_V2_OPENCODE_FALLBACK=/d" .env && echo SEOS_V2_OPENCODE_FALLBACK=codex >> .env && docker compose -f docker-compose.v2.yml up -d control-plane'
+```
+
+Clear the value (set it empty) when the allowance resets.
+
 ## Network exposure
 
 - API `:8788` stays public: the GitHub webhook and repo ingest Actions call it. Workers connect over Tailscale (`http://100.108.78.46:8788`) so the bearer token never crosses the internet in cleartext; `start-mac-worker-v2.sh` warns otherwise.

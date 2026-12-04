@@ -136,6 +136,19 @@ describe("adapter-opencode", () => {
     );
   });
 
+  it("a spent OpenCode Go allowance is rate_limited (parked), other failures are not", async () => {
+    const run = (error) =>
+      createOpenCodeAdapter({
+        live: true,
+        runner: async ({ args }) =>
+          args[0] === "run" ? { ok: false, error, code: "launch_failed" } : { ok: true, stdout: args[0] === "models" ? "opencode/big-pickle\n" : "1.0.0\n" },
+      }).start({ prompt: "hi", model: "opencode/big-pickle" }, `corr_${error.length}`);
+    for (const msg of ["You have reached your weekly limit for OpenCode Go", "Error: 429 Too Many Requests", "usage limit reached, resets Monday", "insufficient credits"]) {
+      assert.equal((await run(msg)).code, "rate_limited", msg);
+    }
+    assert.equal((await run("SyntaxError in tool call")).code, "launch_failed");
+  });
+
   it("probeOpenCode surfaces binary failure", async () => {
     const probe = await probeOpenCode({
       runner: async () => ({ ok: false, error: "missing" }),

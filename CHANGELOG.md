@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **OpenCode Go fallback**: a spent OpenCode Go allowance now parks the workstream (`rate_limited`) instead of retrying. `SEOS_V2_OPENCODE_FALLBACK=codex|claude` moves every GLM 5.3 / DeepSeek Flash role to GPT-6.2 Sol or Sonnet 5.5, and escalation never routes back to the spent provider. The deploy script now keeps both fallback settings across redeploys.
 - **Runtime rule + post-merge fix rate**: a runtime stream must add code under `bans.json` `runtime.paths` (or its own scope) outside docs, contracts, fixtures and tests, which blocks contract-only PRs for work that must run. Workers also measure the **post-merge fix rate**: a fix touching a merged SEOS PR's files within 14 days.
 - **Verification first**: milestones with acceptance criteria and runtime work get a Verification-author stream (GLM 5.3) after the scaffold and before every slice. It writes AC-named tests (skipped until enabled) and property-based tests for pure rules, and writes no feature code. Slices enable those tests. New matrix row, `verification` usage class, and a **verification token share** tile.
 - **Proof artifacts (review the proof, not the diff)**: `verify.json` command `artifacts`; `.seos/feature-map.json` drives a headless-browser proof for runtime streams (screenshots; HTTP/console/page errors and missing text are defects). Proof is published to `seos-proof/<branch>` (never the PR branch), shown in the PR body, recorded on the verification event, and linked first in reviewer prompts. Acceptance lines carry `FT-…` feature ids.
