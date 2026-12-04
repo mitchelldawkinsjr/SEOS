@@ -168,6 +168,25 @@ export function commitAndPushBranch(worktree, branch, message) {
   return tryGit(worktree, ["push", "--quiet", "-u", "origin", branch]) !== null;
 }
 
+/**
+ * PR numbers reverted on the base branch in the last 180 days, from GitHub's revert conventions:
+ * `Revert "Merge pull request #N …"`, `Revert "title (#N)"`, or a body line `Reverts owner/repo#N`.
+ */
+export function revertedPullNumbers(worktree, base = "main") {
+  const ref = tryGit(worktree, ["rev-parse", "--verify", "--quiet", `origin/${base}`]) ? `origin/${base}` : base;
+  const log = tryGit(worktree, ["log", ref, "--since=180.days", "--format=%s%x1f%b%x1e"]);
+  if (log === null) return null; // unknown, not zero
+  const nums = new Set();
+  for (const entry of log.split("\x1e")) {
+    const [subject = "", body = ""] = entry.split("\x1f");
+    if (!/^\s*Revert "/.test(subject) && !/^Reverts\s/m.test(body)) continue;
+    for (const m of `${subject}\n${body}`.matchAll(/Merge pull request #(\d+)|\(#(\d+)\)"|^Reverts\s+[\w.-]+\/[\w.-]+#(\d+)/gm)) {
+      nums.add(Number(m[1] || m[2] || m[3]));
+    }
+  }
+  return [...nums].sort((a, b) => a - b);
+}
+
 /** Add two usage records; a field unknown in either run stays unknown (null), never 0. */
 export function sumUsage(a, b) {
   if (!a) return b || null;
@@ -323,7 +342,11 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     };
   }
   intent.branch = branch;
-  const where = { cwd: intent.cwd, repoCwd, worktree: intent.cwd, branch, disposable: reviewer };
+  // Outcome after merge (No LLM): which PRs the base branch has reverted, from the fetched history.
+  const reverts = reviewer ? null : revertedPullNumbers(intent.cwd, intent.baseBranch || "main");
+  const revertScan = reverts && intent.repo ? { repo: intent.repo, prNumbers: reverts } : null;
+  const where = {
+    ...(revertScan ? { revertScan } : {}), cwd: intent.cwd, repoCwd, worktree: intent.cwd, branch, disposable: reviewer };
   // Dashboard-sized streams often need >10m on Go models; default 20m.
   intent.timeoutMs = Number(env.SEOS_WORKER_TIMEOUT_MS || 1_200_000);
 

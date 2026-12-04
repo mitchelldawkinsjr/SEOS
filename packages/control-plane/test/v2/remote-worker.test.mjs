@@ -453,3 +453,28 @@ test("P2 gate: environment failure parks for a human instead of another agent ru
     cleanup();
   }
 });
+
+test("revert scan links reverted PRs to their streams once; revert rate unknown until scanned", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const { ws, epic } = approveOne(store);
+    assert.equal(store.engineeringIntelligence().revertRate, null, "never scanned: unknown");
+    store.bindWorkstreamGithub(ws.id, { prRef: "https://github.com/o/r/pull/12" });
+    store.markMerged(ws.id, { actor: "owner" });
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const other = store.createEpic({ title: "B", objective: "b" });
+    store.proposePlan(other.id, { objective: "b", workstreams: [{ key: "B", role: "implementer", scopeGlobs: ["b/**"] }], dependencies: [] });
+    store.approvePlan(other.id, { actor: "owner" });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const launch = store.claimRemoteLaunch("mac-1");
+    const scan = { repo: "o/r", prNumbers: [12, 99] };
+    store.completeRemoteLaunch(launch.id, { ok: true, runRef: "r1", revertScan: scan }, { workerId: "mac-1" });
+    assert.equal(store.listEventsByType("revert").length, 1, "only PRs SEOS opened");
+    const m = store.engineeringIntelligence({ epicId: epic.id });
+    assert.equal(m.revertRate, 1);
+    assert.equal(m.postMergeFixRate, null);
+  } finally {
+    cleanup();
+  }
+});

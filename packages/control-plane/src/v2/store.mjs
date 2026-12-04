@@ -1552,20 +1552,27 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     engineeringIntelligence({ epicId = null } = {}) {
       const byEpic = epicId ? " AND epic_id = ?" : "";
       const args = epicId ? [orgId, epicId] : [orgId];
-      const workstreams = db.prepare(`SELECT id, role, state FROM workstreams WHERE org_id = ?${byEpic}`).all(...args);
+      const workstreams = db.prepare(`SELECT id, role, state, pr_ref FROM workstreams WHERE org_id = ?${byEpic}`).all(...args);
       const attempts = db
         .prepare(`SELECT a.workstream_id FROM attempts a JOIN workstreams w ON w.id = a.workstream_id WHERE w.org_id = ?${epicId ? " AND w.epic_id = ?" : ""}`)
         .all(...args);
       const events = db
         .prepare(
           `SELECT workstream_id, type, sequence, payload_json FROM events
-           WHERE org_id = ?${byEpic} AND type IN ('review_verdict','blocker','verification','session','escalation') ORDER BY created_at, sequence`
+           WHERE org_id = ?${byEpic} AND type IN ('review_verdict','blocker','verification','session','escalation','revert') ORDER BY created_at, sequence`
         )
         .all(...args)
         .map((e) => ({ ...e, payload: parseJson(e.payload_json, {}) }));
       // Usage is org-level (deduped on external event id); epic filter does not apply to it.
       const usage = db.prepare("SELECT payload_json FROM usage_observations WHERE org_id = ?").all(orgId).map((r) => parseJson(r.payload_json, {}));
-      return { orgId, epicId, asOf: now(), ...computeIntelligence({ workstreams, attempts, events, usage: epicId ? [] : usage }) };
+      const revertScanAt = this.getMeta(`revert_scan:${orgId}`);
+      return {
+        orgId,
+        epicId,
+        asOf: now(),
+        revertScanAt,
+        ...computeIntelligence({ workstreams, attempts, events, usage: epicId ? [] : usage, revertScanned: Boolean(revertScanAt) }),
+      };
     },
 
     getBudgets() {
@@ -2726,6 +2733,30 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
                 tail: String(r.tail || "").slice(-2000),
               })),
             },
+          });
+        }
+      }
+
+      if (result?.revertScan?.repo && Array.isArray(result.revertScan.prNumbers)) {
+        // Outcome after merge: link reverted PR numbers to the SEOS streams that opened them (once each).
+        this.setMeta(`revert_scan:${orgId}`, ts);
+        const repo = String(result.revertScan.repo);
+        for (const n of result.revertScan.prNumbers.slice(0, 500)) {
+          const hit = db
+            .prepare(
+              `SELECT w.id, w.epic_id FROM workstreams w WHERE w.org_id = ? AND (w.pr_ref = ? OR w.pr_ref LIKE ?)`
+            )
+            .get(orgId, `https://github.com/${repo}/pull/${Number(n)}`, `%${repo}#${Number(n)}`);
+          if (!hit) continue;
+          const evId = `evt_revert_${hit.id}`;
+          if (db.prepare("SELECT 1 FROM events WHERE epic_id = ? AND id = ?").get(hit.epic_id, evId)) continue;
+          appendEvent({
+            id: evId,
+            orgId,
+            epicId: hit.epic_id,
+            workstreamId: hit.id,
+            type: "revert",
+            payload: { summary: `PR #${Number(n)} was reverted on the base branch`, pr: Number(n), repo, launchId: row.id },
           });
         }
       }

@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "commands": [
+    { "name": "deps", "run": "npm install --no-audit --no-fund", "setup": true, "timeout_s": 900 },
+    { "name": "test", "run": "npm test", "timeout_s": 900 },
+    { "name": "test:v2", "run": "npm run test:v2", "timeout_s": 900 },
+    { "name": "console types", "run": "cd packages/console && npx tsc -b", "timeout_s": 600 }
+  ]
+}

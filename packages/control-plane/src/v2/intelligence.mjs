@@ -40,7 +40,7 @@ export const REASON_LABELS = Object.freeze({
  * @param {{ workstreams: Array<{id,role,state}>, attempts: Array<{workstream_id}>,
  *   events: Array<{workstream_id,type,payload,sequence}>, usage: Array<object> }} rows
  */
-export function computeIntelligence({ workstreams = [], attempts = [], events = [], usage = [] }) {
+export function computeIntelligence({ workstreams = [], attempts = [], events = [], usage = [], revertScanned = false }) {
   const impl = workstreams.filter((w) => String(w.role || "").toLowerCase() !== "reviewer");
   const implIds = new Set(impl.map((w) => w.id));
   const ordered = [...events].sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
@@ -106,6 +106,12 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
     if (e.type === "escalation") escalations += 1;
   }
 
+  // Outcome after merge: merged SEOS PRs later reverted on the base branch. Unknown until a worker
+  // has scanned the base history at least once, and until something has merged.
+  const mergedPrs = impl.filter((w) => w.state === "merged" && w.pr_ref);
+  const reverted = new Set(ordered.filter((e) => e.type === "revert").map((e) => e.workstream_id));
+  const revertedMerged = mergedPrs.filter((w) => reverted.has(w.id)).length;
+
   // Cache: only observations that report both totals count; otherwise unknown.
   let input = 0;
   let cached = 0;
@@ -137,6 +143,9 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
     sessionReuse: pct(resumed, eligible), // unknown until a fix-up launch has run
     sessionReuseEligible: eligible,
     escalations,
+    mergedPrs: mergedPrs.length,
+    revertRate: revertScanned ? pct(revertedMerged, mergedPrs.length) : null,
+    postMergeFixRate: null, // not instrumented: needs merge commits mapped to later fix commits
     repeatReasons: Object.entries(reasons)
       .sort((a, b) => b[1] - a[1])
       .map(([key, count]) => ({ key, label: REASON_LABELS[key] || key, count, share: pct(count, reasonTotal) })),

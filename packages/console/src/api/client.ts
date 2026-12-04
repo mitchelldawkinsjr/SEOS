@@ -127,6 +127,9 @@ export type EngineeringIntelligence = {
   cacheHitRate: number | null;
   sessionReuse: number | null;
   sessionReuseEligible?: number;
+  revertRate?: number | null;
+  mergedPrs?: number;
+  postMergeFixRate?: number | null;
   escalations?: number;
   repeatReasons: { key: string; label: string; count: number; share: number | null }[];
   acceptedPerHundredUsdApiEquivalent: number | null;

@@ -25,6 +25,18 @@ export function EngineeringIntelligence() {
       <DataState state={res.state} onRetry={res.reload}>
         {(m: Metrics) => (
           <>
+            <dl className="metric-strip cols-4" aria-label="Outcome after merge">
+              <div>
+                <dt>Revert rate</dt>
+                <dd className="mono">{pct(m.revertRate ?? null, 1)}</dd>
+                <dd className="muted">merged SEOS PRs later reverted · {m.mergedPrs ?? 0} merged</dd>
+              </div>
+              <div>
+                <dt>Post-merge fix rate</dt>
+                <dd className="mono">{pct(m.postMergeFixRate ?? null)}</dd>
+                <dd className="muted">not instrumented yet</dd>
+              </div>
+            </dl>
             <dl className="metric-strip cols-4" aria-label="Efficiency metrics">
               <div>
                 <dt>First-pass acceptance</dt>

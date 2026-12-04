@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "imports": [
+    {
+      "id": "console-is-a-client",
+      "from": "packages/console/**",
+      "deny": ["packages/control-plane/**", "packages/mac-worker/**", "packages/core/**", "@seos/control-plane", "@seos/control-plane/**", "@seos/mac-worker", "@seos/mac-worker/**", "@seos/core", "@seos/core/**"],
+      "message": "The console talks to the control plane over HTTP (src/api/client.ts); add an endpoint instead of importing server code."
+    },
+    {
+      "id": "adapters-are-leaves",
+      "from": "packages/adapter-*/**",
+      "deny": ["packages/control-plane/**", "packages/core/**", "packages/mac-worker/**", "@seos/control-plane", "@seos/control-plane/**", "@seos/core", "@seos/core/**", "@seos/mac-worker", "@seos/mac-worker/**"],
+      "message": "Provider adapters must not reach into the scheduler, store or worker; pass what they need in the launch intent."
+    },
+    {
+      "id": "core-below-control-plane",
+      "from": "packages/core/**",
+      "deny": ["packages/control-plane/**", "@seos/control-plane", "@seos/control-plane/**"],
+      "message": "core is used by the control plane; use the store interface it is given instead of importing control-plane code."
+    },
+    {
+      "id": "contracts-are-pure",
+      "from": "packages/execution-contracts/**",
+      "deny": ["packages/control-plane/**", "packages/core/**", "packages/mac-worker/**", "@seos/control-plane", "@seos/control-plane/**", "@seos/core", "@seos/core/**", "@seos/mac-worker", "@seos/mac-worker/**"],
+      "message": "execution-contracts holds schemas and validators only; keep runtime code out of it."
+    }
+  ],
+  "patterns": [
+    {
+      "id": "no-zero-timeout",
+      "regex": "setTimeout\\([^)]*,\\s*0\\s*\\)",
+      "paths": ["packages/*/src/**"],
+      "message": "setTimeout(…, 0) papers over an ordering problem; fix the order (await, events, or state) instead."
+    }
+  ],
+  "comments": {
+    "enabled": true,
+    "exclude": ["**/test/**", "**/e2e/**", "packages/mac-worker/src/policy.mjs", "docs/**", "template/**"]
+  }
+}
