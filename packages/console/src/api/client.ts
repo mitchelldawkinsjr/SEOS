@@ -106,10 +106,10 @@ export type PlanStream = {
 export type Milestone = {
   id: string;
   title: string;
-  status: "done" | "running" | "draft" | "not_started";
+  status: "done" | "merged_unaccepted" | "running" | "draft" | "not_started";
   next?: boolean;
   bullets: { checked: boolean; text: string }[];
-  progress: { merged: number; total: number } | null;
+  progress: { merged: number; total: number; unaccepted?: string[] } | null;
   digest: string | null;
 };
 export type MilestonesResponse = {

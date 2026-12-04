@@ -8,22 +8,97 @@
  */
 
 function scopesForRepo(repo = "") {
-  const r = String(repo).toLowerCase();
   if (isSeosRepo(repo)) {
     return ["docs/**", "packages/**", ".github/**"];
   }
-  if (r.includes("lead-engine") || r.includes("360web")) {
-    return [
-      "docs/**",
-      "README.md",
-      "workflows/**",
-      "tests/**",
-      ".github/**",
-      "AGENTS.md",
-      "src/**",
-    ];
-  }
+  // No per-repo special cases: where runtime code lives comes from the epic (runtimeRoots).
   return ["docs/**", "README.md", ".github/**", "tests/**"];
+}
+
+/** Top-level dirs that hold runnable code (as opposed to docs, contracts and tests). */
+const RUNTIME_TOP = "apps|packages|services|server|web|workers|functions|migrations|db|infra|src|lib|workflows|templates";
+
+/**
+ * Runtime roots the epic declares: an explicit `Scope: a/**, b/**` line wins; otherwise
+ * every `apps/x`-style path the epic text names (e.g. its suggested repo layout).
+ * @returns {string[]} roots without the trailing slash-glob, e.g. ["apps/api", "migrations"]
+ */
+export function runtimeRoots(objective = "") {
+  const text = String(objective);
+  const declared = text.match(/^\s*(?:[-*]\s*)?(?:\*\*)?(?:allowed\s+)?scope(?:\*\*)?\s*:\s*(.+)$/im);
+  const raw = declared
+    ? declared[1].split(/[,;\s]+/).filter((g) => g.includes("/") || new RegExp(`^\`?(${RUNTIME_TOP})\`?$`, "i").test(g)) // paths only, not prose
+    : [...text.matchAll(new RegExp(`(?<![\\w./-])((?:${RUNTIME_TOP})/[a-z0-9][\\w.-]*)`, "gi"))].map((m) => m[1]);
+  const roots = raw
+    .map((g) => g.replace(/[`*]+$/g, "").replace(/^`/, "").replace(/\/+$/, "").trim())
+    .filter((g) => g && !/^(docs|tests?|\.github)(\/|$)/i.test(g) && !/\.(md|json|ya?ml)$/i.test(g));
+  return [...new Set(roots)];
+}
+
+/** Bullet names something that has to run (not just a doc, contract or fixture). */
+const RUNTIME_WORDS =
+  /\b(api|apis|endpoints?|dashboard|ui|pages?|screens?|schema|migrations?|database|d1|r2|worker|server|service|app|frontend|backend|hosting|cli|runner|scheduler|queue|webhook)\b/i;
+export function isRuntimeBullet(text = "") {
+  return RUNTIME_WORDS.test(String(text));
+}
+
+/** Bullets (or whole milestones) whose deliverable really is a document, decision or design. */
+const DOC_BULLET = /^(define|document|record|inventory|agree|evaluate|research|investigate|draft|propose|write up|design)\b/i;
+const DOC_MILESTONE = /\b(contracts?|design only|research|baseline|threat model)\b/i;
+
+/**
+ * Deliverable kind for a bullet. Once the epic says where code lives, building code is the
+ * default and a doc-only stream must be explicit; this is what stops a build epic from
+ * being decomposed into contracts, fixtures and offline checks.
+ */
+function deliverableFor(bullet, milestoneTitle, roots) {
+  if (!roots.length) return isRuntimeBullet(bullet) ? "runtime" : "docs";
+  return DOC_BULLET.test(bullet) || DOC_MILESTONE.test(milestoneTitle) ? "docs" : "runtime";
+}
+
+/** Runtime roots this bullet points at (by name), else the epic's first (primary) root; the owner can widen it in the draft. */
+function runtimeRootsFor(bullet, roots) {
+  const words = new Set(String(bullet).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+  const alias = { migrations: ["schema", "migration", "migrations", "database", "d1"], api: ["api", "endpoint", "endpoints", "ingestion"] };
+  const hit = roots.filter((r) => {
+    const base = r.split("/").pop().toLowerCase();
+    return words.has(base) || (alias[base] || []).some((w) => words.has(w));
+  });
+  return hit.length ? hit : roots.slice(0, 1);
+}
+
+/**
+ * A named app (`apps/api`) can be split into per-slice folders that lock independently;
+ * a bare container (`apps`, `migrations`) cannot, so streams sharing it run in order.
+ */
+function sliceScopes(root, slug) {
+  return root.includes("/") ? [`${root}/src/${slug}/**`, `${root}/test/${slug}/**`] : [`${root}/**`];
+}
+
+/**
+ * Roots an approved plan for another milestone already scaffolded, so later milestones skip
+ * that stream; re-planning the same milestone keeps its own scaffold.
+ */
+function scaffoldedRoots(epic, milestoneId) {
+  return new Set(
+    (epic.plans || [])
+      .filter((p) => p.approved && p.plan?.seed?.milestone !== milestoneId)
+      .flatMap((p) => p.plan?.workstreams || [])
+      .filter((w) => w.deliverable === "scaffold")
+      .flatMap((w) => w.scaffolds || [])
+  );
+}
+
+/** Milestone `Acceptance:` lines as blocking criteria; the owner ticks the box once it is proven. */
+function acceptanceCriteria(bullets) {
+  return bullets
+    .filter((b) => /^acceptance\b/i.test(b.text))
+    .map((b, i) => ({
+      id: `AC-${String(i + 1).padStart(3, "0")}`,
+      requirement: b.text.replace(/^acceptance\s*:?\s*/i, ""),
+      verification: { type: "manual" }, // shortcut: owner ticks the epic box; P2 adds `command` criteria run by the worker
+      blocking: true,
+    }));
 }
 
 function isSeosRepo(repo = "") {
@@ -164,6 +239,7 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
   const objective = String(epic.objective || title);
   const repo = epic.repo || epic.repoFullName || "";
   const scopes = scopesForRepo(repo);
+  const roots = runtimeRoots(objective);
   const includeReviewers = opts.includeReviewers !== false;
   const usedKeys = opts.usedKeys || [];
 
@@ -177,39 +253,89 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
   let workstreams;
   /** @type {Array<{ from: string, to: string, condition: string }>} */
   let dependencies = [];
+  /** @type {Array<{ id: string, requirement: string, verification: { type: string }, blocking: boolean }>} */
+  let acceptance = [];
 
   if (milestoneId) {
     const m = milestones.find((x) => x.id === milestoneId);
-    const bullets = implementationBullets(sectionBullets(objective, m));
+    const all = sectionBullets(objective, m);
+    const bullets = implementationBullets(all);
+    acceptance = acceptanceCriteria(all);
+    const runtime = bullets.filter((b) => deliverableFor(b, m.title, roots) === "runtime");
+    if (runtime.length && !roots.length) {
+      throw Object.assign(
+        new Error(
+          `${milestoneId} needs running code (${runtime.map((b) => `"${truncate(b, 60)}"`).join(", ")}) but the epic declares no place for it. ` +
+            "Add a line like `Scope: apps/**, migrations/**` to the epic (or name the paths, e.g. apps/api), then re-seed."
+        ),
+        { status: 400, code: "E_NO_RUNTIME_SCOPE" }
+      );
+    }
     const shared = bullets.length > 1 ? sharedFilesForRepo(repo) : null;
-    const implCount = Math.max(1, bullets.length || 1) + (shared ? 1 : 0);
+    // Runtime roots this milestone builds in; a named app not yet scaffolded gets one
+    // scaffold stream first, so feature slices can then run in parallel in their own folders.
+    const kinds = bullets.map((b) => deliverableFor(b, m.title, roots));
+    const used = [...new Set(bullets.flatMap((b, i) => (kinds[i] === "runtime" ? runtimeRootsFor(b, roots) : [])))];
+    const done = scaffoldedRoots(epic, milestoneId);
+    const toScaffold = shared ? used.filter((r) => r.includes("/") && !done.has(r)) : [];
+    const scaffold = toScaffold.length > 0;
+    const implCount = Math.max(1, bullets.length || 1) + (shared ? 1 : 0) + (scaffold ? 1 : 0);
     const reviewSlots = includeReviewers ? implCount : 0;
     const keys = allocateKeys(usedKeys, implCount + reviewSlots);
     const implKeys = keys.slice(0, implCount);
     const reviewKeys = keys.slice(implCount);
+    const scaffoldKey = scaffold ? implKeys[bullets.length] : null;
 
     if (bullets.length) {
       const taken = new Set();
-      workstreams = bullets.map((b, i) => ({
-        key: implKeys[i],
-        title: truncate(b, 96),
-        task: shared
-          ? `${b}\n\nOwn only your scope. Do not edit shared index files (${shared.join(", ")}); the wiring stream links your work.`
-          : b, // full bullet: the title is truncated for display only
-        role: i === 0 && milestoneId === "M0" ? "researcher" : "implementer",
-        scopeGlobs: shared ? areaScopes(areaSlug(b, taken), repo) : [...scopes],
-        milestone: milestoneId,
-      }));
+      const holder = new Map(); // shared (unsliceable) lock -> key of the stream that holds it
+      workstreams = bullets.map((b, i) => {
+        const slug = areaSlug(b, taken);
+        const rt = kinds[i] === "runtime" ? runtimeRootsFor(b, roots).flatMap((r) => sliceScopes(r, slug)) : [];
+        if (rt.length && scaffoldKey) dependencies.push({ from: scaffoldKey, to: implKeys[i], condition: "merged" });
+        // Streams that share an unsliceable root run one after another instead of colliding.
+        const after = new Set(rt.filter((g) => holder.has(g)).map((g) => holder.get(g)));
+        for (const from of after) dependencies.push({ from, to: implKeys[i], condition: "merged" });
+        for (const g of rt) holder.set(g, implKeys[i]);
+        const area = rt.length ? (rt.some((g) => g.includes("/src/")) ? rt : [...rt, `tests/${slug}/**`]) : areaScopes(slug, repo);
+        return {
+          key: implKeys[i],
+          title: truncate(b, 96),
+          task: shared
+            ? `${b}\n\nOwn only your scope. Do not edit shared files (${shared.join(", ")}, app manifests, config, entry points, routers, migration indexes); the wiring stream links your work.`
+            : b, // full bullet: the title is truncated for display only
+          role: i === 0 && milestoneId === "M0" ? "researcher" : "implementer",
+          deliverable: rt.length ? "runtime" : "docs",
+          scopeGlobs: shared ? area : [...new Set([...scopes, ...(rt.length ? runtimeRootsFor(b, roots).map((r) => `${r}/**`) : [])])],
+          milestone: milestoneId,
+        };
+      });
     } else {
       workstreams = [
         {
           key: implKeys[0],
           title: truncate(`${milestoneId} — ${m.title}`, 96),
           role: "implementer",
-          scopeGlobs: [...scopes],
+          scopeGlobs: [...new Set([...scopes, ...roots.map((r) => `${r}/**`)])],
           milestone: milestoneId,
         },
       ];
+    }
+
+    if (scaffold) {
+      workstreams.push({
+        key: scaffoldKey,
+        title: truncate(`Scaffold ${toScaffold.join(", ")} for ${milestoneId}`, 96),
+        task:
+          `Create the runnable skeleton for ${toScaffold.join(", ")}: package manifest, config, entry point/router, ` +
+          `an empty src/ and test/ layout that feature slices fill as src/<area>/ and test/<area>/, a test command, and its CI job. ` +
+          "Show it starting and its test command passing. Build no features. If the skeleton already exists and runs, change nothing and finish without a PR.",
+        role: "implementer",
+        deliverable: "scaffold",
+        scaffolds: toScaffold,
+        scopeGlobs: [...new Set([...toScaffold.map((r) => `${r}/**`), ".github/**"])],
+        milestone: milestoneId,
+      });
     }
 
     if (shared) {
@@ -218,11 +344,20 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
       workstreams.push({
         key: wiringKey,
         title: truncate(`Wire ${milestoneId} work into indexes and CI`, 96),
-        task: `Link every ${milestoneId} stream's work from the shared index files and add each new test to CI. Make all checks pass on main. Change nothing else.`,
+        task: `Link every ${milestoneId} stream's work from the shared files (indexes, routers, app config, migrations) and add each new test to CI. Make all checks pass on main. Change nothing else.`,
         role: "implementer",
-        scopeGlobs: [...new Set([...shared, ...scopes])], // integrator runs last, alone, so it may touch anything
+        scopeGlobs: [...new Set([...shared, ...scopes, ...roots.map((r) => `${r}/**`)])], // integrator runs last, alone, so it may touch anything
         milestone: milestoneId,
       });
+    }
+
+    // The last implementer (wiring stream, or the only one) owns proving the milestone's acceptance.
+    if (acceptance.length) {
+      const owner = workstreams[workstreams.length - 1];
+      owner.acceptance = acceptance.map((a) => a.id);
+      owner.task = `${owner.task || owner.title}\n\nYou own proving these acceptance criteria with running code and evidence (commands run, output):\n${acceptance
+        .map((a) => `- ${a.id}: ${a.requirement}`)
+        .join("\n")}`;
     }
 
     if (includeReviewers) {
@@ -258,7 +393,7 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
         key: keys[1],
         title: "First implementation slice",
         role: "implementer",
-        scopeGlobs: [...scopes],
+        scopeGlobs: [...new Set([...scopes, ...roots.map((r) => `${r}/**`)])],
       },
     ];
     dependencies = [{ from: keys[0], to: keys[1], condition: "merged" }];
@@ -282,6 +417,7 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
     objective: `${header}\nRepo: ${repo || "unknown"}\n\n${objective.slice(0, 12000)}`,
     workstreams,
     dependencies,
+    acceptance, // part of the plan digest: approving the plan approves these criteria
     seed: {
       source: "epic.objective",
       repo: repo || null,
@@ -318,7 +454,19 @@ export function describeMilestones(objective) {
 }
 
 /**
- * Milestone lifecycle for an epic: done | running | draft | not_started, plus
+ * Acceptance lines of a milestone that the owner has not ticked yet. Merged PRs are
+ * not acceptance: a milestone is done only when this list is empty.
+ */
+export function unacceptedCriteria(objective, milestoneId) {
+  const m = listMilestones(objective).find((x) => x.id === String(milestoneId || "").toUpperCase());
+  if (!m) return [];
+  return sectionBullets(objective, m)
+    .filter((b) => /^acceptance\b/i.test(b.text) && !b.checked)
+    .map((b) => b.text);
+}
+
+/**
+ * Milestone lifecycle for an epic: done | merged_unaccepted | running | draft | not_started, plus
  * which one is next to plan. Derived from plan revisions + workstream states.
  */
 export function milestoneStatus(epic = {}, workstreams = []) {
@@ -344,7 +492,10 @@ export function milestoneStatus(epic = {}, workstreams = []) {
       status = "draft";
     } else if (approved) {
       prog = progress(approved.plan);
-      status = prog.total && prog.merged === prog.total ? "done" : "running";
+      const allMerged = prog.total && prog.merged === prog.total;
+      const open = unacceptedCriteria(epic.objective || "", m.id);
+      status = !allMerged ? "running" : open.length ? "merged_unaccepted" : "done";
+      if (status === "merged_unaccepted") prog = { ...prog, unaccepted: open };
     } else if (m.bullets.length && m.bullets.every((b) => b.checked)) {
       status = "done";
     }

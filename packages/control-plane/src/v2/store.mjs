@@ -17,6 +17,7 @@ import {
 } from "@seos/economics";
 import { reviewAttempt } from "@seos/validation";
 import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
+import { unacceptedCriteria } from "./seed-plan.mjs";
 
 export { restoreV2Db };
 
@@ -3027,11 +3028,14 @@ function detectMilestoneComplete(db, epicId) {
     .prepare(`SELECT key, state, role FROM workstreams WHERE epic_id = ?`)
     .all(epicId);
   const byKey = new Map(states.map((s) => [s.key, s]));
-  const complete = implKeys.every((k) => {
+  const allMerged = implKeys.every((k) => {
     const s = byKey.get(k);
     return s && s.state === WorkstreamState.merged;
   });
-  return { complete, milestone, digest: row.digest, implKeys };
+  // Merged is not accepted: the next milestone only rolls forward once the owner ticks every Acceptance line.
+  const objective = db.prepare("SELECT objective FROM epics WHERE id = ?").get(epicId)?.objective || "";
+  const unaccepted = milestone ? unacceptedCriteria(objective, milestone) : [];
+  return { complete: allMerged && unaccepted.length === 0, allMerged, unaccepted, milestone, digest: row.digest, implKeys };
 }
 
 function unlockDependents(db, appendEvent, orgId, ws, ts, reasonLabel) {

@@ -6,12 +6,14 @@ import { useResource } from "../hooks/useResource";
 const STATUS_LABEL: Record<Milestone["status"], string> = {
   done: "Done",
   running: "Running",
+  merged_unaccepted: "Merged, not accepted",
   draft: "Plan drafted",
   not_started: "Not started",
 };
 const STATUS_PILL: Record<Milestone["status"], string> = {
   done: "pill tight",
   running: "pill pill-teal tight",
+  merged_unaccepted: "pill pill-amber tight",
   draft: "pill pill-amber tight",
   not_started: "pill tight",
 };
@@ -270,7 +272,9 @@ function MilestoneRow({
           <span className={STATUS_PILL[m.status]}>{STATUS_LABEL[m.status]}</span>
         </td>
         <td>
-          {m.progress ? `${m.progress.merged}/${m.progress.total} merged` : `${m.bullets.filter((b) => b.checked).length}/${m.bullets.length} checked`}
+          {m.progress
+            ? `${m.progress.merged}/${m.progress.total} merged${m.progress.unaccepted?.length ? ` · ${m.progress.unaccepted.length} acceptance open` : ""}`
+            : `${m.bullets.filter((b) => b.checked).length}/${m.bullets.length} checked`}
         </td>
         <td>
           {canPlan ? (

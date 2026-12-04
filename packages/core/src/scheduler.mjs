@@ -348,7 +348,11 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
       "",
       isReviewer
         ? "You are the independent reviewer. Check exact SHA, scope globs, and tests. Do not merge. Post findings on the PR and work thread."
-        : `Do the smallest concrete step toward this workstream. The working directory is already on branch ${workstreamBranch(ws)}: commit your work there. Do not create or switch branches, push, or open a pull request; SEOS pushes this branch and opens the PR. Prefer docs/contracts/fixtures over speculative code.`,
+        : `Deliver this workstream's requirement in full. The working directory is already on branch ${workstreamBranch(ws)}: commit your work there. Do not create or switch branches, push, or open a pull request; SEOS pushes this branch and opens the PR. ${
+            ctx.deliverable === "runtime"
+              ? "This requirement names something that must run: build the working code in your scope and show it running (commands and output). A contract, fixture or offline check alone does not complete it."
+              : "Keep to the requirement; do not build adjacent features."
+          }`,
       "When done, summarize what changed in 3–6 bullets: features/behavior, files touched, tests added/updated, and coverage notes if any.",
     ]
       .filter(Boolean)
@@ -423,7 +427,7 @@ export function planContext(store, ws, epic) {
           .find((l) => l.startsWith(stem)) || null
       : null;
   }
-  return { task, brief, milestone };
+  return { task, brief, milestone, deliverable: entry?.deliverable || null, acceptance: entry?.acceptance || [] };
 }
 
 function milestoneSection(objective, id) {
@@ -449,6 +453,12 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
       : objective
         ? `Epic objective (excerpt):\n${objective}`
         : null,
+    ctx.deliverable === "runtime"
+      ? "This requirement names something that must run. If the change only adds docs, contracts, fixtures or offline checks and no working code in scope, the verdict is request_changes."
+      : null,
+    ctx.acceptance?.length
+      ? `This stream owns acceptance criteria ${ctx.acceptance.join(", ")}: request_changes unless the PR shows evidence (commands run, output) for each.`
+      : null,
     "",
     "Review the change: run `git diff origin/main...HEAD`, read the changed files, and run the relevant tests/checks if the repo has them.",
     "Check correctness, scope (no files outside the approved scope), tests, and security. Do not edit, commit or push repository files.",
