@@ -12,6 +12,7 @@
  * No profile → status "not_configured": existing behavior, recorded so it shows as unknown.
  */
 import { execFileSync, spawn } from "node:child_process";
+import { runPolicy } from "./policy.mjs";
 
 const ENV_ALLOW = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL", "NVM_DIR", "VOLTA_HOME"];
 const TAIL = 4000;
@@ -113,7 +114,9 @@ export async function runVerification(worktree, { base = "main", env = process.e
   const checks = criteria
     .filter((c) => c?.id && typeof c.command === "string" && c.command.trim())
     .map((c) => ({ name: c.id, run: c.command, timeoutMs: 600_000, setup: false, criterion: c.id }));
-  if (!profile && !checks.length) return { status: "not_configured", headSha, results: [], criteria: [] };
+  // Bans / boundaries / deprecated paths on added lines: no install needed, so it runs first.
+  const policy = runPolicy(worktree, base);
+  if (!profile && !checks.length && !policy) return { status: "not_configured", headSha, results: [], criteria: [] };
   profile ||= { commands: [], invalid: false };
   if (profile.invalid) {
     // A broken profile is missing infrastructure, never a pass.
@@ -124,8 +127,8 @@ export async function runVerification(worktree, { base = "main", env = process.e
       criteria: [],
     };
   }
-  const results = [];
-  for (const c of [...profile.commands, ...checks]) {
+  const results = policy ? [policy] : [];
+  for (const c of policy?.class === "environment" ? [] : [...profile.commands, ...checks]) {
     const t0 = Date.now();
     const r = await runCommand(c.run, { cwd: worktree, env: gateEnv(env), timeoutMs: c.timeoutMs });
     const timedOut = r.timedOut;

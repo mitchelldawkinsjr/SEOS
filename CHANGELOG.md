@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Repository policy gate + revert rate**: the No-LLM gate now enforces `.seos/bans.json` (banned patterns, import boundaries, workaround comments) and `.seos/deprecated.json` (no new references), on added lines only, read from the base branch. CI runs the same check (`scripts/check-policy.mjs`). SEOS ships its own `verify.json` + package-boundary bans. Workers scan base-branch history for reverted PRs; the panel's headline tile is **revert rate** (unknown until the first scan).
 - **Efficiency slice 2 (P4/P5/P6/P8, gate-proven acceptance, CI)**: see `docs/specs/seos-v2/EFFICIENCY.md`.
   - **Acceptance by evidence:** `` Acceptance: … (verify: `cmd`) `` puts the command in the approved plan; the worker gate runs it; a merged stream whose gate passed the criterion counts as accepted without a manual tick.
   - **P4 session resume:** fix-ups continue the provider session that wrote the code (same model, same worker), sending only the delta; otherwise cold with the full prompt. Session reuse is now measured.

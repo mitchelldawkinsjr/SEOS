@@ -75,6 +75,38 @@ After an implementer run, the worker:
 Without a profile, the gate status is `not_configured` and behavior is unchanged (opt-in per repo).
 To disable the gate on a worker, set `SEOS_V2_VERIFY=0`.
 
+### Repository policy: bans, boundaries, deprecated code, comments
+
+The gate runs the repo's policy **before** its commands, on the lines the change **adds** relative to
+the base branch. Existing code is never blocked; new copies of bad patterns are. Both files are read
+from the base branch. Schema: [`contracts/repo-policy.schema.json`](contracts/repo-policy.schema.json).
+
+```jsonc
+// .seos/bans.json
+{ "schema_version": 1,
+  "patterns": [{ "id": "no-useeffect", "regex": "useEffect\\(", "paths": ["src/product/**"],
+                 "message": "Use the framework's data hooks instead of useEffect." }],
+  "imports":  [{ "from": "apps/web/**", "deny": ["apps/api/**", "@acme/api/**"],
+                 "message": "The web app talks to the API over HTTP, not imports." }],
+  "comments": { "enabled": true, "exclude": ["**/test/**"] } }
+// .seos/deprecated.json
+{ "schema_version": 1,
+  "paths":   [{ "path": "src/legacy/**", "message": "src/legacy is frozen: build in src/core." }],
+  "symbols": [{ "name": "oldFetch", "message": "Use fetchJson from src/core/http." }] }
+```
+
+- **patterns**: a regex on added lines, optionally limited to some paths.
+- **imports**: relative specifiers are resolved to repo paths; package specifiers are matched as written.
+- **deprecated**: no new files under the path, no new imports of it, and no new uses of the symbols.
+- **comments**: added comments that defend a workaround or silence a check (`hack`, `workaround`,
+  `TODO`, `FIXME`, `eslint-disable`, `@ts-ignore`…) fail with "fix the root cause". Explanatory
+  comments are fine.
+
+A violation is a `defect`: the agent gets the file, line, rule and message as its fix-up. An unreadable
+policy file is `environment`. CI runs the same check on every SEOS PR (`scripts/check-policy.mjs`).
+SEOS's own policy (`.seos/bans.json`) enforces package boundaries: the console is an HTTP client,
+adapters are leaves, core sits below the control plane, and contracts stay pure.
+
 ## P3: structured review result
 
 Reviewers write [`contracts/review-result.schema.json`](contracts/review-result.schema.json) to
@@ -164,6 +196,8 @@ Computed by `computeIntelligence` from recorded rows only. `null` means unknown 
 | Cache hit rate | Σ cacheRead ÷ Σ inputTotal over observations reporting both (org-level only) |
 | Session reuse | fix-up launches that resumed their session ÷ fix-up launches (unknown until one runs) |
 | Escalations | `escalation` events (model step-ups) |
+| Revert rate | merged SEOS PRs later reverted on the base branch ÷ merged SEOS PRs. Workers scan 180 days of base history for GitHub revert messages (`Revert "Merge pull request #N…"`, `(#N)`, `Reverts o/r#N`). Unknown until the first scan |
+| Post-merge fix rate | unknown: not instrumented yet |
 | Repeat reasons | `blocker` / rejected `review_verdict` events by code: review changes, failed checks, integration, environment, allowance, no-change, specification, launch/provider |
 | Accepted per $100 API-eq | accepted streams ÷ (Σ estimated API-equivalent ÷ $100). An estimate, never a charge |
 

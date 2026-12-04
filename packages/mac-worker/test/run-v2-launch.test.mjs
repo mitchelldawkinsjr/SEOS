@@ -255,3 +255,20 @@ test("P4: a fix-up resumes its own session only on the worker that holds it", as
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("revert scan reads GitHub revert conventions from the base branch", async () => {
+  const { revertedPullNumbers } = await import("../src/run-v2-launch.mjs");
+  const { dir, repo } = tempRepo();
+  try {
+    const commit = (msg) => git(repo, "commit", "-q", "--allow-empty", "-m", msg);
+    commit('Revert "Merge pull request #12 from o/seos/A-1"\n\nThis reverts commit abc.');
+    commit('Revert "feat: add scoring (#15)"');
+    commit("Undo things\n\nReverts o/r#21");
+    commit("Merge pull request #30 from o/seos/B-2");
+    commit("fix: mention #40 but not a revert");
+    assert.deepEqual(revertedPullNumbers(repo, "main"), [12, 15, 21]);
+    assert.equal(revertedPullNumbers(join(dir, "nope"), "main"), null, "no repo: unknown, not zero");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
