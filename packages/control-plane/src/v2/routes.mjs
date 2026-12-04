@@ -162,7 +162,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         const issue = await githubAdapter.getIssue({ githubIssueRef: epic.githubIssueRef });
         if (!issue?.ok) return send(res, 502, { error: issue?.message || issue?.code || "issue read failed" });
         const r = store.refreshEpicFromIssue(epicId, { title: issue.title, objective: issue.body, actor: "owner" });
-        return send(res, 200, { changed: r.changed, ...milestoneStatus(r.epic, store.listWorkstreams({ epicId })) });
+        return send(res, 200, { changed: r.changed, ...milestoneStatus(r.epic, store.listWorkstreams({ epicId }), store.provenCriteria(epicId)) });
       }
 
       const msMatch = pathname.match(/^\/v1\/epics\/([^/]+)\/milestones$/);
@@ -173,7 +173,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, {
           epicId,
           autoApprove: MILESTONE_AUTO_APPROVE,
-          ...milestoneStatus(epic, store.listWorkstreams({ epicId })),
+          ...milestoneStatus(epic, store.listWorkstreams({ epicId }), store.provenCriteria(epicId)),
         });
       }
 
@@ -529,6 +529,34 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         });
       }
 
+      // P8: proposals from recorded outcomes; only the owner (this token) approves or retires them.
+      if (req.method === "GET" && pathname === "/v1/learning") {
+        const decided = new Map();
+        for (const l of store.listLessons({ limit: 500 })) {
+          if (l.kind === "approved_rule" || l.kind === "retired_rule") {
+            const pid = l.evidence?.proposalId;
+            if (pid && !decided.has(pid)) decided.set(pid, l.kind === "approved_rule" ? "approved" : "retired"); // newest first
+          }
+        }
+        const proposals = store
+          .listLessons({ limit: 500 })
+          .filter((l) => l.kind === "proposal")
+          .map((l) => ({ id: l.id, summary: l.summary, target: l.evidence?.target || null, reason: l.evidence?.reason || null, count: l.evidence?.count ?? null, status: decided.get(l.id) || "proposed" }));
+        return send(res, 200, { proposals, active: store.activeRules() });
+      }
+      if (req.method === "POST" && pathname === "/v1/learning/analyze") {
+        const { proposeLessons } = await import("./learning.mjs");
+        const proposals = proposeLessons(store.engineeringIntelligence(), { orgId: store.orgId });
+        return send(res, 200, { ...store.recordLessonProposals(proposals), considered: proposals.length });
+      }
+      {
+        const m = /^\/v1\/lessons\/([^/]+)\/decision$/.exec(pathname);
+        if (req.method === "POST" && m) {
+          const body = await readBody(req);
+          const lesson = store.decideLesson(decodeURIComponent(m[1]), { decision: body?.decision, actor: body?.actor || "owner" });
+          return send(res, 201, { lesson });
+        }
+      }
       if (req.method === "POST" && pathname === "/v1/lessons") {
         const body = await readBody(req);
         const lesson = store.recordLesson(body);

@@ -89,16 +89,25 @@ function scaffoldedRoots(epic, milestoneId) {
   );
 }
 
-/** Milestone `Acceptance:` lines as blocking criteria; the owner ticks the box once it is proven. */
+/** `Acceptance: … (verify: `npm run x`)` → the command the No-LLM gate runs to prove it. */
+const VERIFY_CMD = /\(?\s*verify:\s*`([^`]+)`\s*\)?/i;
+
+/**
+ * Milestone `Acceptance:` lines as blocking criteria. With a `verify:` command the worker's gate
+ * proves it (status passed at the merged commit); without one the owner ticks the epic box.
+ */
 function acceptanceCriteria(bullets) {
   return bullets
     .filter((b) => /^acceptance\b/i.test(b.text))
-    .map((b, i) => ({
-      id: `AC-${String(i + 1).padStart(3, "0")}`,
-      requirement: b.text.replace(/^acceptance\s*:?\s*/i, ""),
-      verification: { type: "manual" }, // shortcut: owner ticks the epic box; P2 adds `command` criteria run by the worker
-      blocking: true,
-    }));
+    .map((b, i) => {
+      const cmd = VERIFY_CMD.exec(b.text)?.[1]?.trim();
+      return {
+        id: `AC-${String(i + 1).padStart(3, "0")}`,
+        requirement: b.text.replace(/^acceptance\s*:?\s*/i, "").replace(VERIFY_CMD, "").trim(),
+        verification: cmd ? { type: "command", command: cmd } : { type: "manual" },
+        blocking: true,
+      };
+    });
 }
 
 function isSeosRepo(repo = "") {
@@ -356,6 +365,9 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
     if (acceptance.length) {
       const owner = workstreams[workstreams.length - 1];
       owner.acceptance = acceptance.map((a) => a.id);
+      // Commands the worker gate runs after the repo profile; approved with the plan digest.
+      const checks = acceptance.filter((a) => a.verification.type === "command");
+      if (checks.length) owner.acceptanceChecks = checks.map((a) => ({ id: a.id, command: a.verification.command }));
       owner.task = `${owner.task || owner.title}\n\nYou own proving these acceptance criteria with running code and evidence (commands run, output):\n${acceptance
         .map((a) => `- ${a.id}: ${a.requirement}`)
         .join("\n")}`;
@@ -460,11 +472,14 @@ export function describeMilestones(objective) {
  * Acceptance lines of a milestone that the owner has not ticked yet. Merged PRs are
  * not acceptance: a milestone is done only when this list is empty.
  */
-export function unacceptedCriteria(objective, milestoneId) {
+export function unacceptedCriteria(objective, milestoneId, proven = []) {
   const m = listMilestones(objective).find((x) => x.id === String(milestoneId || "").toUpperCase());
   if (!m) return [];
+  const done = new Set(proven);
+  // Same numbering as acceptanceCriteria: AC ids follow the order of Acceptance lines.
   return sectionBullets(objective, m)
-    .filter((b) => /^acceptance\b/i.test(b.text) && !b.checked)
+    .filter((b) => /^acceptance\b/i.test(b.text))
+    .filter((b, i) => !b.checked && !done.has(`AC-${String(i + 1).padStart(3, "0")}`))
     .map((b) => b.text);
 }
 
@@ -472,7 +487,7 @@ export function unacceptedCriteria(objective, milestoneId) {
  * Milestone lifecycle for an epic: done | merged_unaccepted | running | draft | not_started, plus
  * which one is next to plan. Derived from plan revisions + workstream states.
  */
-export function milestoneStatus(epic = {}, workstreams = []) {
+export function milestoneStatus(epic = {}, workstreams = [], proven = {}) {
   const plans = epic.plans || []; // newest revision first
   const byKey = new Map(workstreams.map((w) => [w.key, w]));
   const latestApproved = plans.find((p) => p.approved);
@@ -496,7 +511,7 @@ export function milestoneStatus(epic = {}, workstreams = []) {
     } else if (approved) {
       prog = progress(approved.plan);
       const allMerged = prog.total && prog.merged === prog.total;
-      const open = unacceptedCriteria(epic.objective || "", m.id);
+      const open = unacceptedCriteria(epic.objective || "", m.id, proven[m.id] || []);
       status = !allMerged ? "running" : open.length ? "merged_unaccepted" : "done";
       if (status === "merged_unaccepted") prog = { ...prog, unaccepted: open };
     } else if (m.bullets.length && m.bullets.every((b) => b.checked)) {

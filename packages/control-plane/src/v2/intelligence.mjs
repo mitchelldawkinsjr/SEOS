@@ -21,6 +21,7 @@ export function repeatReason(ev) {
   if (code === "no_changes") return "no_change";
   if (code === "unresolved_conflicts") return "integration";
   if (code === "E_NO_RUNTIME_SCOPE") return "specification";
+  if (code === "escalation_exhausted") return null; // a consequence of the defects already counted
   return "launch_or_provider";
 }
 
@@ -92,6 +93,19 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
   }
   const reasonTotal = Object.values(reasons).reduce((a, b) => a + b, 0);
 
+  // P4: fix-up launches that continued the session which wrote the code.
+  let eligible = 0;
+  let resumed = 0;
+  let escalations = 0;
+  for (const e of ordered) {
+    if (!implIds.has(e.workstream_id)) continue;
+    if (e.type === "session" && e.payload?.eligible) {
+      eligible += 1;
+      if (e.payload.resumed) resumed += 1;
+    }
+    if (e.type === "escalation") escalations += 1;
+  }
+
   // Cache: only observations that report both totals count; otherwise unknown.
   let input = 0;
   let cached = 0;
@@ -120,7 +134,9 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
     repeatedBlockerRate: structured ? pct(repeated, blocking) : null, // needs structured findings with stable ids
     verification: { ...gate, compliance: pct(gate.passed, gated) },
     cacheHitRate: cacheObs ? pct(cached, input) : null,
-    sessionReuse: null, // P4 not instrumented yet: unknown, not zero
+    sessionReuse: pct(resumed, eligible), // unknown until a fix-up launch has run
+    sessionReuseEligible: eligible,
+    escalations,
     repeatReasons: Object.entries(reasons)
       .sort((a, b) => b[1] - a[1])
       .map(([key, count]) => ({ key, label: REASON_LABELS[key] || key, count, share: pct(count, reasonTotal) })),

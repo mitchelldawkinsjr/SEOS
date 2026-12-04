@@ -103,6 +103,10 @@ export type PlanStream = {
   scopeGlobs: string[];
   reviewsKey?: string;
 };
+export type LearningState = {
+  proposals: { id: string; summary: string; target: string | null; reason: string | null; count: number | null; status: "proposed" | "approved" | "retired" }[];
+  active: { proposalId: string; summary: string; target: string }[];
+};
 export type EngineeringIntelligence = {
   implementerStreams: number;
   acceptedStreams: number;
@@ -113,6 +117,8 @@ export type EngineeringIntelligence = {
   verification: { passed: number; failed: number; env_failed: number; not_configured: number; compliance: number | null };
   cacheHitRate: number | null;
   sessionReuse: number | null;
+  sessionReuseEligible?: number;
+  escalations?: number;
   repeatReasons: { key: string; label: string; count: number; share: number | null }[];
   acceptedPerHundredUsdApiEquivalent: number | null;
   estimatedApiEquivalentMicros: number | null;
@@ -319,6 +325,13 @@ export const api = {
   },
   /** P7 efficiency metrics; null fields are unknown (not instrumented or no data), never zero. */
   getIntelligence: () => request<EngineeringIntelligence>("/v1/intelligence"),
+  getLearning: () => request<LearningState>("/v1/learning"),
+  analyzeLearning: () => request<{ created: string[] }>("/v1/learning/analyze", { method: "POST", body: "{}" }),
+  decideLesson: (id: string, decision: "approve" | "retire") =>
+    request<unknown>(`/v1/lessons/${encodeURIComponent(id)}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ decision, actor: "owner" }),
+    }),
   getBudgets: async () => {
     const res = await request<unknown>("/v1/budgets");
     return { data: normalizeBudgets(res.data) as BudgetsResponse, fetchedAt: res.fetchedAt };

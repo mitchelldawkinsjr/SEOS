@@ -1,9 +1,10 @@
 # Agent efficiency: contracts, gates, reviews, matrix, metrics
 
-First slice of the *SEOS Agent Efficiency & Continuous Engineering Improvement* epic.
-It covers P1 (acceptance contracts), P2 (deterministic pre-review gate), P3 (structured review),
-the model matrix, and the first P7 Engineering Intelligence panel. P4–P6 and P8 are not built yet.
-Their contracts are defined here so later work fits them.
+The *SEOS Agent Efficiency & Continuous Engineering Improvement* epic, P1–P8: acceptance
+contracts and gate-proven criteria (P1/P2), the No-LLM pre-review gate (P2), structured review (P3),
+session resume (P4), deterministic escalation (P5), context manifests (P6), the Engineering
+Intelligence panel (P7), the owner-approved learning loop (P8), and the model matrix. CI runs on
+every SEOS pull request (`.github/workflows/ci.yml`).
 
 ## Terms (do not mix these up when reading metrics)
 
@@ -13,7 +14,7 @@ Their contracts are defined here so later work fits them.
 | Attempt | One claim of a workstream by a worker (unique correlation id) | `attempts` |
 | Provider request / run | One agent CLI invocation inside an attempt. The gate's fix pass is a second run in the **same** attempt | worker result `usage` (summed) |
 | Review cycle | One reviewer verdict on the implementer's PR | `review_verdict` events |
-| Session | A provider conversation that can be resumed (P4; not instrumented yet, shown as unknown) | — |
+| Session | A provider conversation that can be resumed (P4) | `session` events |
 | Cache reuse | Provider-reported cached input tokens | `usage_observations.cacheRead` |
 | Subscription consumption vs API-equivalent | Subscriptions are a fixed monthly cost. API-equivalent is a rate-card **estimate** and never a charge | Economics page |
 
@@ -24,6 +25,21 @@ Their contracts are defined here so later work fits them.
 - Full contract schema: [`contracts/acceptance-contract.schema.json`](contracts/acceptance-contract.schema.json).
   `validateAcceptanceContract` returns every violation: missing verification command, invalid or
   overlapping paths, self-dependency, duplicate ids. `acceptanceContractDigest` excludes the `approval` block.
+
+### Acceptance criteria proven by the gate
+
+Give an `Acceptance:` line a command and the worker proves it, no manual tick:
+
+```
+- [ ] Acceptance: operator can qualify a lead offline (verify: `npm run smoke:qualify`)
+```
+
+The command is stored in the plan the owner approves (`acceptanceChecks` on the stream that owns
+the criteria), never read from the agent's branch. The gate runs it after the repo profile; a failure
+is a defect like any other check. When that stream merges and its latest verification passed the
+criterion, the milestone counts it as accepted. Lines without `verify:` still need the epic box ticked.
+Anyone who can edit the epic issue can change the command before the plan is seeded, so review the
+commands in the draft plan before approving it.
 
 ## P2: pre-review verification gate (No LLM)
 
@@ -73,6 +89,44 @@ Reviewers write [`contracts/review-result.schema.json`](contracts/review-result.
 - Re-reviews get the previous findings and must keep their ids (`verified` / `reopened`). This makes
   repeated blockers countable.
 
+## P4: session resume
+
+Each implementer launch records a `session` event (provider session id, model, worker, context
+manifest id). When the next attempt is a fix-up (failed checks or a rejected review) and the model is
+unchanged, the intent carries `resumeSession` and a delta-only `resumePrompt`. The worker continues that
+session only if it is the machine that holds it (same worktree path); otherwise, or if the provider
+refuses the resume, it starts cold with the full prompt. Rate limits are reported, not retried cold.
+Resume flags: Claude `--resume <id>`, OpenCode `-s <id>`, Codex `exec … resume <id>` (the Codex flag
+order is not yet checked against a live CLI; a refusal falls back to cold).
+
+## P5: escalation (No LLM)
+
+Counted per implementer stream since the last owner resume: failed repo checks and rejected
+(non-conflict) reviews. Environment failures, rate limits and merge conflicts never count.
+
+| Signal | Action |
+|---|---|
+| 2 defects, or the same blocking finding id raised twice | one step up: DeepSeek Flash → GLM 5.3 → Sonnet 5.5 (`escalation` event) |
+| `SEOS_V2_ESCALATION_PARK_AFTER` defects (default 4) | park `waiting_human`, blocker `escalation_exhausted`; resuming gives a fresh budget |
+
+Reviewers are never escalated by this rule. A changed model never resumes the old session.
+
+## P6: context manifests
+
+Every launch intent carries a `contextManifest` built with `buildManifest`: S0 owner-approved lessons,
+S1 the stable task prompt, D1 the fix-up delta, each with a digest and byte size. Stable segments come
+first so provider prefix caches can reuse them; the S1 digest stays the same across attempts of a stream.
+The manifest id is recorded on the `session` event.
+
+## P8: learning loop (No LLM analyst)
+
+`POST /v1/learning/analyze` (or "Analyze recent runs" on Economics) turns repeat reasons with 3+
+occurrences and 25%+ share into proposals with fixed wording (`learning.mjs`). A proposal changes
+nothing. The owner approves or retires it (`POST /v1/lessons/:id/decision`); decisions are appended,
+never edited. Approved implementer/reviewer rules are prepended to those prompts; owner rules are advice
+for you. `POST /v1/lessons` refuses the reserved kinds, so nothing else can create a rule.
+The LLM learning-analyst role in the matrix is still not scheduled.
+
 ## Model matrix
 
 | Role | Model | Chosen when |
@@ -99,7 +153,8 @@ Computed by `computeIntelligence` from recorded rows only. `null` means unknown 
 | Repeated blockers | Blocking finding ids raised again in a later rejected review of the same stream ÷ blocking findings (structured reviews only) |
 | Gate compliance | `passed` ÷ (`passed` + `failed` + `env_failed`) verification events |
 | Cache hit rate | Σ cacheRead ÷ Σ inputTotal over observations reporting both (org-level only) |
-| Session reuse | unknown until P4 |
+| Session reuse | fix-up launches that resumed their session ÷ fix-up launches (unknown until one runs) |
+| Escalations | `escalation` events (model step-ups) |
 | Repeat reasons | `blocker` / rejected `review_verdict` events by code: review changes, failed checks, integration, environment, allowance, no-change, specification, launch/provider |
 | Accepted per $100 API-eq | accepted streams ÷ (Σ estimated API-equivalent ÷ $100). An estimate, never a charge |
 

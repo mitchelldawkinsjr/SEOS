@@ -1,4 +1,5 @@
-import { api, type EngineeringIntelligence as Metrics } from "../api/client";
+import { useState } from "react";
+import { api, type EngineeringIntelligence as Metrics, type LearningState } from "../api/client";
 import { useResource } from "../hooks/useResource";
 import { DataState } from "./DataState";
 
@@ -33,12 +34,12 @@ export function EngineeringIntelligence() {
               <div>
                 <dt>Attempts / workstream</dt>
                 <dd className="mono">{num(m.attemptsPerStream)}</dd>
-                <dd className="muted">target ≤ 1.5</dd>
+                <dd className="muted">target ≤ 1.5 · {m.escalations ?? 0} escalations</dd>
               </div>
               <div>
                 <dt>Session reuse</dt>
                 <dd className="mono">{pct(m.sessionReuse)}</dd>
-                <dd className="muted">not instrumented until P4</dd>
+                <dd className="muted">fix-ups resuming their session · {m.sessionReuseEligible ?? 0} eligible</dd>
               </div>
               <div>
                 <dt>Cache hit rate</dt>
@@ -98,6 +99,76 @@ export function EngineeringIntelligence() {
           </>
         )}
       </DataState>
+      <Learning />
     </section>
+  );
+}
+
+/** P8: proposals derived from recorded repeat reasons; only the owner's approval puts a rule in prompts. */
+function Learning() {
+  const res = useResource(() => api.getLearning(), []);
+  const [busy, setBusy] = useState(false);
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+      res.reload();
+    }
+  };
+  return (
+    <>
+      <h3>Proposed improvements</h3>
+      <p className="muted">
+        Rules proposed from recurring failure reasons. Nothing changes until you approve; approved rules are added to
+        implementer or reviewer prompts, owner rules are for you.
+      </p>
+      <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => act(api.analyzeLearning)}>
+        Analyze recent runs
+      </button>
+      <DataState state={res.state} onRetry={res.reload}>
+        {(l: LearningState) =>
+          l.proposals.length === 0 ? (
+            <p className="muted">No proposals yet (a reason needs 3+ repeats and 25%+ of them).</p>
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Rule</th>
+                  <th scope="col">For</th>
+                  <th scope="col">Evidence</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Decision</th>
+                </tr>
+              </thead>
+              <tbody>
+                {l.proposals.map((p) => (
+                  <tr key={p.id}>
+                    <td>{p.summary}</td>
+                    <td>{p.target ?? "unknown"}</td>
+                    <td className="mono">
+                      {p.reason ?? "?"} × {p.count ?? "?"}
+                    </td>
+                    <td>{p.status}</td>
+                    <td>
+                      {p.status === "approved" ? (
+                        <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => act(() => api.decideLesson(p.id, "retire"))}>
+                          Retire
+                        </button>
+                      ) : (
+                        <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => act(() => api.decideLesson(p.id, "approve"))}>
+                          Approve
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )
+        }
+      </DataState>
+    </>
   );
 }

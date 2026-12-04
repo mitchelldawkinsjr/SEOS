@@ -1456,6 +1456,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       evidence = {},
       ruleVersion = "2026-12-01.proposed",
     } = {}) {
+      // Rules reach agent prompts: they are made only by the analyst and the owner's decision route.
+      if (["proposal", "approved_rule", "retired_rule"].includes(kind)) {
+        throw Object.assign(new Error(`lesson kind ${kind} is reserved`), { status: 400 });
+      }
       return withTransaction(db, () =>
         insertLesson(db, {
           orgId,
@@ -1554,7 +1558,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       const events = db
         .prepare(
           `SELECT workstream_id, type, sequence, payload_json FROM events
-           WHERE org_id = ?${byEpic} AND type IN ('review_verdict','blocker','verification') ORDER BY created_at, sequence`
+           WHERE org_id = ?${byEpic} AND type IN ('review_verdict','blocker','verification','session','escalation') ORDER BY created_at, sequence`
         )
         .all(...args)
         .map((e) => ({ ...e, payload: parseJson(e.payload_json, {}) }));
@@ -2016,6 +2020,122 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         )
         .get(workstreamId);
       return row ? parseJson(row.payload_json, null) : null;
+    },
+
+    latestSession(workstreamId) {
+      const row = db
+        .prepare(
+          `SELECT payload_json FROM events WHERE workstream_id = ? AND type = 'session'
+           ORDER BY created_at DESC, sequence DESC LIMIT 1`
+        )
+        .get(workstreamId);
+      return row ? parseJson(row.payload_json, null) : null;
+    },
+
+    /** Outcome events of one workstream, oldest first (P5 escalation input). */
+    workstreamHistory(workstreamId) {
+      return db
+        .prepare(
+          `SELECT type, payload_json FROM events WHERE workstream_id = ?
+           AND type IN ('verification','review_verdict','blocker','escalation') ORDER BY created_at, sequence`
+        )
+        .all(workstreamId)
+        .map((e) => ({ type: e.type, payload: parseJson(e.payload_json, {}) }));
+    },
+
+    /** P5: record a model escalation once per level; level "park" stops further agent runs. */
+    escalate(workstreamId, { level, reason, label = null, nonce = 0 }) {
+      const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+      if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+      const evId = `evt_esc_${ws.id}_${level}_${nonce}`; // nonce = owner resumes so far: one event per budget
+      if (db.prepare("SELECT 1 FROM events WHERE epic_id = ? AND id = ?").get(ws.epic_id, evId)) return { duplicate: true };
+      const park = level === "park";
+      if (park) {
+        db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(WorkstreamState.waiting_human, now(), ws.id);
+      }
+      appendEvent({
+        id: evId,
+        orgId,
+        epicId: ws.epic_id,
+        workstreamId: ws.id,
+        type: park ? "blocker" : "escalation",
+        payload: park
+          ? { summary: `Escalation exhausted: ${reason}`, code: "escalation_exhausted", reason }
+          : { summary: `Escalated to ${label}: ${reason}`, level, label, reason },
+      });
+      return { escalated: true, park };
+    },
+
+    /**
+     * Acceptance criteria proven by the No-LLM gate: the owning stream merged and its latest
+     * verification passed every `command` criterion. { [milestoneId]: AC ids[] }.
+     */
+    provenCriteria(epicId) {
+      const out = {};
+      const plans = db
+        .prepare(`SELECT plan_json FROM plan_revisions WHERE epic_id = ? AND approved = 1 ORDER BY revision`)
+        .all(epicId)
+        .map((r) => parseJson(r.plan_json, {}));
+      const states = new Map(
+        db.prepare("SELECT id, key, state FROM workstreams WHERE epic_id = ?").all(epicId).map((w) => [w.key, w])
+      );
+      for (const plan of plans) {
+        const m = plan?.seed?.milestone;
+        if (!m) continue;
+        for (const entry of plan.workstreams || []) {
+          if (!entry.acceptance?.length) continue;
+          const ws = states.get(entry.key);
+          if (ws?.state !== WorkstreamState.merged) continue;
+          const v = this.latestVerification(ws.id);
+          if (v?.status !== "passed") continue;
+          for (const c of v.criteria || []) if (c.status === "passed") (out[m] ||= []).push(c.id);
+        }
+      }
+      return out;
+    },
+
+    /** P8: store deterministic proposals once (stable ids); they change nothing until approved. */
+    recordLessonProposals(proposals = []) {
+      const created = [];
+      for (const p of proposals) {
+        if (db.prepare("SELECT 1 FROM lessons WHERE id = ?").get(p.id)) continue;
+        db.prepare(
+          `INSERT INTO lessons(id, org_id, epic_id, workstream_id, kind, summary, evidence_json, rule_version, created_at)
+           VALUES (?, ?, NULL, NULL, 'proposal', ?, ?, ?, ?)`
+        ).run(p.id, orgId, p.summary, JSON.stringify(p.evidence || {}), p.ruleVersion, now());
+        created.push(p.id);
+      }
+      return { created };
+    },
+
+    /** P8: only the owner turns a proposal into an active rule (append-only, versioned). */
+    decideLesson(id, { decision, actor = "owner" }) {
+      const row = db.prepare("SELECT * FROM lessons WHERE id = ? AND org_id = ?").get(id, orgId);
+      if (!row) throw Object.assign(new Error("lesson not found"), { status: 404 });
+      const kind = { approve: "approved_rule", retire: "retired_rule" }[decision];
+      if (!kind) throw Object.assign(new Error("decision must be approve or retire"), { status: 400 });
+      const proposalId = row.kind === "proposal" ? row.id : parseJson(row.evidence_json, {}).proposalId;
+      if (!proposalId) throw Object.assign(new Error("not a proposal or rule"), { status: 400 });
+      const proposal = db.prepare("SELECT * FROM lessons WHERE id = ?").get(proposalId);
+      return insertLesson(db, {
+        orgId,
+        kind,
+        summary: proposal.summary,
+        evidence: { ...parseJson(proposal.evidence_json, {}), proposalId, decidedBy: actor },
+        ruleVersion: now().slice(0, 10),
+      });
+    },
+
+    /** Owner-approved rules not later retired, for prompts: [{ proposalId, summary, target }]. */
+    activeRules() {
+      const latest = new Map();
+      for (const r of db
+        .prepare(`SELECT * FROM lessons WHERE org_id = ? AND kind IN ('approved_rule','retired_rule') ORDER BY created_at, rowid`)
+        .all(orgId)) {
+        const ev = parseJson(r.evidence_json, {});
+        latest.set(ev.proposalId, { kind: r.kind, summary: r.summary, target: ev.target || "implementer", proposalId: ev.proposalId });
+      }
+      return [...latest.values()].filter((r) => r.kind === "approved_rule");
     },
 
     latestReviewVerdict(workstreamId) {
@@ -2535,6 +2655,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
               headSha: v.headSha || null,
               launchId: row.id,
               attemptId: row.correlation_id || null,
+              criteria: (v.criteria || []).slice(0, 50).map((c) => ({ id: c.id, status: c.status, exitCode: c.exitCode ?? null })),
               results: (v.results || []).slice(0, 20).map((r) => ({
                 name: r.name,
                 command: r.command,
@@ -2543,6 +2664,36 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
                 class: r.class,
                 tail: String(r.tail || "").slice(-2000),
               })),
+            },
+          });
+        }
+      }
+
+      {
+        // P4: which provider session this launch used, and whether a fix-up resumed the previous one.
+        const intent = parseJson(row.intent_json, {});
+        const evId = `evt_session_${row.id}`;
+        if (
+          String(intent.role || "").toLowerCase() !== "reviewer" &&
+          (result?.sessionRef || intent.repair) &&
+          !db.prepare("SELECT 1 FROM events WHERE epic_id = ? AND id = ?").get(row.epic_id, evId)
+        ) {
+          appendEvent({
+            id: evId,
+            orgId,
+            epicId: row.epic_id,
+            workstreamId: row.workstream_id,
+            type: "session",
+            payload: {
+              summary: result?.resumed ? "Resumed previous session" : "Session started",
+              sessionRef: result?.sessionRef || null,
+              label: intent.label || null,
+              model: result?.model || null,
+              workerId: workerId || row.claimed_by || null,
+              eligible: Boolean(intent.repair), // a fix-up of earlier work: resuming would have helped
+              resumed: result?.resumed === true,
+              contextManifestId: intent.contextManifest?.manifestDigest || null,
+              launchId: row.id,
             },
           });
         }
@@ -3091,6 +3242,27 @@ export function launchUsageObservation(orgId, row, result, ts) {
   };
 }
 
+/** AC ids of one milestone proven by the gate (see store.provenCriteria). */
+function provenForMilestone(db, epicId, milestone) {
+  const plan = db
+    .prepare(`SELECT plan_json FROM plan_revisions WHERE epic_id = ? AND approved = 1 ORDER BY revision DESC`)
+    .all(epicId)
+    .map((r) => parseJson(r.plan_json, {}))
+    .find((p) => p?.seed?.milestone === milestone);
+  const ids = [];
+  for (const entry of plan?.workstreams || []) {
+    if (!entry.acceptance?.length) continue;
+    const ws = db.prepare("SELECT id, state FROM workstreams WHERE epic_id = ? AND key = ?").get(epicId, entry.key);
+    if (ws?.state !== WorkstreamState.merged) continue;
+    const ev = db
+      .prepare(`SELECT payload_json FROM events WHERE workstream_id = ? AND type = 'verification' ORDER BY created_at DESC, sequence DESC LIMIT 1`)
+      .get(ws.id);
+    const v = ev ? parseJson(ev.payload_json, {}) : null;
+    if (v?.status === "passed") for (const c of v.criteria || []) if (c.status === "passed") ids.push(c.id);
+  }
+  return ids;
+}
+
 function detectMilestoneComplete(db, epicId) {
   const row = db
     .prepare(
@@ -3115,7 +3287,8 @@ function detectMilestoneComplete(db, epicId) {
   });
   // Merged is not accepted: the next milestone only rolls forward once the owner ticks every Acceptance line.
   const objective = db.prepare("SELECT objective FROM epics WHERE id = ?").get(epicId)?.objective || "";
-  const unaccepted = milestone ? unacceptedCriteria(objective, milestone) : [];
+  const proven = milestone ? provenForMilestone(db, epicId, milestone) : [];
+  const unaccepted = milestone ? unacceptedCriteria(objective, milestone, proven) : [];
   return { complete: allMerged && unaccepted.length === 0, allMerged, unaccepted, milestone, digest: row.digest, implKeys };
 }
 

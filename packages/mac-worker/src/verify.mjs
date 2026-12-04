@@ -101,32 +101,38 @@ function runCommand(command, { cwd, env, timeoutMs }) {
   });
 }
 
-export async function runVerification(worktree, { base = "main", env = process.env } = {}) {
+export async function runVerification(worktree, { base = "main", env = process.env, criteria = [] } = {}) {
   let headSha = null;
   try {
     headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8" }).trim();
   } catch {
     /* no commit yet */
   }
-  const profile = loadVerifyProfile(worktree, base);
-  if (!profile) return { status: "not_configured", headSha, results: [] };
+  let profile = loadVerifyProfile(worktree, base);
+  // Acceptance checks come from the owner-approved plan, not the agent's branch.
+  const checks = criteria
+    .filter((c) => c?.id && typeof c.command === "string" && c.command.trim())
+    .map((c) => ({ name: c.id, run: c.command, timeoutMs: 600_000, setup: false, criterion: c.id }));
+  if (!profile && !checks.length) return { status: "not_configured", headSha, results: [], criteria: [] };
+  profile ||= { commands: [], invalid: false };
   if (profile.invalid) {
     // A broken profile is missing infrastructure, never a pass.
     return {
       status: "env_failed",
       headSha,
       results: [{ name: "profile", command: ".seos/verify.json", exitCode: null, durationMs: 0, class: "environment", tail: "verify.json needs schema_version 1 and at least one command" }],
+      criteria: [],
     };
   }
   const results = [];
-  for (const c of profile.commands) {
+  for (const c of [...profile.commands, ...checks]) {
     const t0 = Date.now();
     const r = await runCommand(c.run, { cwd: worktree, env: gateEnv(env), timeoutMs: c.timeoutMs });
     const timedOut = r.timedOut;
     let cls = classifyExit({ status: r.status, signal: r.signal, error: r.error, timedOut });
     if (c.setup && cls === "defect") cls = "environment";
     const out = `${r.out}${r.error ? `\n${r.error.message}` : ""}${timedOut ? `\ntimed out after ${c.timeoutMs / 1000}s` : ""}`;
-    results.push({ name: c.name, command: c.run, exitCode: r.status ?? null, durationMs: Date.now() - t0, class: cls, tail: out.slice(-TAIL) });
+    results.push({ name: c.name, command: c.run, exitCode: r.status ?? null, durationMs: Date.now() - t0, class: cls, tail: out.slice(-TAIL), ...(c.criterion ? { criterion: c.criterion } : {}) });
     if (cls === "environment") break; // later commands would fail the same way
   }
   const status = results.some((r) => r.class === "environment")
@@ -134,7 +140,13 @@ export async function runVerification(worktree, { base = "main", env = process.e
     : results.some((r) => r.class === "defect")
       ? "failed"
       : "passed";
-  return { status, headSha, results };
+  // Per criterion: passed / failed / not_run (an earlier environment failure stopped the run).
+  const byId = new Map(results.filter((r) => r.criterion).map((r) => [r.criterion, r]));
+  const criteriaOut = checks.map(({ criterion: id }) => {
+    const r = byId.get(id);
+    return { id, status: !r ? "not_run" : r.class === "passed" ? "passed" : r.class === "defect" ? "failed" : "env_failed", exitCode: r?.exitCode ?? null };
+  });
+  return { status, headSha, results, criteria: criteriaOut };
 }
 
 /** Fix-up prompt for the same implementer: only the failing commands and their output. */

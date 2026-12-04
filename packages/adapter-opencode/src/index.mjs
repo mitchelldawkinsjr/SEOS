@@ -189,7 +189,10 @@ export function createOpenCodeAdapter({
         };
       }
 
-      const sessionId = `ses_seos_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+      // P4: reuse the recorded session id to continue it; otherwise a fresh one.
+      const sessionId = intent?.resumeSessionRef
+        ? String(intent.resumeSessionRef)
+        : `ses_seos_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
       const prompt = intent?.prompt || "Reply with exactly: ok";
       const result = await runner({
         bin,

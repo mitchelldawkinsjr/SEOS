@@ -40,7 +40,7 @@ export function createMockAdapter({ now = () => new Date().toISOString() } = {})
         return byCorrelation.get(correlationId);
       }
       const runRef = `run_${randomUUID()}`;
-      const sessionRef = `sess_${randomUUID()}`;
+      const sessionRef = intent?.resumeSessionRef || `sess_${randomUUID()}`;
       const record = {
         runRef,
         sessionRef,

@@ -228,3 +228,30 @@ test("findMarkerPullRequest finds the PR an agent opened on its own branch", asy
   assert.equal(findMarkerPullRequest("o/r", "ws_abc", { run: () => ({ ok: false, stdout: "" }) }), null);
   assert.equal(findMarkerPullRequest(null, "ws_abc", { run }), null);
 });
+
+test("P4: a fix-up resumes its own session only on the worker that holds it", async () => {
+  const { dir, repo, env } = tempRepo();
+  const intent = {
+    repo: "acme/widgets",
+    role: "implementer",
+    prompt: "full prompt",
+    resumeSession: { sessionRef: "sess_prev", workerId: "mac-1" },
+    resumePrompt: "FIXUP only",
+  };
+  const run = (workerId, id) =>
+    runV2Launch(
+      { id, correlationId: `c_${id}`, intent },
+      { ...env, SEOS_WORKER_REPOS: `acme/widgets:${repo}`, SEOS_V2_MODE: "mock", SEOS_V2_VERIFY: "0" },
+      { workerId }
+    );
+  try {
+    const same = await run("mac-1", "rl_a");
+    assert.equal(same.resumed, true);
+    assert.equal(same.sessionRef, "sess_prev");
+    const other = await run("mac-2", "rl_b");
+    assert.equal(other.resumed, false, "another machine has no copy of that session");
+    assert.notEqual(other.sessionRef, "sess_prev");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
