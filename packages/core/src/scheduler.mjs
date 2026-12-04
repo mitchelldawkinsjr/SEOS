@@ -542,9 +542,10 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
       coverage_complete: true,
       summary: "2-5 sentences",
       criteria: (t.acceptance || []).map((id) => ({ id, status: "passed | failed | not_verified", evidence: "command + result" })),
-      findings: [{ id: "F-001", severity: "P0|P1|P2|P3", blocking: true, criterion: "AC-001 (or omit and set basis)", basis: "defect|security|policy", path: "src/x.ts", line: 12, problem: "what is wrong", expected: "what correct looks like", verification: "how to check the fix", status: "open" }],
+      findings: [{ id: "F-001", severity: "P0|P1|P2|P3", blocking: true, criterion: "AC-001 (or omit and set basis)", basis: "defect|security|policy", path: "src/x.ts", line: 12, problem: "what is wrong", expected: "what correct looks like", verification: "how to check the fix", status: "open", check_hint: { kind: "ban|boundary|deprecated|verify_command|type|test|prose", detail: "the rule that would catch this automatically" } }],
       non_blocking_suggestions: ["optional improvements; these never block"],
     }),
+    "For each blocking finding, add check_hint: the deterministic check (a banned pattern or import, a deprecated path, a verify command, a type, a test) that would have caught it, so the fix goes into code instead of instructions. Use prose only when it truly needs judgment.",
     "Blocking findings must trace to an acceptance criterion or a real defect/security/policy issue; style and optional improvements go in non_blocking_suggestions. Approve only if every listed criterion passed and no blocking finding is open.",
   ]
     .filter((l) => l !== null)

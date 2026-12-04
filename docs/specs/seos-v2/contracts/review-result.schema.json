@@ -124,6 +124,31 @@
               "deferred",
               "invalidated"
             ]
+          },
+          "check_hint": {
+            "description": "How a deterministic check could catch this next time (lint ban, import boundary, deprecated path, verify command, type, test). prose only when it needs judgment.",
+            "type": "object",
+            "required": [
+              "kind",
+              "detail"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "ban",
+                  "boundary",
+                  "deprecated",
+                  "verify_command",
+                  "type",
+                  "test",
+                  "prose"
+                ]
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
           }
         }
       }

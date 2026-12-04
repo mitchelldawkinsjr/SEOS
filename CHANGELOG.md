@@ -7,7 +7,7 @@
   - **P4 session resume:** fix-ups continue the provider session that wrote the code (same model, same worker), sending only the delta; otherwise cold with the full prompt. Session reuse is now measured.
   - **P5 escalation:** 2 defects or a repeated blocking finding → next model up (DeepSeek Flash → GLM 5.3 → Sonnet 5.5); 4 defects park for a human. Environment failures never escalate.
   - **P6:** per-launch context manifest (lessons / stable task / delta) with digests.
-  - **P8:** No-LLM analyst proposes rules from recurring failure reasons; only the owner's approval puts them in prompts. Panel lists proposals with Approve/Retire.
+  - **P8 (fix the code, not the prompt):** reviewers tag blocking findings with `check_hint`. A check raised on 2+ streams becomes a proposal; approving it drafts a plan that adds the check to the repo (bans, verify command, type, test), never prompt text. Prose rules are a capped last resort (5). Owner-only, idempotent decisions; panel shows kind + drafted check plan.
   - **CI:** GitHub Actions runs `npm test`, `npm run test:v2` and the console type-check on every PR.
 - **Efficiency slice 1 (P1/P2/P3/P7 + matrix)**: see `docs/specs/seos-v2/EFFICIENCY.md`.
   - **No-LLM verification gate:** workers run the repo's `.seos/verify.json` (read from the base branch) after an implementer run. Minimal env, no credentials. A failure gets one fix pass in the same attempt; if it still fails, the branch is pushed with no PR and no reviewer, and the next attempt gets a `FIXUP` with the failing output. Environment failures park for a human. One `verification` event per launch with SHA and exit codes. No profile = unchanged behavior.

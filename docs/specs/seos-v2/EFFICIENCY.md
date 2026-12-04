@@ -118,14 +118,23 @@ S1 the stable task prompt, D1 the fix-up delta, each with a digest and byte size
 first so provider prefix caches can reuse them; the S1 digest stays the same across attempts of a stream.
 The manifest id is recorded on the `session` event.
 
-## P8: learning loop (No LLM analyst)
+## P8: learning loop (No LLM analyst): fix the code, not the prompt
 
-`POST /v1/learning/analyze` (or "Analyze recent runs" on Economics) turns repeat reasons with 3+
-occurrences and 25%+ share into proposals with fixed wording (`learning.mjs`). A proposal changes
-nothing. The owner approves or retires it (`POST /v1/lessons/:id/decision`); decisions are appended,
-never edited. Approved implementer/reviewer rules are prepended to those prompts; owner rules are advice
-for you. `POST /v1/lessons` refuses the reserved kinds, so nothing else can create a rule.
-The LLM learning-analyst role in the matrix is still not scheduled.
+Every correction should end up as a deterministic check, not as one more line of instructions.
+
+- Reviewers add `check_hint` (`ban`, `boundary`, `deprecated`, `verify_command`, `type`, `test`,
+  or `prose`) to blocking findings: the check that would have caught the problem.
+- `POST /v1/learning/analyze` (or "Analyze recent runs" on Economics) groups blocking findings by
+  repo and check. A check raised on 2+ different streams becomes a **check proposal**.
+- Approving a check proposal drafts an epic with a one-stream plan (`CHK` + reviewer) that adds the
+  check to the repository: `.seos/bans.json`, `.seos/verify.json`, a type or a test. You still approve
+  that plan. Approved checks never reach prompts.
+- Repeat reasons (3+ occurrences, 25%+ share) still produce fixed-wording **prose** proposals, for
+  judgment calls only. At most 5 approved prose rules reach prompts (newest first).
+- Owner-targeted proposals are advice for you.
+- Decisions go through `POST /v1/lessons/:id/decision`. They are append-only, and repeating the same
+  decision is a no-op. `POST /v1/lessons` refuses the reserved kinds.
+- The LLM learning-analyst role in the matrix is still not scheduled.
 
 ## Model matrix
 

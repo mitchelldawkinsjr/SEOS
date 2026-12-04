@@ -247,6 +247,7 @@ function structuredVerdict(raw, { headSha, criteria }) {
     fix: f.expected ? String(f.expected).slice(0, 1000) : null,
     verification: f.verification ? String(f.verification).slice(0, 500) : null,
     status: f.status || "open",
+    checkHint: f.check_hint ? { kind: f.check_hint.kind, detail: String(f.check_hint.detail).slice(0, 300) } : null,
   }));
   const blocking = findings.filter((f) => f.blocking && !["verified", "invalidated", "deferred"].includes(f.status));
   // Optional suggestions alone never hold a compliant stream back.

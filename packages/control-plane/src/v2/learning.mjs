@@ -1,10 +1,16 @@
 /**
- * P8 learning analyst (No LLM): turns recurring repeat reasons from the Engineering
- * Intelligence metrics into proposed rules. A proposal changes nothing until the owner
- * approves it; approved implementer/reviewer rules are added to those prompts.
+ * P8 learning analyst (No LLM). Fix the code, not the prompt: recurring review findings become
+ * proposals for deterministic checks (a ban, a boundary, a deprecated path, a verify command, a
+ * type or a test). Approving one drafts a workstream that adds the check to the repository.
+ * Prose rules are the last resort for things that need judgment: capped, and the only kind
+ * that reaches prompts. Nothing changes until the owner decides.
  */
+import { createHash } from "node:crypto";
 
-export const RULE_VERSION = "learning-1";
+export const RULE_VERSION = "learning-2";
+/** Prose rules in prompts at once; more is noise agents learn to ignore. */
+export const MAX_PROSE_RULES = 5;
+const CHECK_KINDS = ["ban", "boundary", "deprecated", "verify_command", "type", "test"];
 
 const RULES = {
   implementation_defect: {
@@ -45,6 +51,48 @@ export function proposeLessons(intel, { orgId = "org", minCount = 3, minShare = 
       id: `les_auto_${orgId}_${r.key}`, // stable: one proposal per reason, never re-proposed after a decision
       summary: RULES[r.key].summary,
       ruleVersion: RULE_VERSION,
-      evidence: { target: RULES[r.key].target, reason: r.key, count: r.count, share: r.share, source: "engineering-intelligence" },
+      evidence: { kind: RULES[r.key].target === "owner" ? "owner" : "prose", target: RULES[r.key].target, reason: r.key, count: r.count, share: r.share, source: "engineering-intelligence" },
     }));
+}
+
+/**
+ * Check proposals from blocking findings whose reviewer named a deterministic check, raised on
+ * at least `minStreams` different streams of the same repo.
+ * @param {Array<{ kind, detail, repo, count, streams }>} hints from store.recurringCheckHints()
+ */
+export function proposeChecks(hints = [], { orgId = "org", minStreams = 2 } = {}) {
+  return hints
+    .filter((h) => CHECK_KINDS.includes(h.kind) && h.streams >= minStreams)
+    .map((h) => ({
+      id: `les_check_${createHash("sha256").update(`${orgId}|${h.repo}|${h.kind}|${h.detail}`).digest("hex").slice(0, 16)}`,
+      summary: `Add a ${h.kind.replace("_", " ")} check to ${h.repo}: ${h.detail}`,
+      ruleVersion: RULE_VERSION,
+      evidence: { kind: h.kind, target: "repository", repo: h.repo, detail: h.detail, count: h.count, streams: h.streams, source: "review-findings" },
+    }));
+}
+
+/** The one-stream plan that turns an approved check proposal into code in the repository. */
+export function checkPlan(evidence) {
+  const where = {
+    ban: "`.seos/bans.json` (or the repo's linter config)",
+    boundary: "`.seos/bans.json` imports (or the repo's dependency checker)",
+    deprecated: "`.seos/deprecated.json`",
+    verify_command: "`.seos/verify.json` plus the script it runs",
+    type: "the shared types, so the mistake no longer compiles",
+    test: "a test that fails on the mistake",
+  }[evidence.kind];
+  const task = [
+    `Make this mistake impossible to merge: ${evidence.detail}`,
+    `Reviewers flagged it on ${evidence.streams} workstreams. Encode it as a deterministic check in ${where}; do not add instructions or comments instead.`,
+    "Include a test or fixture showing the check fails on the bad pattern and passes on current code; fix existing occurrences only if they are few, otherwise list them.",
+  ].join("\n");
+  const scope = [".seos/**", "scripts/**", "test/**", "tests/**", "eslint.config.*", ".eslintrc*", "package.json", "src/**/*.d.ts", "packages/*/src/**/types*"];
+  return {
+    objective: task,
+    workstreams: [
+      { key: "CHK", title: `Check: ${String(evidence.detail).slice(0, 60)}`, role: "implementer", scopeGlobs: scope, task, tier: "routine" },
+      { key: "CHK-R", title: "Review check", role: "reviewer", scopeGlobs: scope, reviewsKey: "CHK" },
+    ],
+    dependencies: [{ from: "CHK", to: "CHK-R", condition: "merged" }], // same edge shape the seeder uses for reviewers
+  };
 }

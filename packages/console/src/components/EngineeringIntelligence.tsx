@@ -121,8 +121,9 @@ function Learning() {
     <>
       <h3>Proposed improvements</h3>
       <p className="muted">
-        Rules proposed from recurring failure reasons. Nothing changes until you approve; approved rules are added to
-        implementer or reviewer prompts, owner rules are for you.
+        Recurring review findings become proposed checks (bans, boundaries, verify commands, types, tests). Approving
+        one drafts a plan that adds the check to the repo. Prose rules are the last resort: up to 5 approved ones
+        reach prompts. Nothing changes until you decide.
       </p>
       <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => act(api.analyzeLearning)}>
         Analyze recent runs
@@ -135,8 +136,8 @@ function Learning() {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th scope="col">Rule</th>
-                  <th scope="col">For</th>
+                  <th scope="col">Proposal</th>
+                  <th scope="col">Kind</th>
                   <th scope="col">Evidence</th>
                   <th scope="col">Status</th>
                   <th scope="col">Decision</th>
@@ -146,11 +147,14 @@ function Learning() {
                 {l.proposals.map((p) => (
                   <tr key={p.id}>
                     <td>{p.summary}</td>
-                    <td>{p.target ?? "unknown"}</td>
+                    <td>{p.kind}</td>
                     <td className="mono">
                       {p.reason ?? "?"} × {p.count ?? "?"}
                     </td>
-                    <td>{p.status}</td>
+                    <td>
+                      {p.status}
+                      {p.checkEpicId ? <span className="muted"> · check plan drafted ({p.checkEpicId})</span> : null}
+                    </td>
                     <td>
                       {p.status === "approved" ? (
                         <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => act(() => api.decideLesson(p.id, "retire"))}>

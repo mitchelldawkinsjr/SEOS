@@ -104,7 +104,16 @@ export type PlanStream = {
   reviewsKey?: string;
 };
 export type LearningState = {
-  proposals: { id: string; summary: string; target: string | null; reason: string | null; count: number | null; status: "proposed" | "approved" | "retired" }[];
+  proposals: {
+    id: string;
+    summary: string;
+    kind: string;
+    target: string | null;
+    reason: string | null;
+    count: number | null;
+    status: "proposed" | "approved" | "retired";
+    checkEpicId: string | null;
+  }[];
   active: { proposalId: string; summary: string; target: string }[];
 };
 export type EngineeringIntelligence = {

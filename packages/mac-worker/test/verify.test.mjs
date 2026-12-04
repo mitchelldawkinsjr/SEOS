@@ -125,6 +125,12 @@ test("structured review: valid result parsed, malformed or wrong-commit result i
     assert.equal(v.verdict, "request_changes");
     assert.equal(v.findings[0].id, "F-001");
 
+    const hinted = { id: "F-001", severity: "P1", blocking: true, criterion: "AC-001", problem: "p", expected: "e", verification: "v", status: "open" };
+    write({ ...base, verdict: "changes_requested", criteria: [{ id: "AC-001", status: "failed" }], findings: [{ ...hinted, check_hint: { kind: "ban", detail: "no setTimeout(0) hacks" } }] });
+    assert.deepEqual(readReviewVerdict(dir, { headSha: head, criteria: ["AC-001"] }).findings[0].checkHint, { kind: "ban", detail: "no setTimeout(0) hacks" });
+    write({ ...base, verdict: "changes_requested", criteria: [{ id: "AC-001", status: "failed" }], findings: [{ ...hinted, check_hint: { kind: "vibes", detail: "x" } }] });
+    assert.ok(readReviewVerdict(dir, { headSha: head, criteria: ["AC-001"] }).invalid, "unknown check kind is invalid");
+
     write({ ...base, verdict: "changes_requested", findings: [{ id: "F-001", severity: "P1", blocking: true }] });
     assert.ok(readReviewVerdict(dir, { headSha: head }).invalid, "a blocking finding needs problem/expected/verification and a basis");
   } finally {

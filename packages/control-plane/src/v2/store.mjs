@@ -19,6 +19,7 @@ import { reviewAttempt } from "@seos/validation";
 import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
 import { unacceptedCriteria } from "./seed-plan.mjs";
 import { computeIntelligence } from "./intelligence.mjs";
+import { checkPlan, MAX_PROSE_RULES } from "./learning.mjs";
 
 export { restoreV2Db };
 
@@ -2108,7 +2109,37 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return { created };
     },
 
-    /** P8: only the owner turns a proposal into an active rule (append-only, versioned). */
+    /** Blocking findings whose reviewer named a deterministic check, grouped per repo + check. */
+    recurringCheckHints() {
+      const groups = new Map();
+      const rows = db
+        .prepare(
+          `SELECT ev.workstream_id, ev.payload_json, r.full_name AS repo FROM events ev
+           JOIN epics e ON e.id = ev.epic_id JOIN repositories r ON r.id = e.repo_id
+           WHERE ev.org_id = ? AND ev.type = 'review_verdict'`
+        )
+        .all(orgId);
+      for (const row of rows) {
+        const p = parseJson(row.payload_json, {});
+        if (p.accepted !== false) continue;
+        for (const f of p.findings || []) {
+          const h = f?.checkHint;
+          if (!h?.kind || f.blocking === false) continue;
+          const detail = String(h.detail || "").trim().replace(/\s+/g, " ").slice(0, 300);
+          const key = `${row.repo}|${h.kind}|${detail.toLowerCase()}`;
+          const g = groups.get(key) || { kind: h.kind, detail, repo: row.repo, count: 0, wsIds: new Set() };
+          g.count += 1;
+          g.wsIds.add(row.workstream_id);
+          groups.set(key, g);
+        }
+      }
+      return [...groups.values()].map(({ wsIds, ...g }) => ({ ...g, streams: wsIds.size }));
+    },
+
+    /**
+     * P8: only the owner decides (append-only, versioned). Approving a check proposal drafts an
+     * epic + plan that adds the check to the repository; the owner still approves that plan.
+     */
     decideLesson(id, { decision, actor = "owner" }) {
       const row = db.prepare("SELECT * FROM lessons WHERE id = ? AND org_id = ?").get(id, orgId);
       if (!row) throw Object.assign(new Error("lesson not found"), { status: 404 });
@@ -2117,25 +2148,51 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       const proposalId = row.kind === "proposal" ? row.id : parseJson(row.evidence_json, {}).proposalId;
       if (!proposalId) throw Object.assign(new Error("not a proposal or rule"), { status: 400 });
       const proposal = db.prepare("SELECT * FROM lessons WHERE id = ?").get(proposalId);
-      return insertLesson(db, {
+      const evidence = parseJson(proposal.evidence_json, {});
+      const last = db
+        .prepare(
+          `SELECT * FROM lessons WHERE org_id = ? AND kind IN ('approved_rule','retired_rule')
+           AND json_extract(evidence_json, '$.proposalId') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
+        )
+        .get(orgId, proposalId);
+      if (last?.kind === kind) {
+        // Same decision again (double click, retry): no second rule or check epic.
+        return { id: last.id, kind, summary: last.summary, createdAt: last.created_at, checkEpicId: parseJson(last.evidence_json, {}).checkEpicId || null, duplicate: true };
+      }
+      let checkEpicId = null;
+      if (decision === "approve" && evidence.target === "repository" && evidence.repo) {
+        const plan = checkPlan(evidence);
+        const epic = this.createEpic({ title: proposal.summary.slice(0, 120), objective: plan.objective, repoFullName: evidence.repo });
+        this.proposePlan(epic.id, plan, "learning-analyst");
+        checkEpicId = epic.id;
+      }
+      const lesson = insertLesson(db, {
         orgId,
         kind,
         summary: proposal.summary,
-        evidence: { ...parseJson(proposal.evidence_json, {}), proposalId, decidedBy: actor },
+        evidence: { ...evidence, proposalId, decidedBy: actor, ...(checkEpicId ? { checkEpicId } : {}) },
         ruleVersion: now().slice(0, 10),
       });
+      return { ...lesson, checkEpicId };
     },
 
-    /** Owner-approved rules not later retired, for prompts: [{ proposalId, summary, target }]. */
+    /**
+     * Owner-approved prose rules not later retired, newest first, capped: the only lessons that
+     * reach prompts. Check proposals become repository code instead.
+     */
     activeRules() {
       const latest = new Map();
       for (const r of db
         .prepare(`SELECT * FROM lessons WHERE org_id = ? AND kind IN ('approved_rule','retired_rule') ORDER BY created_at, rowid`)
         .all(orgId)) {
         const ev = parseJson(r.evidence_json, {});
-        latest.set(ev.proposalId, { kind: r.kind, summary: r.summary, target: ev.target || "implementer", proposalId: ev.proposalId });
+        latest.delete(ev.proposalId); // re-insert so Map order is decision order
+        latest.set(ev.proposalId, { kind: r.kind, ruleKind: ev.kind || "prose", summary: r.summary, target: ev.target || "implementer", proposalId: ev.proposalId });
       }
-      return [...latest.values()].filter((r) => r.kind === "approved_rule");
+      return [...latest.values()]
+        .filter((r) => r.kind === "approved_rule" && r.ruleKind === "prose")
+        .reverse()
+        .slice(0, MAX_PROSE_RULES);
     },
 
     latestReviewVerdict(workstreamId) {

@@ -535,18 +535,31 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         for (const l of store.listLessons({ limit: 500 })) {
           if (l.kind === "approved_rule" || l.kind === "retired_rule") {
             const pid = l.evidence?.proposalId;
-            if (pid && !decided.has(pid)) decided.set(pid, l.kind === "approved_rule" ? "approved" : "retired"); // newest first
+            if (pid && !decided.has(pid)) decided.set(pid, { status: l.kind === "approved_rule" ? "approved" : "retired", checkEpicId: l.evidence?.checkEpicId || null }); // newest first
           }
         }
         const proposals = store
           .listLessons({ limit: 500 })
           .filter((l) => l.kind === "proposal")
-          .map((l) => ({ id: l.id, summary: l.summary, target: l.evidence?.target || null, reason: l.evidence?.reason || null, count: l.evidence?.count ?? null, status: decided.get(l.id) || "proposed" }));
+          .map((l) => ({
+            id: l.id,
+            summary: l.summary,
+            kind: l.evidence?.kind || "prose",
+            target: l.evidence?.target || null,
+            reason: l.evidence?.reason || l.evidence?.detail || null,
+            count: l.evidence?.count ?? null,
+            status: decided.get(l.id)?.status || "proposed",
+            checkEpicId: decided.get(l.id)?.checkEpicId || null,
+          }));
         return send(res, 200, { proposals, active: store.activeRules() });
       }
       if (req.method === "POST" && pathname === "/v1/learning/analyze") {
-        const { proposeLessons } = await import("./learning.mjs");
-        const proposals = proposeLessons(store.engineeringIntelligence(), { orgId: store.orgId });
+        const { proposeLessons, proposeChecks } = await import("./learning.mjs");
+        // Checks first: a recurring finding becomes code; prose only for judgment calls.
+        const proposals = [
+          ...proposeChecks(store.recurringCheckHints(), { orgId: store.orgId }),
+          ...proposeLessons(store.engineeringIntelligence(), { orgId: store.orgId }),
+        ];
         return send(res, 200, { ...store.recordLessonProposals(proposals), considered: proposals.length });
       }
       {
