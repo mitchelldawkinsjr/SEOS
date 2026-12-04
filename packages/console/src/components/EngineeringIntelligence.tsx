@@ -39,7 +39,7 @@ export function EngineeringIntelligence() {
               <div>
                 <dt>Post-merge fix rate</dt>
                 <dd className="mono">{pct(m.postMergeFixRate ?? null)}</dd>
-                <dd className="muted">not instrumented yet</dd>
+                <dd className="muted">a fix touched its files within 14 days</dd>
               </div>
             </dl>
             <dl className="metric-strip cols-4" aria-label="Efficiency metrics">

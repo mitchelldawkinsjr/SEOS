@@ -185,6 +185,36 @@ export function checkPolicy({ bans, deprecated }, added) {
   return v;
 }
 
+/** Docs, contracts, fixtures and tests: none of these make a runtime requirement run. */
+export const NOT_RUNTIME = /\.(md|mdx|txt|rst)$|(^|\/)(docs?|contracts|fixtures|tests?|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$|-check\.[cm]?js$/;
+
+/**
+ * A runtime stream must add code where things run: added lines in `paths` (the repo's
+ * bans.json `runtime.paths`, else the stream's own scope) outside docs/contracts/fixtures/tests.
+ * Blocks the "contract + fixture + offline check" shape for work that has to run.
+ */
+export function runtimeChange(worktree, base = "main", { scopeGlobs = [], bans = null } = {}) {
+  const paths = bans?.runtime?.paths?.length ? bans.runtime.paths : scopeGlobs;
+  if (!paths?.length) return null;
+  const t0 = Date.now();
+  const entry = (cls, tail) => ({ name: "runtime-change", command: `added code in ${paths.join(", ")}`, exitCode: cls === "passed" ? 0 : 1, durationMs: Date.now() - t0, class: cls, tail });
+  let added;
+  try {
+    added = addedLines(worktree, base);
+  } catch (err) {
+    return { ...entry("environment", `cannot diff against ${base}: ${String(err.message || err).slice(0, 300)}`), exitCode: null };
+  }
+  const code = added.filter((a) => a.text.trim() && !NOT_RUNTIME.test(a.path) && anyMatch(paths, a.path));
+  if (code.length) return entry("passed", `${code.length} added lines of runtime code in ${new Set(code.map((a) => a.path)).size} files`);
+  const touched = [...new Set(added.map((a) => a.path))].slice(0, 15);
+  return entry(
+    "defect",
+    (bans?.runtime?.message ||
+      "This requirement must run, but the change adds no runtime code. Build the working code in your scope (not only docs, contracts, fixtures or tests) and show it running.") +
+      `\nRuntime paths: ${paths.join(", ")}\nChanged: ${touched.join(", ") || "nothing"}`
+  );
+}
+
 /** Gate entry for the policy: passed / defect (violations) / environment (unreadable policy or diff). */
 export function runPolicy(worktree, base = "main") {
   const policy = loadPolicy(worktree, base);

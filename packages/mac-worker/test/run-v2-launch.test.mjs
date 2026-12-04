@@ -272,3 +272,40 @@ test("revert scan reads GitHub revert conventions from the base branch", async (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("post-merge fixes: a fix touching a merged PR's files within 14 days marks that PR", async () => {
+  const { postMergeFixes } = await import("../src/run-v2-launch.mjs");
+  const { dir, repo } = tempRepo();
+  let t = Math.floor(Date.now() / 1000) - 30 * 86400;
+  const at = (days) => {
+    t += days * 86400;
+    return { ...process.env, GIT_COMMITTER_DATE: `${t} +0000`, GIT_AUTHOR_DATE: `${t} +0000` };
+  };
+  const run = (env, ...a) => execFileSync("git", a, { cwd: repo, env, stdio: "ignore" });
+  const pr = (n, file, title, days) => {
+    const env = at(days);
+    run(env, "switch", "-q", "-c", `b${n}`);
+    writeFileSync(join(repo, file), `${n}\n`);
+    run(env, "add", "-A");
+    run(env, "commit", "-qm", title);
+    run(env, "switch", "-q", "main");
+    run(env, "merge", "--no-ff", "-q", `b${n}`, "-m", `Merge pull request #${n} from o/b${n}`, "-m", title);
+  };
+  const squash = (n, file, title, days) => {
+    const env = at(days);
+    writeFileSync(join(repo, file), `${n}\n`);
+    run(env, "add", "-A");
+    run(env, "commit", "-qm", `${title} (#${n})`);
+  };
+  try {
+    pr(5, "a.ts", "feat: add a", 1);
+    pr(7, "b.ts", "feat: add b", 1);
+    pr(6, "a.ts", "fix: a crashes on empty input", 3); // 2 days after #5, same file
+    squash(8, "c.ts", "feat: c", 1);
+    squash(9, "c.ts", "fix(c): wrong total", 20); // too late for #8
+    assert.deepEqual(postMergeFixes(repo, "main"), { merged: [5, 6, 7, 8, 9], fixed: [5] });
+    assert.equal(postMergeFixes(join(dir, "nope"), "main"), null, "unknown, not zero");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

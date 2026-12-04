@@ -40,7 +40,7 @@ export const REASON_LABELS = Object.freeze({
  * @param {{ workstreams: Array<{id,role,state}>, attempts: Array<{workstream_id}>,
  *   events: Array<{workstream_id,type,payload,sequence}>, usage: Array<object> }} rows
  */
-export function computeIntelligence({ workstreams = [], attempts = [], events = [], usage = [], revertScanned = false }) {
+export function computeIntelligence({ workstreams = [], attempts = [], events = [], usage = [], revertScanned = false, fixScanned = false }) {
   const impl = workstreams.filter((w) => String(w.role || "").toLowerCase() !== "reviewer");
   const implIds = new Set(impl.map((w) => w.id));
   const ordered = [...events].sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
@@ -111,6 +111,8 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
   const mergedPrs = impl.filter((w) => w.state === "merged" && w.pr_ref);
   const reverted = new Set(ordered.filter((e) => e.type === "revert").map((e) => e.workstream_id));
   const revertedMerged = mergedPrs.filter((w) => reverted.has(w.id)).length;
+  const fixedAfter = new Set(ordered.filter((e) => e.type === "post_merge_fix").map((e) => e.workstream_id));
+  const fixedMerged = mergedPrs.filter((w) => fixedAfter.has(w.id)).length;
 
   // Cache: only observations that report both totals count; otherwise unknown.
   let input = 0;
@@ -154,7 +156,8 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
     escalations,
     mergedPrs: mergedPrs.length,
     revertRate: revertScanned ? pct(revertedMerged, mergedPrs.length) : null,
-    postMergeFixRate: null, // not instrumented: needs merge commits mapped to later fix commits
+    // Merged SEOS PRs whose files a fix commit touched within 14 days; unknown until scanned.
+    postMergeFixRate: fixScanned ? pct(fixedMerged, mergedPrs.length) : null,
     repeatReasons: Object.entries(reasons)
       .sort((a, b) => b[1] - a[1])
       .map(([key, count]) => ({ key, label: REASON_LABELS[key] || key, count, share: pct(count, reasonTotal) })),

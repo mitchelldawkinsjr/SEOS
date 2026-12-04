@@ -102,6 +102,12 @@ from the base branch. Schema: [`contracts/repo-policy.schema.json`](contracts/re
   `TODO`, `FIXME`, `eslint-disable`, `@ts-ignore`…) fail with "fix the root cause". Explanatory
   comments are fine.
 
+- **runtime** (`"runtime": { "paths": ["apps/**", "migrations/**"] }`): applies to streams whose
+  requirement must run (`deliverable: runtime`). The change must add code under those paths, outside
+  docs, contracts, fixtures and tests (`NOT_RUNTIME`). Without the section, the stream's own scope is
+  used. This blocks the "contract + fixture + offline check" shape that closed lead-engine's V2
+  milestones without building anything. The gate reports it as the `runtime-change` result.
+
 A violation is a `defect`: the agent gets the file, line, rule and message as its fix-up. An unreadable
 policy file is `environment`. CI runs the same check on every SEOS PR (`scripts/check-policy.mjs`).
 SEOS's own policy (`.seos/bans.json`) enforces package boundaries: the console is an HTTP client,
@@ -233,7 +239,7 @@ Computed by `computeIntelligence` from recorded rows only. `null` means unknown 
 | Session reuse | fix-up launches that resumed their session ÷ fix-up launches (unknown until one runs) |
 | Escalations | `escalation` events (model step-ups) |
 | Revert rate | merged SEOS PRs later reverted on the base branch ÷ merged SEOS PRs. Workers scan 180 days of base history for GitHub revert messages (`Revert "Merge pull request #N…"`, `(#N)`, `Reverts o/r#N`). Unknown until the first scan |
-| Post-merge fix rate | unknown: not instrumented yet |
+| Post-merge fix rate | merged SEOS PRs whose files a later fix touched within 14 days ÷ merged SEOS PRs. Workers read the base branch's first-parent history: merges (`Merge pull request #N` + title, or squash `title (#N)`), and fixes are titles starting `fix`/`hotfix`/`bugfix`. Unknown until the first scan |
 | Repeat reasons | `blocker` / rejected `review_verdict` events by code: review changes, failed checks, integration, environment, allowance, no-change, specification, launch/provider |
 | Accepted per $100 API-eq | accepted streams ÷ (Σ estimated API-equivalent ÷ $100). An estimate, never a charge |
 
