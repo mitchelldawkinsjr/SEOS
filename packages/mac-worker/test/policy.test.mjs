@@ -168,3 +168,53 @@ test("policy violations fail the gate alongside the repo's commands", async () =
     r.done();
   }
 });
+
+test("runtime streams: contract + fixture + offline check is rejected; code in the runtime root passes", async () => {
+  const { runtimeChange } = await import("../src/policy.mjs");
+  const bans = { schema_version: 1, runtime: { paths: ["apps/**", "migrations/**"] } };
+  const r = repo({ ".seos/bans.json": bans, "README.md": "x\n" });
+  try {
+    // The lead-engine shape: a contract doc, a rules module outside the app, fixtures and a check.
+    r.change({
+      "docs/contracts/LEADS.md": "# Leads contract\n",
+      "src/leads/rules.mjs": "export const qualify = () => true;\n",
+      "tests/fixtures/leads/a.json": "{}\n",
+      "tests/leads-check.mjs": "import './x';\n",
+    });
+    const bad = runtimeChange(r.dir, "main", { scopeGlobs: ["apps/api/src/leads/**"], bans });
+    assert.equal(bad.class, "defect");
+    assert.match(bad.tail, /adds no runtime code[\s\S]*Runtime paths: apps\/\*\*, migrations\/\*\*/);
+    r.change({ "apps/api/src/leads/route.ts": "export function GET() { return Response.json([]); }\n" });
+    assert.equal(runtimeChange(r.dir, "main", { scopeGlobs: [], bans }).class, "passed");
+  } finally {
+    r.done();
+  }
+});
+
+test("runtime streams without a repo rule use their own scope; tests alone do not count", async () => {
+  const { runtimeChange } = await import("../src/policy.mjs");
+  const r = repo({ "README.md": "x\n" });
+  const scope = ["apps/api/src/leads/**", "apps/api/test/leads/**"];
+  try {
+    r.change({ "apps/api/test/leads/list.test.ts": "test('x', () => {});\n" });
+    assert.equal(runtimeChange(r.dir, "main", { scopeGlobs: scope }).class, "defect");
+    r.change({ "apps/api/src/leads/list.ts": "export const list = () => [];\n" });
+    assert.equal(runtimeChange(r.dir, "main", { scopeGlobs: scope }).class, "passed");
+    assert.equal(runtimeChange(r.dir, "main", { scopeGlobs: [] }), null, "no paths known: no rule");
+  } finally {
+    r.done();
+  }
+});
+
+test("the gate runs the runtime rule only for runtime streams", async () => {
+  const r = repo({ "README.md": "x\n" });
+  try {
+    r.change({ "docs/notes.md": "only docs\n" });
+    assert.equal((await runVerification(r.dir)).status, "not_configured", "non-runtime stream: unchanged behavior");
+    const v = await runVerification(r.dir, { runtimeScope: ["apps/**"] });
+    assert.equal(v.status, "failed");
+    assert.deepEqual(v.results.map((x) => [x.name, x.class]), [["runtime-change", "defect"]]);
+  } finally {
+    r.done();
+  }
+});

@@ -3,23 +3,47 @@
   "title": "Repository policy (.seos/bans.json and .seos/deprecated.json)",
   "description": "Read from the base branch and checked by the No-LLM gate (packages/mac-worker/src/policy.mjs) and by CI (scripts/check-policy.mjs) on ADDED lines only. Every message should tell the agent the fix.",
   "$defs": {
-    "globs": { "type": "array", "items": { "type": "string" } },
+    "globs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "bans": {
       "type": "object",
-      "required": ["schema_version"],
+      "required": [
+        "schema_version"
+      ],
       "properties": {
-        "schema_version": { "const": 1 },
+        "schema_version": {
+          "const": 1
+        },
         "patterns": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["regex", "message"],
+            "required": [
+              "regex",
+              "message"
+            ],
             "properties": {
-              "id": { "type": "string" },
-              "regex": { "type": "string", "description": "JavaScript RegExp source tested on each added line" },
-              "paths": { "$ref": "#/$defs/globs", "description": "only these files (default: all)" },
-              "exclude": { "$ref": "#/$defs/globs" },
-              "message": { "type": "string" }
+              "id": {
+                "type": "string"
+              },
+              "regex": {
+                "type": "string",
+                "description": "JavaScript RegExp source tested on each added line"
+              },
+              "paths": {
+                "$ref": "#/$defs/globs",
+                "description": "only these files (default: all)"
+              },
+              "exclude": {
+                "$ref": "#/$defs/globs"
+              },
+              "message": {
+                "type": "string"
+              }
             }
           }
         },
@@ -27,49 +51,124 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["from", "deny", "message"],
+            "required": [
+              "from",
+              "deny",
+              "message"
+            ],
             "properties": {
-              "id": { "type": "string" },
-              "from": { "type": "string", "description": "glob of importing files" },
-              "deny": { "$ref": "#/$defs/globs", "description": "repo paths (relative imports are resolved) or package specifiers" },
-              "message": { "type": "string" }
+              "id": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string",
+                "description": "glob of importing files"
+              },
+              "deny": {
+                "$ref": "#/$defs/globs",
+                "description": "repo paths (relative imports are resolved) or package specifiers"
+              },
+              "message": {
+                "type": "string"
+              }
             }
           }
         },
         "comments": {
           "type": "object",
           "properties": {
-            "enabled": { "type": "boolean" },
-            "regex": { "type": "string", "description": "case-insensitive; default flags hack/workaround/TODO/FIXME/eslint-disable/ts-ignore…" },
-            "exclude": { "$ref": "#/$defs/globs" },
-            "message": { "type": "string" }
+            "enabled": {
+              "type": "boolean"
+            },
+            "regex": {
+              "type": "string",
+              "description": "case-insensitive; default flags hack/workaround/TODO/FIXME/eslint-disable/ts-ignore\u2026"
+            },
+            "exclude": {
+              "$ref": "#/$defs/globs"
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "runtime": {
+          "type": "object",
+          "required": [
+            "paths"
+          ],
+          "description": "Runtime streams must add code under these paths (outside docs, contracts, fixtures and tests). Without it, a runtime stream's own scope is used.",
+          "properties": {
+            "paths": {
+              "$ref": "#/$defs/globs"
+            },
+            "message": {
+              "type": "string"
+            }
           }
         }
       }
     },
     "deprecated": {
       "type": "object",
-      "required": ["schema_version"],
+      "required": [
+        "schema_version"
+      ],
       "properties": {
-        "schema_version": { "const": 1 },
+        "schema_version": {
+          "const": 1
+        },
         "paths": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["path", "message"],
-            "properties": { "path": { "type": "string" }, "allow_from": { "$ref": "#/$defs/globs" }, "message": { "type": "string" } }
+            "required": [
+              "path",
+              "message"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "allow_from": {
+                "$ref": "#/$defs/globs"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
           }
         },
         "symbols": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["name", "message"],
-            "properties": { "name": { "type": "string" }, "allow_from": { "$ref": "#/$defs/globs" }, "message": { "type": "string" } }
+            "required": [
+              "name",
+              "message"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "allow_from": {
+                "$ref": "#/$defs/globs"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
           }
         }
       }
     }
   },
-  "oneOf": [{ "$ref": "#/$defs/bans" }, { "$ref": "#/$defs/deprecated" }]
+  "oneOf": [
+    {
+      "$ref": "#/$defs/bans"
+    },
+    {
+      "$ref": "#/$defs/deprecated"
+    }
+  ]
 }

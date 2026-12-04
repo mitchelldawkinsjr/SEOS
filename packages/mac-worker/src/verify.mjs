@@ -15,7 +15,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { readBaseJson, runPolicy } from "./policy.mjs";
+import { readBaseJson, runPolicy, runtimeChange } from "./policy.mjs";
 import { describeArtifact, dropUntracked, filesMatching, runFeatureProof } from "./proof.mjs";
 
 const ENV_ALLOW = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL", "NVM_DIR", "VOLTA_HOME"];
@@ -112,7 +112,7 @@ function runCommand(command, { cwd, env, timeoutMs }) {
  * @param {boolean} [opts.proof] runtime stream: also prove .seos/feature-map.json features in a browser
  * @returns verification; `proofDir` (local temp folder) holds `artifacts`, paths relative to it
  */
-export async function runVerification(worktree, { base = "main", env = process.env, criteria = [], proof = false, launch } = {}) {
+export async function runVerification(worktree, { base = "main", env = process.env, criteria = [], proof = false, launch, runtimeScope = null } = {}) {
   let headSha = null;
   try {
     headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8" }).trim();
@@ -126,8 +126,11 @@ export async function runVerification(worktree, { base = "main", env = process.e
     .map((c) => ({ name: c.id, run: c.command, timeoutMs: 600_000, setup: false, criterion: c.id }));
   // Bans / boundaries / deprecated paths on added lines: no install needed, so it runs first.
   const policy = runPolicy(worktree, base);
+  // Runtime streams must change runtime code; checked whether or not the repo has other policy.
+  const bans = runtimeScope ? readBaseJson(worktree, base, ".seos/bans.json") : null;
+  const runtime = runtimeScope ? runtimeChange(worktree, base, { scopeGlobs: runtimeScope, bans: bans?.invalid ? null : bans }) : null;
   const featureMap = proof ? readBaseJson(worktree, base, ".seos/feature-map.json") : null;
-  if (!profile && !checks.length && !policy && !featureMap) return { status: "not_configured", headSha, results: [], criteria: [] };
+  if (!profile && !checks.length && !policy && !featureMap && !runtime) return { status: "not_configured", headSha, results: [], criteria: [] };
   profile ||= { commands: [], invalid: false };
   if (profile.invalid) {
     // A broken profile is missing infrastructure, never a pass.
@@ -138,11 +141,11 @@ export async function runVerification(worktree, { base = "main", env = process.e
       criteria: [],
     };
   }
-  const results = policy ? [policy] : [];
+  const results = [policy, runtime].filter(Boolean);
   const artifacts = [];
   let dir = null;
   const proofDir = () => (dir ||= mkdtempSync(join(tmpdir(), "seos-proof-")));
-  for (const c of policy?.class === "environment" ? [] : [...profile.commands, ...checks]) {
+  for (const c of results.some((r) => r.class === "environment") ? [] : [...profile.commands, ...checks]) {
     const t0 = Date.now();
     const r = await runCommand(c.run, { cwd: worktree, env: gateEnv(env), timeoutMs: c.timeoutMs });
     const timedOut = r.timedOut;

@@ -188,6 +188,41 @@ export function revertedPullNumbers(worktree, base = "main") {
   return [...nums].sort((a, b) => a - b);
 }
 
+const FIX_TITLE = /^(fix|hotfix|bugfix)(\([^)]*\))?!?:|^(fix|fixes|hotfix|bugfix)\b/i;
+
+/**
+ * PRs merged on the base branch whose files a later fix touched within `days` (No LLM).
+ * A merge is a first-parent commit `Merge pull request #N …` (title on the next line) or a squash
+ * `title (#N)`. A fix is a later first-parent change whose title starts with fix/hotfix/bugfix.
+ * Returns { merged: N[], fixed: N[] } or null when the history can't be read.
+ */
+export function postMergeFixes(worktree, base = "main", { days = 14 } = {}) {
+  const ref = tryGit(worktree, ["rev-parse", "--verify", "--quiet", `origin/${base}`]) ? `origin/${base}` : base;
+  const log = tryGit(worktree, ["log", ref, "--first-parent", "--since=180.days", "--format=%H%x1f%ct%x1f%s%x1f%b%x1e"]);
+  if (log === null) return null;
+  const changes = [];
+  for (const entry of log.split("\x1e")) {
+    const [sha, ct, subject = "", body = ""] = entry.trim().split("\x1f");
+    if (!sha) continue;
+    const merge = /^Merge pull request #(\d+)/.exec(subject);
+    const squash = /\(#(\d+)\)\s*$/.exec(subject);
+    const title = merge ? body.trim().split("\n")[0] || "" : subject;
+    changes.push({ sha, at: Number(ct), pr: merge ? Number(merge[1]) : squash ? Number(squash[1]) : null, fix: FIX_TITLE.test(title) });
+  }
+  const files = (sha) => new Set((tryGit(worktree, ["diff", "--name-only", `${sha}^1`, sha]) || "").split("\n").filter(Boolean));
+  const fixes = changes.filter((c) => c.fix).slice(0, 300).map((c) => ({ ...c, files: files(c.sha) }));
+  const merged = [];
+  const fixed = [];
+  for (const c of changes.filter((x) => x.pr != null).slice(0, 300)) {
+    merged.push(c.pr);
+    const window = fixes.filter((f) => f.sha !== c.sha && f.at > c.at && f.at - c.at <= days * 86400);
+    if (!window.length) continue;
+    const mine = files(c.sha);
+    if (window.some((f) => [...f.files].some((p) => mine.has(p)))) fixed.push(c.pr);
+  }
+  return { merged: [...new Set(merged)].sort((a, b) => a - b), fixed: [...new Set(fixed)].sort((a, b) => a - b) };
+}
+
 /** Add two usage records; a field unknown in either run stays unknown (null), never 0. */
 export function sumUsage(a, b) {
   if (!a) return b || null;
@@ -345,7 +380,9 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
   intent.branch = branch;
   // Outcome after merge (No LLM): which PRs the base branch has reverted, from the fetched history.
   const reverts = reviewer ? null : revertedPullNumbers(intent.cwd, intent.baseBranch || "main");
-  const revertScan = reverts && intent.repo ? { repo: intent.repo, prNumbers: reverts } : null;
+  const fixes = reviewer ? null : postMergeFixes(intent.cwd, intent.baseBranch || "main");
+  const revertScan =
+    reverts && intent.repo ? { repo: intent.repo, prNumbers: reverts, ...(fixes ? { fixedPrNumbers: fixes.fixed } : {}) } : null;
   const where = {
     ...(revertScan ? { revertScan } : {}), cwd: intent.cwd, repoCwd, worktree: intent.cwd, branch, disposable: reviewer };
   // Dashboard-sized streams often need >10m on Go models; default 20m.
@@ -436,8 +473,9 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
   if (gate) {
     const criteria = intent.acceptanceChecks || [];
     const proof = intent.deliverable === "runtime";
+    const runtimeScope = proof && Array.isArray(intent.scopeGlobs) ? intent.scopeGlobs : null;
     const dropProof = (v) => v?.proofDir && rmSync(v.proofDir, { recursive: true, force: true });
-    verification = await runVerification(intent.cwd, { base, env, criteria, proof });
+    verification = await runVerification(intent.cwd, { base, env, criteria, proof, runtimeScope });
     const retries = Math.max(0, Number(env.SEOS_V2_VERIFY_RETRIES ?? 1));
     for (let i = 0; verification.status === "failed" && i < retries; i += 1) {
       onLog?.({ kind: "status", text: `verification failed · fixing in this run (${i + 1}/${retries})` });
@@ -449,7 +487,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       usage = sumUsage(usage, again.usage || null);
       commitLocal(intent.cwd, `${msg} — verification fix ${i + 1}`);
       dropProof(verification);
-      verification = await runVerification(intent.cwd, { base, env, criteria, proof });
+      verification = await runVerification(intent.cwd, { base, env, criteria, proof, runtimeScope });
     }
     // Proof goes to its own ref (never the PR branch) and is linked from the PR and the event.
     if (verification.status === "passed" && verification.artifacts?.length && verification.proofDir) {

@@ -468,12 +468,14 @@ test("revert scan links reverted PRs to their streams once; revert rate unknown 
     const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
     await scheduler.tick({ holder: "test" });
     const launch = store.claimRemoteLaunch("mac-1");
-    const scan = { repo: "o/r", prNumbers: [12, 99] };
+    assert.equal(store.engineeringIntelligence().postMergeFixRate, null, "never scanned: unknown");
+    const scan = { repo: "o/r", prNumbers: [12, 99], fixedPrNumbers: [12] };
     store.completeRemoteLaunch(launch.id, { ok: true, runRef: "r1", revertScan: scan }, { workerId: "mac-1" });
     assert.equal(store.listEventsByType("revert").length, 1, "only PRs SEOS opened");
     const m = store.engineeringIntelligence({ epicId: epic.id });
     assert.equal(m.revertRate, 1);
-    assert.equal(m.postMergeFixRate, null);
+    assert.equal(m.postMergeFixRate, 1);
+    assert.equal(store.listEventsByType("post_merge_fix").length, 1);
   } finally {
     cleanup();
   }

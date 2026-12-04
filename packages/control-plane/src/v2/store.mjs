@@ -1559,7 +1559,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       const events = db
         .prepare(
           `SELECT workstream_id, type, sequence, payload_json FROM events
-           WHERE org_id = ?${byEpic} AND type IN ('review_verdict','blocker','verification','session','escalation','revert') ORDER BY created_at, sequence`
+           WHERE org_id = ?${byEpic} AND type IN ('review_verdict','blocker','verification','session','escalation','revert','post_merge_fix') ORDER BY created_at, sequence`
         )
         .all(...args)
         .map((e) => ({ ...e, payload: parseJson(e.payload_json, {}) }));
@@ -1571,7 +1571,14 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         epicId,
         asOf: now(),
         revertScanAt,
-        ...computeIntelligence({ workstreams, attempts, events, usage: epicId ? [] : usage, revertScanned: Boolean(revertScanAt) }),
+        ...computeIntelligence({
+          workstreams,
+          attempts,
+          events,
+          usage: epicId ? [] : usage,
+          revertScanned: Boolean(revertScanAt),
+          fixScanned: Boolean(this.getMeta(`fix_scan:${orgId}`)),
+        }),
       };
     },
 
@@ -2749,23 +2756,23 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         // Outcome after merge: link reverted PR numbers to the SEOS streams that opened them (once each).
         this.setMeta(`revert_scan:${orgId}`, ts);
         const repo = String(result.revertScan.repo);
-        for (const n of result.revertScan.prNumbers.slice(0, 500)) {
+        const link = (n, type, summary) => {
           const hit = db
             .prepare(
               `SELECT w.id, w.epic_id FROM workstreams w WHERE w.org_id = ? AND (w.pr_ref = ? OR w.pr_ref LIKE ?)`
             )
             .get(orgId, `https://github.com/${repo}/pull/${Number(n)}`, `%${repo}#${Number(n)}`);
-          if (!hit) continue;
-          const evId = `evt_revert_${hit.id}`;
-          if (db.prepare("SELECT 1 FROM events WHERE epic_id = ? AND id = ?").get(hit.epic_id, evId)) continue;
-          appendEvent({
-            id: evId,
-            orgId,
-            epicId: hit.epic_id,
-            workstreamId: hit.id,
-            type: "revert",
-            payload: { summary: `PR #${Number(n)} was reverted on the base branch`, pr: Number(n), repo, launchId: row.id },
-          });
+          if (!hit) return;
+          const evId = `evt_${type}_${hit.id}`;
+          if (db.prepare("SELECT 1 FROM events WHERE epic_id = ? AND id = ?").get(hit.epic_id, evId)) return;
+          appendEvent({ id: evId, orgId, epicId: hit.epic_id, workstreamId: hit.id, type, payload: { summary, pr: Number(n), repo, launchId: row.id } });
+        };
+        for (const n of result.revertScan.prNumbers.slice(0, 500)) link(n, "revert", `PR #${Number(n)} was reverted on the base branch`);
+        if (Array.isArray(result.revertScan.fixedPrNumbers)) {
+          this.setMeta(`fix_scan:${orgId}`, ts);
+          for (const n of result.revertScan.fixedPrNumbers.slice(0, 500)) {
+            link(n, "post_merge_fix", `A fix touched PR #${Number(n)}'s files within 14 days of merge`);
+          }
         }
       }
 
