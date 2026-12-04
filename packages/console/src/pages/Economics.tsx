@@ -292,6 +292,14 @@ export function EconomicsPage() {
               </td>
             </tr>
             <tr>
+              <td>Verification author</td>
+              <td className="mono">GLM 5.3</td>
+              <td>OpenCode Go</td>
+              <td>
+                <span className="pill live">live</span>
+              </td>
+            </tr>
+            <tr>
               <td>Verification runner</td>
               <td className="mono">No LLM</td>
               <td>Worker (.seos/verify.json)</td>

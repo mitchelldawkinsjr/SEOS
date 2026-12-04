@@ -125,6 +125,12 @@
       "notes": "Simple, well-defined changes (doc/contract-deliverable streams)."
     },
     {
+      "role": "Verification author",
+      "preferredModel": "GLM 5.3",
+      "provider": "OpenCode Go",
+      "notes": "Tests-first stream per milestone: acceptance tests (skipped until enabled) and property-based tests before features; escalates like implementation."
+    },
+    {
       "role": "Verification runner",
       "preferredModel": "No LLM",
       "provider": "none",

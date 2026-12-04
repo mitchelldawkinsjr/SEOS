@@ -290,12 +290,16 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
     const done = scaffoldedRoots(epic, milestoneId);
     const toScaffold = shared ? used.filter((r) => r.includes("/") && !done.has(r)) : [];
     const scaffold = toScaffold.length > 0;
-    const implCount = Math.max(1, bullets.length || 1) + (shared ? 1 : 0) + (scaffold ? 1 : 0);
+    // Verification first: with acceptance criteria and runtime work, one stream writes the tests that
+    // prove the criteria before features exist; runtime slices build against them.
+    const testFirst = acceptance.length > 0 && kinds.includes("runtime") && used.length > 0;
+    const implCount = Math.max(1, bullets.length || 1) + (shared ? 1 : 0) + (scaffold ? 1 : 0) + (testFirst ? 1 : 0);
     const reviewSlots = includeReviewers ? implCount : 0;
     const keys = allocateKeys(usedKeys, implCount + reviewSlots);
     const implKeys = keys.slice(0, implCount);
     const reviewKeys = keys.slice(implCount);
     const scaffoldKey = scaffold ? implKeys[bullets.length] : null;
+    const testKey = testFirst ? implKeys[bullets.length + (scaffold ? 1 : 0)] : null;
 
     if (bullets.length) {
       const taken = new Set();
@@ -304,6 +308,7 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
         const slug = areaSlug(b, taken);
         const rt = kinds[i] === "runtime" ? runtimeRootsFor(b, roots).flatMap((r) => sliceScopes(r, slug)) : [];
         if (rt.length && scaffoldKey) dependencies.push({ from: scaffoldKey, to: implKeys[i], condition: "merged" });
+        if (rt.length && testKey) dependencies.push({ from: testKey, to: implKeys[i], condition: "merged" });
         // Streams that share an unsliceable root run one after another instead of colliding.
         const after = new Set(rt.filter((g) => holder.has(g)).map((g) => holder.get(g)));
         for (const from of after) dependencies.push({ from, to: implKeys[i], condition: "merged" });
@@ -312,9 +317,13 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
         return {
           key: implKeys[i],
           title: truncate(b, 96),
-          task: shared
-            ? `${b}\n\nOwn only your scope. Do not edit shared files (${shared.join(", ")}, app manifests, config, entry points, routers, migration indexes); the wiring stream links your work.`
-            : b, // full bullet: the title is truncated for display only
+          task:
+            (shared
+              ? `${b}\n\nOwn only your scope. Do not edit shared files (${shared.join(", ")}, app manifests, config, entry points, routers, migration indexes); the wiring stream links your work.`
+              : b) + // full bullet: the title is truncated for display only
+            (rt.length && testKey
+              ? `\n\nAcceptance tests already exist (skipped, named by AC id) from stream ${testKey}: enable the ones your slice satisfies and make them pass; do not weaken them.`
+              : ""),
           role: i === 0 && milestoneId === "M0" ? "researcher" : "implementer",
           deliverable: rt.length ? "runtime" : "docs",
           ...(rt.length ? {} : { tier: "routine" }), // matrix: well-defined doc/contract work → DeepSeek Flash
@@ -350,6 +359,26 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
       });
     }
 
+    if (testFirst) {
+      if (scaffoldKey) dependencies.push({ from: scaffoldKey, to: testKey, condition: "merged" });
+      const testDirs = used.flatMap((r) => [`${r}/test/**`, `${r}/tests/**`]);
+      workstreams.push({
+        key: testKey,
+        title: truncate(`Acceptance tests for ${milestoneId} (verification first)`, 96),
+        task: [
+          `Write the tests that will prove ${milestoneId}'s acceptance criteria, before the features exist. Write no feature code.`,
+          ...acceptance.map((a) => `- ${a.id}: ${a.requirement}${a.verification.type === "command" ? ` (gate runs \`${a.verification.command}\`)` : ""}`),
+          "Name each test with its AC id. Mark them skipped/todo (test.todo, it.skip, pytest.mark.skip) so the repo checks stay green; feature streams enable them as they implement.",
+          "Test behavior through public entry points (HTTP routes, CLI, exported functions), not internals. For pure rules (qualification, scoring, parsing, validation) prefer property-based tests (fast-check or the repo's equivalent) over hand-picked examples.",
+          "Add shared fixtures and builders the feature streams can reuse.",
+        ].join("\n"),
+        role: "verification-author",
+        deliverable: "tests",
+        scopeGlobs: [...new Set([...testDirs, "tests/**", "test/**"])],
+        milestone: milestoneId,
+      });
+    }
+
     if (shared) {
       const wiringKey = implKeys[implCount - 1];
       for (const w of workstreams) dependencies.push({ from: w.key, to: wiringKey, condition: "merged" });
@@ -365,7 +394,7 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
 
     // The last implementer (wiring stream, or the only one) owns proving the milestone's acceptance.
     if (acceptance.length) {
-      const owner = workstreams[workstreams.length - 1];
+      const owner = workstreams.filter((w) => w.deliverable !== "tests").at(-1); // tests prove nothing alone
       owner.acceptance = acceptance.map((a) => a.id);
       // Commands the worker gate runs after the repo profile; approved with the plan digest.
       const checks = acceptance.filter((a) => a.verification.type === "command");

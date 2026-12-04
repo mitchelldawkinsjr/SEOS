@@ -118,7 +118,14 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
   let cacheObs = 0;
   let estMicros = 0;
   let estObs = 0;
+  let tokensAll = 0;
+  let tokensVerify = 0;
   for (const u of usage) {
+    if (u.inputTotal != null && u.usageClass && u.usageClass !== "unknown") {
+      const t = Number(u.inputTotal) + Number(u.output || 0);
+      tokensAll += t;
+      if (u.usageClass === "review" || u.usageClass === "verification") tokensVerify += t;
+    }
     if (u.inputTotal != null && u.cacheRead != null && u.inputTotal > 0) {
       input += Number(u.inputTotal);
       cached += Number(u.cacheRead);
@@ -140,6 +147,8 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
     repeatedBlockerRate: structured ? pct(repeated, blocking) : null, // needs structured findings with stable ids
     verification: { ...gate, compliance: pct(gate.passed, gated) },
     cacheHitRate: cacheObs ? pct(cached, input) : null,
+    // Share of tokens spent proving work (review + verification-author streams) vs building it.
+    verificationTokenShare: pct(tokensVerify, tokensAll),
     sessionReuse: pct(resumed, eligible), // unknown until a fix-up launch has run
     sessionReuseEligible: eligible,
     escalations,

@@ -71,13 +71,21 @@ Suggested repo layout: apps/dashboard, apps/api; packages/domain; workflows, mig
   assert.equal(plan.seed.milestone, "M1");
   const impl = plan.workstreams.filter((w) => w.role !== "reviewer");
   const rev = plan.workstreams.filter((w) => w.role === "reviewer");
-  assert.equal(impl.length, 6); // 4 bullets + app scaffold + wiring stream for shared files
-  assert.equal(rev.length, 6);
+  assert.equal(impl.length, 7); // 4 bullets + app scaffold + acceptance tests + wiring stream for shared files
+  assert.equal(rev.length, 7);
   assert.equal(impl[0].key, "E");
   assert.ok(plan.dependencies.some((d) => d.from === "E" && d.to === rev[0].key));
   assert.deepEqual(impl[0].scopeGlobs, ["apps/api/src/workspace-scoped/**", "apps/api/test/workspace-scoped/**"], "the D1 schema/admin API bullet lands in the app, not src/<slug>");
   assert.ok(impl.slice(0, 4).every((w) => w.deliverable === "runtime"));
   assert.equal(impl[4].deliverable, "scaffold");
+  // Verification first: the tests stream follows the scaffold and every runtime slice waits for it.
+  assert.equal(impl[5].role, "verification-author");
+  assert.equal(impl[5].deliverable, "tests");
+  assert.match(impl[5].task, /AC-001[\s\S]*skipped[\s\S]*property-based/);
+  assert.ok(plan.dependencies.some((d) => d.from === impl[4].key && d.to === impl[5].key));
+  for (const s of impl.slice(0, 4)) assert.ok(plan.dependencies.some((d) => d.from === impl[5].key && d.to === s.key), s.key);
+  assert.match(impl[0].task, new RegExp(`from stream ${impl[5].key}`));
+  assert.ok(impl[5].scopeGlobs.every((g) => /test/.test(g)), "tests stream writes only tests");
   assert.ok(impl.at(-1).scopeGlobs.includes("README.md"));
   assert.deepEqual(impl.at(-1).acceptance, ["AC-001"], "the wiring stream owns the milestone's acceptance");
 });
@@ -192,7 +200,8 @@ test("runtimeRoots reads the epic's layout, and an explicit Scope line wins", ()
 
 test("build milestones run app slices in parallel after one scaffold, never contract-shaped", () => {
   const plan = seedPlanFromEpic({ repo: "mitchelldawkinsjr/360web-lead-engine", objective: LEAD_ENGINE }, { milestone: "M1", includeReviewers: false });
-  const [schema, ui, scaffold, wiring] = plan.workstreams;
+  const [schema, ui, scaffold, tests, wiring] = plan.workstreams;
+  assert.equal(tests.deliverable, "tests", "acceptance tests come after the scaffold, before the slices");
   assert.deepEqual(schema.scopeGlobs, [
     "apps/dashboard/src/workspace-scoped/**", "apps/dashboard/test/workspace-scoped/**",
     "apps/api/src/workspace-scoped/**", "apps/api/test/workspace-scoped/**",
