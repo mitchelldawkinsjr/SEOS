@@ -159,7 +159,7 @@ async function pollV2() {
       })
     );
     try {
-      result = await runV2Launch(launch, process.env, { onLog: (ev) => logBatch.push(ev) });
+      result = await runV2Launch(launch, process.env, { onLog: (ev) => logBatch.push(ev), workerId });
     } finally {
       await logBatch.flush().catch(() => {});
     }

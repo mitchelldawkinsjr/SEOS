@@ -49,3 +49,13 @@ test("metrics are reproducible from events, attempts and usage", () => {
   const reasons = Object.fromEntries(m.repeatReasons.map((r) => [r.key, r.count]));
   assert.deepEqual(reasons, { review_changes: 2, implementation_defect: 1, integration: 1 });
 });
+
+test("session reuse counts fix-ups that resumed; unknown until one ran", () => {
+  assert.equal(computeIntelligence({ workstreams: ws, events: [ev("a", "session", { eligible: false, resumed: false })] }).sessionReuse, null);
+  const m = computeIntelligence({
+    workstreams: ws,
+    events: [ev("a", "session", { eligible: true, resumed: true }), ev("b", "session", { eligible: true, resumed: false }), ev("b", "escalation", { label: "Sonnet 5.5" })],
+  });
+  assert.equal(m.sessionReuse, 0.5);
+  assert.equal(m.escalations, 1);
+});

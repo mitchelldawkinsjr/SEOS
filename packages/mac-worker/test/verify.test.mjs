@@ -125,9 +125,38 @@ test("structured review: valid result parsed, malformed or wrong-commit result i
     assert.equal(v.verdict, "request_changes");
     assert.equal(v.findings[0].id, "F-001");
 
+    const hinted = { id: "F-001", severity: "P1", blocking: true, criterion: "AC-001", problem: "p", expected: "e", verification: "v", status: "open" };
+    write({ ...base, verdict: "changes_requested", criteria: [{ id: "AC-001", status: "failed" }], findings: [{ ...hinted, check_hint: { kind: "ban", detail: "no setTimeout(0) hacks" } }] });
+    assert.deepEqual(readReviewVerdict(dir, { headSha: head, criteria: ["AC-001"] }).findings[0].checkHint, { kind: "ban", detail: "no setTimeout(0) hacks" });
+    write({ ...base, verdict: "changes_requested", criteria: [{ id: "AC-001", status: "failed" }], findings: [{ ...hinted, check_hint: { kind: "vibes", detail: "x" } }] });
+    assert.ok(readReviewVerdict(dir, { headSha: head, criteria: ["AC-001"] }).invalid, "unknown check kind is invalid");
+
     write({ ...base, verdict: "changes_requested", findings: [{ id: "F-001", severity: "P1", blocking: true }] });
     assert.ok(readReviewVerdict(dir, { headSha: head }).invalid, "a blocking finding needs problem/expected/verification and a basis");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("acceptance checks from the approved plan run after the profile and report per criterion", async () => {
+  const r = repo({ schema_version: 1, commands: [{ name: "test", run: "true" }] });
+  try {
+    const v = await runVerification(r.dir, { criteria: [{ id: "AC-001", command: "test -f ok.txt" }, { id: "AC-002", command: "exit 4" }] });
+    assert.equal(v.status, "failed");
+    assert.deepEqual(v.criteria, [
+      { id: "AC-001", status: "passed", exitCode: 0 },
+      { id: "AC-002", status: "failed", exitCode: 4 },
+    ]);
+    // No repo profile: acceptance checks still run.
+    const bare = repo(null);
+    try {
+      const w = await runVerification(bare.dir, { criteria: [{ id: "AC-001", command: "true" }] });
+      assert.equal(w.status, "passed");
+      assert.equal(w.criteria[0].status, "passed");
+    } finally {
+      bare.done();
+    }
+  } finally {
+    r.done();
   }
 });

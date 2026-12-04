@@ -135,6 +135,9 @@ export function createCodexAdapter({
             ...(cwd ? ["-C", cwd, "-s", "workspace-write"] : []),
             "-m",
             resolved.modelId,
+            // P4: `codex exec resume <id> <prompt>` continues a recorded session.
+            // shortcut: flag order not yet checked against a live codex CLI; a refusal falls back to a cold start.
+            ...(intent?.resumeSessionRef ? ["resume", String(intent.resumeSessionRef)] : []),
             prompt,
           ],
           {

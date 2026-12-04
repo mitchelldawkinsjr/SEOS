@@ -144,3 +144,42 @@ test("streams that finish without a PR count as done", () => {
   const open = milestoneStatus(epic, [{ key: "A", state: "completed", prRef: "https://github.com/o/r/pull/1" }]);
   assert.equal(open.milestones[0].status, "running", "an unmerged PR is not done");
 });
+
+test("an Acceptance line with a verify command is proven by the gate at merge, no manual tick", () => {
+  const dir = mkdtempSync(join(tmpdir(), "seos-ms-"));
+  const store = createV2Store(join(dir, "m.sqlite"), { orgId: "org_ac" });
+  try {
+    const objective = OBJECTIVE.replace("- [ ] Acceptance: it works", "- [ ] Acceptance: it works (verify: `npm run smoke`)");
+    const epic = store.createEpic({ title: "Epic", objective, repoFullName: "o/r" });
+    const plan = seedPlanFromEpic(store.getEpic(epic.id), { milestone: "M1", includeReviewers: false });
+    assert.deepEqual(plan.acceptance[0], { id: "AC-001", requirement: "it works", verification: { type: "command", command: "npm run smoke" }, blocking: true });
+    const ownerKey = plan.workstreams.find((w) => w.acceptance?.length).key;
+    assert.deepEqual(plan.workstreams.find((w) => w.key === ownerKey).acceptanceChecks, [{ id: "AC-001", command: "npm run smoke" }]);
+    store.proposePlan(epic.id, plan);
+    store.approvePlan(epic.id, { actor: "owner" });
+    const all = store.listWorkstreams({ epicId: epic.id });
+    const owner = all.find((w) => w.key === ownerKey);
+
+    // Dependencies merge first; then the owner stream runs through a remote launch whose gate passed AC-001.
+    for (const w of all.filter((w) => w.id !== owner.id)) store.markMerged(w.id, { actor: "owner" });
+    store.db.prepare("UPDATE workstreams SET state = 'ready' WHERE id = ?").run(owner.id);
+    store.bindWorkstreamGithub(owner.id, { prRef: "https://github.com/o/r/pull/9" }); // has a PR to merge
+    const claim = store.claimWorkstream(owner.id, { holder: "t" });
+    store.enqueueRemoteLaunch({ workstreamId: owner.id, epicId: epic.id, correlationId: claim.correlationId, leaseId: claim.leaseId, attemptId: claim.attemptId, intent: { role: "implementer", label: "GLM 5.3" } });
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const launch = store.claimRemoteLaunch("mac-1");
+    store.completeRemoteLaunch(
+      launch.id,
+      { ok: true, runRef: "run_1", sessionRef: "s1", verification: { status: "passed", headSha: "c".repeat(40), results: [], criteria: [{ id: "AC-001", status: "passed", exitCode: 0 }] } },
+      { workerId: "mac-1" }
+    );
+    const status = () => milestoneStatus(store.getEpic(epic.id), store.listWorkstreams({ epicId: epic.id }), store.provenCriteria(epic.id));
+    assert.equal(status().milestones[1].status, "running", "owner not merged yet");
+    store.markMerged(owner.id, { actor: "owner" });
+    assert.equal(status().milestones[1].status, "done", "gate evidence proves the criterion");
+    assert.equal(milestoneStatus(store.getEpic(epic.id), store.listWorkstreams({ epicId: epic.id })).milestones[1].status, "merged_unaccepted", "without evidence it stays open");
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

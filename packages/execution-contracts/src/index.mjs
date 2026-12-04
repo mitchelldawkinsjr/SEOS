@@ -276,6 +276,8 @@ export const VERIFICATION_TYPES = Object.freeze(["command", "automated_test", "m
 export const REVIEW_VERDICTS = Object.freeze(["approve", "changes_requested"]);
 export const FINDING_SEVERITIES = Object.freeze(["P0", "P1", "P2", "P3"]);
 export const FINDING_STATUSES = Object.freeze(["open", "addressed", "verified", "reopened", "deferred", "invalidated"]);
+/** How a machine could catch a finding next time; prose is the last resort. */
+export const CHECK_KINDS = Object.freeze(["ban", "boundary", "deprecated", "verify_command", "type", "test", "prose"]);
 export const CRITERION_STATUSES = Object.freeze(["passed", "failed", "not_verified"]);
 
 /**
@@ -348,6 +350,8 @@ export function validateReviewResult(r, { headSha = null, criteria = [] } = {}) 
     ids.add(f?.id);
     if (!FINDING_SEVERITIES.includes(f?.severity)) errs.push(`${f?.id}: severity must be one of ${FINDING_SEVERITIES.join("|")}`);
     if (f?.status && !FINDING_STATUSES.includes(f.status)) errs.push(`${f?.id}: unknown status ${f.status}`);
+    if (f?.check_hint != null && (!CHECK_KINDS.includes(f.check_hint?.kind) || !String(f.check_hint?.detail || "").trim()))
+      errs.push(`${f?.id}: check_hint needs kind (${CHECK_KINDS.join("|")}) and detail`);
     if (f?.blocking === true) {
       for (const k of ["problem", "expected", "verification"]) if (!String(f?.[k] || "").trim()) errs.push(`${f?.id}: blocking finding needs ${k}`);
       // A blocker must trace to a criterion or to a stated defect/security/policy basis.

@@ -1,0 +1,81 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { escalationFor, escalateIntent, buildLaunchIntent, mapRoleToMatrixIntent } from "../src/scheduler.mjs";
+
+const fail = { type: "blocker", payload: { code: "verification_failed" } };
+const reject = (ids) => ({ type: "review_verdict", payload: { accepted: false, findings: ids.map((id) => ({ id, blocking: true })) } });
+
+test("P5: no escalation for one defect, environment failures, or reviewers", () => {
+  assert.equal(escalationFor([fail]).level, 0);
+  assert.equal(escalationFor([{ type: "blocker", payload: { code: "verification_env" } }, { type: "blocker", payload: { code: "rate_limited" } }]).level, 0);
+  assert.equal(escalationFor([fail, fail, fail, fail], "reviewer").level, 0);
+  assert.equal(escalationFor([{ type: "review_verdict", payload: { accepted: false, kind: "conflict" } }, fail]).level, 0, "merge conflicts are not defects");
+});
+
+test("P5: two defects or a repeated blocking finding step up; the budget parks; an owner resume resets it", () => {
+  assert.equal(escalationFor([fail, reject(["F-001"])]).level, 1);
+  assert.equal(escalationFor([reject(["F-001"])]).level, 0);
+  const repeated = escalationFor([reject(["F-001"]), reject(["F-001"])]);
+  assert.equal(repeated.level, 1);
+  assert.match(repeated.reason, /same blocking finding/);
+  const parked = escalationFor([fail, fail, fail, fail]);
+  assert.equal(parked.park, true);
+  const resumed = escalationFor([fail, fail, fail, fail, { type: "blocker", payload: { code: "escalation_exhausted" } }, fail]);
+  assert.deepEqual([resumed.level, resumed.parks], [0, 1]);
+});
+
+test("P5: escalation path DeepSeek Flash → GLM 5.3 → Sonnet 5.5; reviewers unchanged", () => {
+  const routine = mapRoleToMatrixIntent("implementer", { tier: "routine" });
+  const daily = escalateIntent(routine);
+  assert.equal(daily.label, "GLM 5.3");
+  assert.equal(escalateIntent(daily).label, "Sonnet 5.5");
+  const rev = mapRoleToMatrixIntent("reviewer");
+  assert.equal(escalateIntent(rev), rev);
+  const prev = process.env.SEOS_V2_REVIEWER_FALLBACK;
+  try {
+    process.env.SEOS_V2_REVIEWER_FALLBACK = "codex"; // Claude exhausted: escalate to the stand-in
+    assert.equal(escalateIntent(daily).label, "GPT-6.2 Sol");
+    process.env.SEOS_V2_REVIEWER_FALLBACK = "glm";
+    assert.equal(escalateIntent(daily), daily, "no stronger model available");
+  } finally {
+    if (prev === undefined) delete process.env.SEOS_V2_REVIEWER_FALLBACK;
+    else process.env.SEOS_V2_REVIEWER_FALLBACK = prev;
+  }
+});
+
+function storeStub({ session = null, verification = null, rules = [], entry = {} } = {}) {
+  return {
+    orgId: "org_t",
+    getEpic: () => ({ id: "e", repo: "acme/x", objective: "" }),
+    getApprovedPlan: () => ({ digest: "a".repeat(64), plan: { workstreams: [{ key: "A", ...entry }] } }),
+    latestSession: () => session,
+    latestVerification: () => verification,
+    latestReviewVerdict: () => null,
+    activeRules: () => rules,
+  };
+}
+const ws = { id: "ws_1", key: "A", epicId: "e", role: "implementer", state: "ready", title: "A" };
+const daily = { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" };
+const failedV = { status: "failed", headSha: "b".repeat(40), results: [{ class: "defect", command: "npm test", exitCode: 1, tail: "boom" }] };
+
+test("P4: fix-up resumes the session only when the model is unchanged, sending the delta", () => {
+  const i = buildLaunchIntent(storeStub({ session: { sessionRef: "s1", label: "GLM 5.3", workerId: "mac-1" }, verification: failedV }), ws, daily);
+  assert.deepEqual(i.resumeSession, { sessionRef: "s1", workerId: "mac-1" });
+  assert.match(i.resumePrompt, /^FIXUP/);
+  assert.ok(i.resumePrompt.length < i.prompt.length);
+  const escalated = buildLaunchIntent(storeStub({ session: { sessionRef: "s1", label: "GLM 5.3" }, verification: failedV }), ws, { ...daily, label: "Sonnet 5.5" });
+  assert.equal(escalated.resumeSession, undefined, "a different model starts cold");
+  assert.equal(buildLaunchIntent(storeStub({ session: { sessionRef: "s1", label: "GLM 5.3" } }), ws, daily).resumeSession, undefined, "no fix-up, no resume");
+});
+
+test("P6 + P8 + AC: manifest by segment, approved rules first, acceptance checks carried", () => {
+  const rules = [{ summary: "Run the checks first.", target: "implementer" }, { summary: "Owner note", target: "owner" }];
+  const i = buildLaunchIntent(storeStub({ rules, verification: failedV, entry: { acceptanceChecks: [{ id: "AC-001", command: "npm run smoke" }] } }), ws, daily);
+  assert.match(i.prompt, /^Owner-approved lessons[^\n]*\n- Run the checks first\./);
+  assert.doesNotMatch(i.prompt, /Owner note/);
+  assert.deepEqual(i.contextManifest.segments.map((s) => s.kind), ["S0", "S1", "D1"]);
+  assert.match(i.contextManifest.manifestDigest, /^[a-f0-9]{64}$/);
+  assert.deepEqual(i.acceptanceChecks, [{ id: "AC-001", command: "npm run smoke" }]);
+  const again = buildLaunchIntent(storeStub({ rules }), ws, daily);
+  assert.equal(again.contextManifest.segments[1].digest, i.contextManifest.segments[1].digest, "stable prefix unchanged between attempts");
+});

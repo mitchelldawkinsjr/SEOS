@@ -1,6 +1,7 @@
 import { createMockAdapter } from "@seos/adapter-mock";
 import { rankReadyWorkstreams, workstreamBranch } from "./index.mjs";
 import { createRuntimeAdapter, runtimeMode } from "./runtime.mjs";
+import { buildManifest, segmentDigest } from "@seos/context-intelligence";
 
 /**
  * One scheduling authority: admit ready workstreams through the V2 store,
@@ -128,6 +129,15 @@ export function createScheduler({
           continue;
         }
 
+        // P5: repeated defects move the stream up the matrix; past the budget it parks for a human.
+        // Environment failures never count (they already park as waiting_human).
+        const esc = escalationFor(store.workstreamHistory?.(ws.id) || [], ws.role);
+        if (esc.park) {
+          store.escalate?.(ws.id, { level: "park", reason: esc.reason, nonce: esc.parks });
+          deferred.push({ workstreamId: ws.id, workstreamKey: ws.key || null, decision: "park", reason: esc.reason, code: "escalation_exhausted", ok: false, deferred: true });
+          continue;
+        }
+
         let claim = null;
         try {
           claim = store.claimWorkstream(ws.id, { holder });
@@ -146,7 +156,11 @@ export function createScheduler({
           continue;
         }
 
-        const matrixIntent = mapRoleToMatrixIntent(ws.role, { tier: planContext(store, ws, null).tier });
+        let matrixIntent = mapRoleToMatrixIntent(ws.role, { tier: planContext(store, ws, null).tier });
+        if (esc.level > 0) {
+          matrixIntent = escalateIntent(matrixIntent);
+          store.escalate?.(ws.id, { level: esc.level, reason: esc.reason, label: matrixIntent.label, nonce: esc.parks });
+        }
         const intent = buildLaunchIntent(store, ws, matrixIntent);
 
         try {
@@ -361,7 +375,45 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
     ]
       .filter(Boolean)
       .join("\n");
-  const prompt = fixup ? `${basePrompt}\n\n${fixup}` : basePrompt;
+  // P8: only owner-approved rules reach prompts (stable, so they go first for prefix caching).
+  const rules = (store.activeRules?.() || []).filter((r) => r.target === (isReviewer ? "reviewer" : "implementer"));
+  const lessons = rules.length ? `Owner-approved lessons for this organization:\n${rules.map((r) => `- ${r.summary}`).join("\n")}` : null;
+  const stable = lessons ? `${lessons}\n\n${basePrompt}` : basePrompt;
+  const prompt = fixup ? `${stable}\n\n${fixup}` : stable;
+
+  // P4: a fix-up continues the provider session that wrote the code, if the model is unchanged,
+  // sending only the delta. The worker falls back to the full prompt when it can't resume.
+  const last = fixup && !isReviewer ? store.latestSession?.(ws.id) : null;
+  const resumeSession =
+    last?.sessionRef && last.label === matrixIntent.label ? { sessionRef: last.sessionRef, workerId: last.workerId || null } : null;
+  const resumePrompt = resumeSession
+    ? `${fixup}\n\nYou are continuing your earlier session on branch ${workstreamBranch(ws)}: same task and scope. Commit on this branch; do not push or open a PR.`
+    : null;
+
+  // P6: what this launch's context is made of, by digest, so reuse and drift are measurable.
+  let contextManifest = null;
+  try {
+    const planDigest = store.getApprovedPlan?.(ws.epicId)?.digest;
+    const m = buildManifest({
+      orgId: store.orgId || "org",
+      repoId: epic?.repo || "unknown",
+      baseCommit: "origin/main",
+      planDigest: /^[a-f0-9]{64}$/.test(planDigest || "") ? planDigest : segmentDigest("no-approved-plan"),
+      roleVersion: matrixIntent.role,
+      segments: [
+        lessons ? { kind: "S0", content: lessons } : null,
+        { kind: "S1", content: basePrompt },
+        fixup ? { kind: "D1", content: fixup } : null,
+      ].filter(Boolean),
+      sourceRefs: [ws.id],
+    });
+    contextManifest = {
+      manifestDigest: m.manifestDigest,
+      segments: m.segments.map((x) => ({ kind: x.kind, digest: x.digest, byteSize: x.byteSize })),
+    };
+  } catch {
+    contextManifest = null; // accounting only: never block a launch on it
+  }
 
   return {
     workstreamId: ws.id,
@@ -381,6 +433,10 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
     reviewTarget,
     repair: Boolean(fixup),
     prompt,
+    ...(resumeSession ? { resumeSession, resumePrompt } : {}),
+    contextManifest,
+    // Acceptance criteria with a `verify:` command: the worker gate runs them (No LLM).
+    ...(!isReviewer && ctx.acceptanceChecks?.length ? { acceptanceChecks: ctx.acceptanceChecks } : {}),
     runnerHint: isReviewer ? "any" : "mac",
   };
 }
@@ -434,7 +490,7 @@ export function planContext(store, ws, epic) {
           .find((l) => l.startsWith(stem)) || null
       : null;
   }
-  return { task, brief, milestone, deliverable: entry?.deliverable || null, acceptance: entry?.acceptance || [], tier: entry?.tier || null };
+  return { task, brief, milestone, deliverable: entry?.deliverable || null, acceptance: entry?.acceptance || [], acceptanceChecks: entry?.acceptanceChecks || [], tier: entry?.tier || null };
 }
 
 function milestoneSection(objective, id) {
@@ -486,9 +542,10 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
       coverage_complete: true,
       summary: "2-5 sentences",
       criteria: (t.acceptance || []).map((id) => ({ id, status: "passed | failed | not_verified", evidence: "command + result" })),
-      findings: [{ id: "F-001", severity: "P0|P1|P2|P3", blocking: true, criterion: "AC-001 (or omit and set basis)", basis: "defect|security|policy", path: "src/x.ts", line: 12, problem: "what is wrong", expected: "what correct looks like", verification: "how to check the fix", status: "open" }],
+      findings: [{ id: "F-001", severity: "P0|P1|P2|P3", blocking: true, criterion: "AC-001 (or omit and set basis)", basis: "defect|security|policy", path: "src/x.ts", line: 12, problem: "what is wrong", expected: "what correct looks like", verification: "how to check the fix", status: "open", check_hint: { kind: "ban|boundary|deprecated|verify_command|type|test|prose", detail: "the rule that would catch this automatically" } }],
       non_blocking_suggestions: ["optional improvements; these never block"],
     }),
+    "For each blocking finding, add check_hint: the deterministic check (a banned pattern or import, a deprecated path, a verify command, a type, a test) that would have caught it, so the fix goes into code instead of instructions. Use prose only when it truly needs judgment.",
     "Blocking findings must trace to an acceptance criterion or a real defect/security/policy issue; style and optional improvements go in non_blocking_suggestions. Approve only if every listed criterion passed and no blocking finding is open.",
   ]
     .filter((l) => l !== null)
@@ -520,6 +577,60 @@ function reviewFindings(store, ws) {
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+/**
+ * P5 deterministic escalation from a stream's own outcomes (no LLM). Counts implementation
+ * defects since the last owner resume: failed repo checks and rejected (non-conflict) reviews.
+ * Two defects, or one blocking finding id raised twice, → one step up the matrix. At
+ * SEOS_V2_ESCALATION_PARK_AFTER defects (default 4) → park for a human.
+ */
+export function escalationFor(history = [], role = "", env = process.env) {
+  if (String(role || "").toLowerCase().includes("review")) return { level: 0, parks: 0 };
+  let defects = 0;
+  let parks = 0;
+  let repeated = false;
+  let seen = new Set();
+  for (const e of history) {
+    const p = e.payload || {};
+    if (e.type === "blocker" && p.code === "escalation_exhausted") {
+      parks += 1; // the owner resumed after a park: a fresh budget
+      defects = 0;
+      repeated = false;
+      seen = new Set();
+    } else if (e.type === "blocker" && p.code === "verification_failed") {
+      defects += 1;
+    } else if (e.type === "review_verdict" && p.accepted === false && p.kind !== "conflict") {
+      defects += 1;
+      for (const f of p.findings || []) {
+        if (!f?.id || f.blocking === false) continue;
+        if (seen.has(f.id)) repeated = true;
+        seen.add(f.id);
+      }
+    }
+  }
+  const parkAfter = Math.max(2, Number(env.SEOS_V2_ESCALATION_PARK_AFTER) || 4);
+  if (defects >= parkAfter) return { level: 2, park: true, parks, reason: `${defects} failed implementation runs` };
+  if (defects >= 2 || repeated) {
+    return { level: 1, parks, reason: repeated ? "the same blocking finding was raised twice" : `${defects} failed implementation runs` };
+  }
+  return { level: 0, parks };
+}
+
+/**
+ * One step up for implementers: DeepSeek Flash → GLM 5.3 → the complex model (Sonnet 5.5, or the
+ * SEOS_V2_REVIEWER_FALLBACK stand-in while Claude is exhausted). Other roles unchanged.
+ */
+export function escalateIntent(intent) {
+  if (intent.label === "DeepSeek Flash" && /implementation|coordinator/i.test(intent.role)) {
+    return { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go", escalated: true };
+  }
+  if (intent.role === "Daily implementation") {
+    const strong = reviewerMatrixIntent();
+    if (strong.label === intent.label) return intent; // fallback is the same model: nothing stronger available
+    return { role: "Complex implementation", label: strong.label, provider: strong.provider, escalated: true };
+  }
+  return intent;
 }
 
 /**

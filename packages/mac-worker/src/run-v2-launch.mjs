@@ -247,6 +247,7 @@ function structuredVerdict(raw, { headSha, criteria }) {
     fix: f.expected ? String(f.expected).slice(0, 1000) : null,
     verification: f.verification ? String(f.verification).slice(0, 500) : null,
     status: f.status || "open",
+    checkHint: f.check_hint ? { kind: f.check_hint.kind, detail: String(f.check_hint.detail).slice(0, 300) } : null,
   }));
   const blocking = findings.filter((f) => f.blocking && !["verified", "invalidated", "deferred"].includes(f.status));
   // Optional suggestions alone never hold a compliant stream back.
@@ -346,7 +347,24 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     runners,
   });
 
-  const started = await adapter.start(intent, launch.correlationId);
+  // P4: continue the session that wrote this branch when this worker holds it; otherwise (or if
+  // the provider refuses the resume) start cold with the full prompt.
+  const resume = intent.resumeSession;
+  delete intent.resumeSession;
+  const resumePrompt = intent.resumePrompt;
+  delete intent.resumePrompt;
+  let resumed = false;
+  let started = null;
+  if (!reviewer && resume?.sessionRef && resumePrompt && (!resume.workerId || resume.workerId === opts.workerId)) {
+    started = await adapter.start({ ...intent, prompt: resumePrompt, resumeSessionRef: resume.sessionRef }, `${launch.correlationId}:resume`);
+    resumed = Boolean(started && started.ok !== false && started.runRef);
+    // A rate limit would hit a cold start too: report it rather than spend a second request.
+    if (!resumed && started?.code !== "rate_limited") {
+      onLog?.({ kind: "status", text: `resume failed (${started?.code || "no run"}) · starting fresh` });
+      started = null;
+    }
+  }
+  if (!started) started = await adapter.start(intent, launch.correlationId);
   if (started && started.ok === false) {
     return {
       ok: false,
@@ -392,7 +410,8 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     commitLocal(intent.cwd, msg) &&
     branchHasWork(intent.cwd, base);
   if (gate) {
-    verification = await runVerification(intent.cwd, { base, env });
+    const criteria = intent.acceptanceChecks || [];
+    verification = await runVerification(intent.cwd, { base, env, criteria });
     const retries = Math.max(0, Number(env.SEOS_V2_VERIFY_RETRIES ?? 1));
     for (let i = 0; verification.status === "failed" && i < retries; i += 1) {
       onLog?.({ kind: "status", text: `verification failed · fixing in this run (${i + 1}/${retries})` });
@@ -403,7 +422,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       if (!again || again.ok === false) break;
       usage = sumUsage(usage, again.usage || null);
       commitLocal(intent.cwd, `${msg} — verification fix ${i + 1}`);
-      verification = await runVerification(intent.cwd, { base, env });
+      verification = await runVerification(intent.cwd, { base, env, criteria });
     }
     onLog?.({ kind: "status", text: `verification ${verification.status}` });
     if (verification.status === "failed" || verification.status === "env_failed") {
@@ -414,6 +433,8 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
         message: `${bad?.name || "verification"}: ${verification.status === "failed" ? "checks fail" : "environment problem"} (${bad?.command || ""}, exit ${bad?.exitCode ?? "?"})`,
         verification,
         runRef: started.runRef,
+        sessionRef: started.sessionRef || null,
+        resumed,
         model: started.model || null,
         usage,
         ...where,
@@ -426,6 +447,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     ...(verification ? { verification } : {}),
     runRef: started.runRef,
     sessionRef: started.sessionRef || null,
+    resumed,
     model: started.model || null,
     usage,
     // OpenCode/Claude/Codex one-shot runs are terminal; omit only if adapter keeps a live session.

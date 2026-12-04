@@ -148,6 +148,8 @@ export function createClaudeAdapter({
         // stream-json (needs --verbose) prints each message as it happens, so the worker can tee
         // a live transcript; the final `result` line carries the same fields as `json`.
         const args = ["-p", prompt, "--model", resolved.modelId, "--output-format", "stream-json", "--verbose"];
+        // P4: continue the session that wrote this branch (same worktree path, so same project).
+        if (intent?.resumeSessionRef) args.push("--resume", String(intent.resumeSessionRef));
         if (cwd) {
           // Worker launch in an isolated worktree: allow edits there plus bounded shell
           // (git/tests). Variadic --allowedTools must stay last so it can't eat the prompt.
