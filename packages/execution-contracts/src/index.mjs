@@ -332,7 +332,7 @@ export function validateReviewResult(r, { headSha = null, criteria = [] } = {}) 
   if (!r || typeof r !== "object") return ["review result must be an object"];
   if (r.schema_version !== 1) errs.push("schema_version must be 1");
   if (!REVIEW_VERDICTS.includes(r.verdict)) errs.push(`verdict must be one of ${REVIEW_VERDICTS.join("|")}`);
-  if (!String(r.reviewed_commit || "").trim()) errs.push("reviewed_commit required");
+  if (!/^[0-9a-f]{7,40}$/i.test(String(r.reviewed_commit || ""))) errs.push("reviewed_commit must be a 7-40 char commit SHA");
   else if (headSha && !String(headSha).startsWith(r.reviewed_commit) && !String(r.reviewed_commit).startsWith(headSha))
     errs.push(`reviewed_commit ${r.reviewed_commit} is not the PR head ${headSha}`);
   if (typeof r.coverage_complete !== "boolean") errs.push("coverage_complete must be true or false");

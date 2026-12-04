@@ -11,7 +11,7 @@
  * problem, never a defect in the change.
  * No profile → status "not_configured": existing behavior, recorded so it shows as unknown.
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 
 const ENV_ALLOW = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL", "NVM_DIR", "VOLTA_HOME"];
 const TAIL = 4000;
@@ -62,7 +62,46 @@ export function gateEnv(env = process.env) {
  * @returns {{ status: "passed"|"failed"|"env_failed"|"not_configured", headSha: string|null,
  *   results: Array<{ name, command, exitCode, durationMs, class, tail }> }}
  */
-export function runVerification(worktree, { base = "main", env = process.env, run = spawnSync } = {}) {
+/**
+ * Async on purpose: a synchronous spawn would block the event loop for the whole run, stopping
+ * the worker's heartbeat timer so the plane could reclaim the launch mid-gate.
+ */
+function runCommand(command, { cwd, env, timeoutMs }) {
+  return new Promise((resolve) => {
+    let out = "";
+    let timedOut = false;
+    const keep = (d) => {
+      out = (out + d).slice(-64 * 1024);
+    };
+    let child;
+    try {
+      child = spawn("/bin/sh", ["-c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    } catch (error) {
+      resolve({ status: null, signal: null, error, timedOut, out: "" });
+      return;
+    }
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        process.kill(-child.pid, "SIGKILL"); // whole process group: test runners spawn children
+      } catch {
+        child.kill("SIGKILL");
+      }
+    }, timeoutMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      resolve({ status: null, signal: null, error, timedOut, out });
+    });
+    child.on("close", (status, signal) => {
+      clearTimeout(timer);
+      resolve({ status, signal: timedOut ? null : signal, error: null, timedOut, out });
+    });
+  });
+}
+
+export async function runVerification(worktree, { base = "main", env = process.env } = {}) {
   let headSha = null;
   try {
     headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8" }).trim();
@@ -82,17 +121,11 @@ export function runVerification(worktree, { base = "main", env = process.env, ru
   const results = [];
   for (const c of profile.commands) {
     const t0 = Date.now();
-    const r = run("/bin/sh", ["-c", c.run], {
-      cwd: worktree,
-      env: gateEnv(env),
-      encoding: "utf8",
-      timeout: c.timeoutMs,
-      maxBuffer: 32 * 1024 * 1024,
-    });
-    const timedOut = r.error?.code === "ETIMEDOUT";
+    const r = await runCommand(c.run, { cwd: worktree, env: gateEnv(env), timeoutMs: c.timeoutMs });
+    const timedOut = r.timedOut;
     let cls = classifyExit({ status: r.status, signal: r.signal, error: r.error, timedOut });
     if (c.setup && cls === "defect") cls = "environment";
-    const out = `${r.stdout || ""}${r.stderr || ""}${r.error && !timedOut ? `\n${r.error.message}` : ""}${timedOut ? `\ntimed out after ${c.timeoutMs / 1000}s` : ""}`;
+    const out = `${r.out}${r.error ? `\n${r.error.message}` : ""}${timedOut ? `\ntimed out after ${c.timeoutMs / 1000}s` : ""}`;
     results.push({ name: c.name, command: c.run, exitCode: r.status ?? null, durationMs: Date.now() - t0, class: cls, tail: out.slice(-TAIL) });
     if (cls === "environment") break; // later commands would fail the same way
   }

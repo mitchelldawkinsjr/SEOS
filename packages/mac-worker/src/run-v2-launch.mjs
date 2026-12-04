@@ -392,7 +392,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     commitLocal(intent.cwd, msg) &&
     branchHasWork(intent.cwd, base);
   if (gate) {
-    verification = runVerification(intent.cwd, { base, env });
+    verification = await runVerification(intent.cwd, { base, env });
     const retries = Math.max(0, Number(env.SEOS_V2_VERIFY_RETRIES ?? 1));
     for (let i = 0; verification.status === "failed" && i < retries; i += 1) {
       onLog?.({ kind: "status", text: `verification failed · fixing in this run (${i + 1}/${retries})` });
@@ -403,7 +403,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       if (!again || again.ok === false) break;
       usage = sumUsage(usage, again.usage || null);
       commitLocal(intent.cwd, `${msg} — verification fix ${i + 1}`);
-      verification = runVerification(intent.cwd, { base, env });
+      verification = await runVerification(intent.cwd, { base, env });
     }
     onLog?.({ kind: "status", text: `verification ${verification.status}` });
     if (verification.status === "failed" || verification.status === "env_failed") {

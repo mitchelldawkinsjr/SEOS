@@ -23,19 +23,19 @@ function repo(profile) {
   return { dir, git, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-test("no profile → not_configured (existing behavior), never passed", () => {
+test("no profile → not_configured (existing behavior), never passed", async () => {
   const r = repo(null);
   try {
-    assert.equal(runVerification(r.dir).status, "not_configured");
+    assert.equal((await runVerification(r.dir)).status, "not_configured");
   } finally {
     r.done();
   }
 });
 
-test("passing and failing commands; evidence names the commit", () => {
+test("passing and failing commands; evidence names the commit", async () => {
   const r = repo({ schema_version: 1, commands: [{ name: "ok", run: "test -f ok.txt" }, { name: "lint", run: "echo bad >&2; exit 3" }] });
   try {
-    const v = runVerification(r.dir);
+    const v = await runVerification(r.dir);
     assert.equal(v.status, "failed");
     assert.match(v.headSha, /^[0-9a-f]{40}$/);
     assert.deepEqual(v.results.map((x) => [x.name, x.class, x.exitCode]), [["ok", "passed", 0], ["lint", "defect", 3]]);
@@ -45,31 +45,46 @@ test("passing and failing commands; evidence names the commit", () => {
   }
 });
 
-test("missing tool is an environment failure, not a defect", () => {
+test("missing tool is an environment failure, not a defect", async () => {
   const r = repo({ schema_version: 1, commands: [{ name: "tool", run: "definitely-not-a-command-xyz" }] });
   try {
-    assert.equal(runVerification(r.dir).status, "env_failed");
+    assert.equal((await runVerification(r.dir)).status, "env_failed");
   } finally {
     r.done();
   }
   assert.equal(classifyExit({ status: 1, timedOut: true }), "environment");
   const s = repo({ schema_version: 1, commands: [{ name: "deps", run: "exit 1", setup: true }, { name: "test", run: "true" }] });
   try {
-    assert.equal(runVerification(s.dir).status, "env_failed", "a failing setup step is environment, not a defect");
+    assert.equal((await runVerification(s.dir)).status, "env_failed", "a failing setup step is environment, not a defect");
   } finally {
     s.done();
   }
   assert.equal(classifyExit({ status: 2 }), "defect");
 });
 
-test("the agent cannot weaken its own gate: the profile is read from the base branch", () => {
+test("the agent cannot weaken its own gate: the profile is read from the base branch", async () => {
   const r = repo({ schema_version: 1, commands: [{ name: "lint", run: "exit 1" }] });
   try {
     r.git("switch", "-q", "-c", "seos/A");
     writeFileSync(join(r.dir, ".seos", "verify.json"), JSON.stringify({ schema_version: 1, commands: [{ name: "lint", run: "true" }] }));
     r.git("commit", "-qam", "agent edits the gate");
-    assert.equal(runVerification(r.dir, { base: "main" }).status, "failed");
+    assert.equal((await runVerification(r.dir, { base: "main" })).status, "failed");
   } finally {
+    r.done();
+  }
+});
+
+test("a hung command times out as an environment failure and the event loop keeps running", async () => {
+  const r = repo({ schema_version: 1, commands: [{ name: "hang", run: "sleep 30", timeout_s: 1 }] });
+  let ticks = 0;
+  const t = setInterval(() => (ticks += 1), 100); // stands in for the worker heartbeat
+  try {
+    const v = await runVerification(r.dir);
+    assert.equal(v.status, "env_failed");
+    assert.match(v.results[0].tail, /timed out/);
+    assert.ok(ticks >= 5, `heartbeat timer must keep firing during the gate (ticks=${ticks})`);
+  } finally {
+    clearInterval(t);
     r.done();
   }
 });
@@ -92,6 +107,9 @@ test("structured review: valid result parsed, malformed or wrong-commit result i
   try {
     write({ ...base, verdict: "approve" });
     assert.equal(readReviewVerdict(dir, { headSha: head, criteria: ["AC-001"] }).verdict, "approve");
+
+    write({ ...base, verdict: "approve", reviewed_commit: "a" });
+    assert.ok(readReviewVerdict(dir, { headSha: head }).invalid, "a one-character prefix is not a commit");
 
     write({ ...base, verdict: "approve", reviewed_commit: "0000000" });
     assert.ok(readReviewVerdict(dir, { headSha: head }).invalid, "approving a different commit is invalid");
