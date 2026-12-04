@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Structured review result (P3)",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "verdict",
+    "reviewed_commit",
+    "coverage_complete",
+    "criteria",
+    "findings"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "workstream_id": {
+      "type": "string"
+    },
+    "review_id": {
+      "type": "string"
+    },
+    "contract_version": {
+      "type": "integer"
+    },
+    "reviewed_commit": {
+      "type": "string",
+      "minLength": 7
+    },
+    "verdict": {
+      "enum": [
+        "approve",
+        "changes_requested"
+      ]
+    },
+    "coverage_complete": {
+      "type": "boolean"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^AC-[0-9]{3,}$"
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed",
+              "not_verified"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "severity",
+          "blocking"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^F-[0-9]{3,}$"
+          },
+          "severity": {
+            "enum": [
+              "P0",
+              "P1",
+              "P2",
+              "P3"
+            ]
+          },
+          "blocking": {
+            "type": "boolean"
+          },
+          "criterion": {
+            "type": "string"
+          },
+          "basis": {
+            "enum": [
+              "defect",
+              "security",
+              "policy"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "expected": {
+            "type": "string"
+          },
+          "verification": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "addressed",
+              "verified",
+              "reopened",
+              "deferred",
+              "invalidated"
+            ]
+          }
+        }
+      }
+    },
+    "non_blocking_suggestions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

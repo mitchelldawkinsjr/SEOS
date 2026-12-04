@@ -1,6 +1,7 @@
 import { api, listField } from "../api/client";
 import type { Budget, UsageSlice } from "../api/types";
 import { DataState } from "../components/DataState";
+import { EngineeringIntelligence } from "../components/EngineeringIntelligence";
 import { MoneyCell } from "../components/MoneyCell";
 import { useResource } from "../hooks/useResource";
 import { describeRuntimePosture, formatTokens, formatWhen } from "../lib/format";
@@ -104,6 +105,8 @@ export function EconomicsPage() {
           </dd>
         </div>
       </dl>
+
+      <EngineeringIntelligence />
 
       <section className="panel" aria-labelledby="matrix-perf-title">
         <div className="section-head">
@@ -257,7 +260,15 @@ export function EconomicsPage() {
               </td>
             </tr>
             <tr>
-              <td>Reviewer / review+implement</td>
+              <td>Routine reviewer</td>
+              <td className="mono">GPT-6.2 Sol</td>
+              <td>ChatGPT Plus</td>
+              <td>
+                <span className="pill live">live</span>
+              </td>
+            </tr>
+            <tr>
+              <td>Complex reviewer (acceptance owners, scaffolds)</td>
               <td className="mono">Sonnet 5.5</td>
               <td>Claude Pro</td>
               <td>
@@ -268,6 +279,30 @@ export function EconomicsPage() {
               <td>Daily implementation</td>
               <td className="mono">GLM 5.3</td>
               <td>OpenCode Go</td>
+              <td>
+                <span className="pill live">live</span>
+              </td>
+            </tr>
+            <tr>
+              <td>Routine implementation (doc/contract streams)</td>
+              <td className="mono">DeepSeek Flash</td>
+              <td>OpenCode Go</td>
+              <td>
+                <span className="pill live">live</span>
+              </td>
+            </tr>
+            <tr>
+              <td>Verification runner</td>
+              <td className="mono">No LLM</td>
+              <td>Worker (.seos/verify.json)</td>
+              <td>
+                <span className="pill live">live</span>
+              </td>
+            </tr>
+            <tr>
+              <td>Dispatch engine</td>
+              <td className="mono">No LLM</td>
+              <td>Control plane</td>
               <td>
                 <span className="pill live">live</span>
               </td>

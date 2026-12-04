@@ -399,3 +399,57 @@ test("repeated launch failures park the workstream instead of retrying forever",
     cleanup();
   }
 });
+
+const failedGate = (status) => ({
+  status,
+  headSha: "a".repeat(40),
+  results: [{ name: "test", command: "npm test", exitCode: status === "failed" ? 1 : 127, durationMs: 5, class: status === "failed" ? "defect" : "environment", tail: "AssertionError: expected 2" }],
+});
+
+test("P2 gate: failed checks record evidence once, retry with the failing output, and dispatch no reviewer", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const { ws } = approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const launch = store.claimRemoteLaunch("mac-1");
+    const result = { ok: false, code: "verification_failed", message: "test: checks fail", verification: failedGate("failed"), runRef: "run_1" };
+    store.completeRemoteLaunch(launch.id, result, { workerId: "mac-1" });
+    assert.equal(store.getWorkstream(ws.id).state, "ready", "returns to implementation, not to a reviewer");
+    const v = store.latestVerification(ws.id);
+    assert.equal(v.status, "failed");
+    assert.equal(v.headSha, "a".repeat(40));
+    // A retried complete for the same launch must not add a second evidence row.
+    try {
+      store.completeRemoteLaunch(launch.id, result, { workerId: "mac-1" });
+    } catch {
+      /* already completed */
+    }
+    assert.equal(store.listEventsByType("verification").length, 1);
+
+    await scheduler.tick({ holder: "test" });
+    const next = store.claimRemoteLaunch("mac-1");
+    assert.match(next.intent.prompt, /FIXUP: the previous attempt's changes[\s\S]*npm test \(exit 1\)[\s\S]*AssertionError/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("P2 gate: environment failure parks for a human instead of another agent run", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const { ws } = approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const launch = store.claimRemoteLaunch("mac-1");
+    store.completeRemoteLaunch(launch.id, { ok: false, code: "verification_env", message: "test: environment problem", verification: failedGate("env_failed") }, { workerId: "mac-1" });
+    assert.equal(store.getWorkstream(ws.id).state, "waiting_human");
+    const m = store.engineeringIntelligence();
+    assert.equal(m.verification.env_failed, 1);
+    assert.ok(m.repeatReasons.some((r) => r.key === "environment"));
+  } finally {
+    cleanup();
+  }
+});

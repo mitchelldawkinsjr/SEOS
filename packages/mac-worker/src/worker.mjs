@@ -194,6 +194,13 @@ async function pollV2() {
         result = { ...result, ok: false, code: "unresolved_conflicts", message: `merge conflicts left in: ${left.join(", ")}` };
       }
     }
+    // Gate failed: keep the work on the remote branch for the next attempt, but open no PR
+    // (no PR → no reviewer is dispatched for failing code).
+    if (result.code === "verification_failed" && result.cwd) {
+      if (!commitAndPushBranch(result.cwd, branch, `seos(${wsKey}): agent changes (${launch.id})`)) {
+        console.warn("Branch push failed for", branch);
+      }
+    }
     // Implementer: push branch, open draft PR + bind on control plane.
     if (result.ok && (intent.role || "implementer") !== "reviewer") {
       try {

@@ -1,0 +1,147 @@
+/**
+ * P2 deterministic pre-review gate (No LLM). Runs the repository's verification profile
+ * against the implementer's worktree before any reviewer is dispatched.
+ *
+ * Profile: `.seos/verify.json` on the BASE branch (never the agent's copy, so an agent cannot
+ * weaken its own gate):
+ *   { "schema_version": 1, "commands": [
+ *       { "name": "deps", "run": "npm ci --prefer-offline", "setup": true },
+ *       { "name": "test", "run": "npm test", "timeout_s": 600 } ] }
+ * Worktrees start without installed dependencies; a `setup` step failing is an environment
+ * problem, never a defect in the change.
+ * No profile → status "not_configured": existing behavior, recorded so it shows as unknown.
+ */
+import { execFileSync, spawn } from "node:child_process";
+
+const ENV_ALLOW = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL", "NVM_DIR", "VOLTA_HOME"];
+const TAIL = 4000;
+
+/** Read the profile from the base branch. Returns null when the repo has none. */
+export function loadVerifyProfile(worktree, base = "main") {
+  for (const ref of [`origin/${base}`, base]) {
+    try {
+      const raw = execFileSync("git", ["show", `${ref}:.seos/verify.json`], {
+        cwd: worktree,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const p = JSON.parse(raw);
+      const commands = (Array.isArray(p?.commands) ? p.commands : [])
+        .filter((c) => c && typeof c.run === "string" && c.run.trim())
+        .map((c) => ({
+          name: String(c.name || c.run).slice(0, 80),
+          run: c.run,
+          timeoutMs: Math.min(Math.max(Number(c.timeout_s) || 600, 1), 3600) * 1000,
+          setup: c.setup === true,
+        }));
+      return { commands, invalid: p?.schema_version !== 1 || !commands.length };
+    } catch {
+      /* try next ref */
+    }
+  }
+  return null;
+}
+
+/**
+ * Environment problem (tool missing, not executable, timed out, could not start) vs. a defect
+ * in the change. Environment failures must not trigger another agent run or model escalation.
+ */
+export function classifyExit({ status, signal, error, timedOut }) {
+  if (timedOut || error || signal || status === 126 || status === 127) return "environment";
+  return status === 0 ? "passed" : "defect";
+}
+
+/** Minimal env: no tokens, keys or credentials reach repository commands. */
+export function gateEnv(env = process.env) {
+  const out = { CI: "1", SEOS_VERIFY: "1" };
+  for (const k of ENV_ALLOW) if (env[k] != null) out[k] = env[k];
+  return out;
+}
+
+/**
+ * @returns {{ status: "passed"|"failed"|"env_failed"|"not_configured", headSha: string|null,
+ *   results: Array<{ name, command, exitCode, durationMs, class, tail }> }}
+ */
+/**
+ * Async on purpose: a synchronous spawn would block the event loop for the whole run, stopping
+ * the worker's heartbeat timer so the plane could reclaim the launch mid-gate.
+ */
+function runCommand(command, { cwd, env, timeoutMs }) {
+  return new Promise((resolve) => {
+    let out = "";
+    let timedOut = false;
+    const keep = (d) => {
+      out = (out + d).slice(-64 * 1024);
+    };
+    let child;
+    try {
+      child = spawn("/bin/sh", ["-c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    } catch (error) {
+      resolve({ status: null, signal: null, error, timedOut, out: "" });
+      return;
+    }
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        process.kill(-child.pid, "SIGKILL"); // whole process group: test runners spawn children
+      } catch {
+        child.kill("SIGKILL");
+      }
+    }, timeoutMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      resolve({ status: null, signal: null, error, timedOut, out });
+    });
+    child.on("close", (status, signal) => {
+      clearTimeout(timer);
+      resolve({ status, signal: timedOut ? null : signal, error: null, timedOut, out });
+    });
+  });
+}
+
+export async function runVerification(worktree, { base = "main", env = process.env } = {}) {
+  let headSha = null;
+  try {
+    headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8" }).trim();
+  } catch {
+    /* no commit yet */
+  }
+  const profile = loadVerifyProfile(worktree, base);
+  if (!profile) return { status: "not_configured", headSha, results: [] };
+  if (profile.invalid) {
+    // A broken profile is missing infrastructure, never a pass.
+    return {
+      status: "env_failed",
+      headSha,
+      results: [{ name: "profile", command: ".seos/verify.json", exitCode: null, durationMs: 0, class: "environment", tail: "verify.json needs schema_version 1 and at least one command" }],
+    };
+  }
+  const results = [];
+  for (const c of profile.commands) {
+    const t0 = Date.now();
+    const r = await runCommand(c.run, { cwd: worktree, env: gateEnv(env), timeoutMs: c.timeoutMs });
+    const timedOut = r.timedOut;
+    let cls = classifyExit({ status: r.status, signal: r.signal, error: r.error, timedOut });
+    if (c.setup && cls === "defect") cls = "environment";
+    const out = `${r.out}${r.error ? `\n${r.error.message}` : ""}${timedOut ? `\ntimed out after ${c.timeoutMs / 1000}s` : ""}`;
+    results.push({ name: c.name, command: c.run, exitCode: r.status ?? null, durationMs: Date.now() - t0, class: cls, tail: out.slice(-TAIL) });
+    if (cls === "environment") break; // later commands would fail the same way
+  }
+  const status = results.some((r) => r.class === "environment")
+    ? "env_failed"
+    : results.some((r) => r.class === "defect")
+      ? "failed"
+      : "passed";
+  return { status, headSha, results };
+}
+
+/** Fix-up prompt for the same implementer: only the failing commands and their output. */
+export function verificationFixPrompt(v) {
+  const failed = v.results.filter((r) => r.class === "defect");
+  return [
+    "VERIFICATION FAILED: the repository's required checks fail on your change. Fix the code (not the checks), commit, and stay within scope.",
+    ...failed.map((r) => `\n$ ${r.command}  (exit ${r.exitCode})\n${r.tail.slice(-2000)}`),
+  ].join("\n");
+}

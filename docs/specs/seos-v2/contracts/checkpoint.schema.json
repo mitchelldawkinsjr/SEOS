@@ -106,6 +106,62 @@
     "createdAt": {
       "type": "string",
       "format": "date-time"
+    },
+    "attemptId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "provider": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "providerSessionId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "worktree": {
+      "type": "string",
+      "minLength": 1
+    },
+    "contractVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "completedCriteria": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^AC-[0-9]{3,}$"
+      }
+    },
+    "remainingCriteria": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^AC-[0-9]{3,}$"
+      }
+    },
+    "openFindings": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^F-[0-9]{3,}$"
+      }
+    },
+    "contextManifestId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "resumeStrategy": {
+      "enum": [
+        "existing_session",
+        "recovery_handoff",
+        "fresh"
+      ]
     }
   },
   "required": [
@@ -129,5 +185,6 @@
     "unackedEventIds",
     "nextAction",
     "createdAt"
-  ]
+  ],
+  "description": "Session checkpoint. Optional P4 recovery fields (attemptId \u2026 resumeStrategy) let a resumed or escalated agent continue without rediscovering completed work."
 }

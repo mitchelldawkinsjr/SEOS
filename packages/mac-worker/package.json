@@ -15,7 +15,8 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@seos/core": "file:../core"
+    "@seos/core": "file:../core",
+    "@seos/execution-contracts": "*"
   },
   "files": [
     "src",

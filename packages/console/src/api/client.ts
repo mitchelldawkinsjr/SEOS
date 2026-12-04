@@ -103,6 +103,21 @@ export type PlanStream = {
   scopeGlobs: string[];
   reviewsKey?: string;
 };
+export type EngineeringIntelligence = {
+  implementerStreams: number;
+  acceptedStreams: number;
+  reviewedStreams: number;
+  firstPassAcceptance: number | null;
+  attemptsPerStream: number | null;
+  repeatedBlockerRate: number | null;
+  verification: { passed: number; failed: number; env_failed: number; not_configured: number; compliance: number | null };
+  cacheHitRate: number | null;
+  sessionReuse: number | null;
+  repeatReasons: { key: string; label: string; count: number; share: number | null }[];
+  acceptedPerHundredUsdApiEquivalent: number | null;
+  estimatedApiEquivalentMicros: number | null;
+  asOf?: string;
+};
 export type Milestone = {
   id: string;
   title: string;
@@ -302,6 +317,8 @@ export const api = {
     const res = await request<unknown>("/v1/usage");
     return { data: normalizeUsage(res.data) as UsageResponse, fetchedAt: res.fetchedAt };
   },
+  /** P7 efficiency metrics; null fields are unknown (not instrumented or no data), never zero. */
+  getIntelligence: () => request<EngineeringIntelligence>("/v1/intelligence"),
   getBudgets: async () => {
     const res = await request<unknown>("/v1/budgets");
     return { data: normalizeBudgets(res.data) as BudgetsResponse, fetchedAt: res.fetchedAt };

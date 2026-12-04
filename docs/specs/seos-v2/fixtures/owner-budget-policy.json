@@ -103,7 +103,44 @@
     {
       "role": "Implementation and review",
       "preferredModel": "Sonnet 5.5",
-      "provider": "Claude Pro"
+      "provider": "Claude Pro",
+      "notes": "Legacy name for Complex reviewer; kept for adapter roleHints."
+    },
+    {
+      "role": "Routine reviewer",
+      "preferredModel": "GPT-6.2 Sol",
+      "provider": "ChatGPT Plus",
+      "notes": "Structured independent reviews (default for reviewer streams)."
+    },
+    {
+      "role": "Complex reviewer",
+      "preferredModel": "Sonnet 5.5",
+      "provider": "Claude Pro",
+      "notes": "High-risk verification: streams that own acceptance criteria or scaffold a new app. SEOS_V2_REVIEWER_FALLBACK applies here."
+    },
+    {
+      "role": "Routine implementation",
+      "preferredModel": "DeepSeek Flash",
+      "provider": "OpenCode Go",
+      "notes": "Simple, well-defined changes (doc/contract-deliverable streams)."
+    },
+    {
+      "role": "Verification runner",
+      "preferredModel": "No LLM",
+      "provider": "none",
+      "notes": "Build, lint, tests and policy checks from the repo's .seos/verify.json, run by the worker before review."
+    },
+    {
+      "role": "Dispatch engine",
+      "preferredModel": "No LLM",
+      "provider": "none",
+      "notes": "State transitions, routing and budget enforcement in the control plane."
+    },
+    {
+      "role": "Learning analyst",
+      "preferredModel": "GPT-6.2 Sol",
+      "provider": "ChatGPT Plus",
+      "notes": "Periodic historical outcome analysis (DeepSeek Flash for bulk passes)."
     },
     {
       "role": "Complex autonomous workstreams",

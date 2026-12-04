@@ -27,5 +27,5 @@ test("planContext gives the full bullet and only that milestone's section", () =
   // Older plans without `task`: matched back from the truncated title.
   assert.equal(planContext(storeWith([{ key: "N" }]), ws, { objective: OBJ }).task, full);
   // No plan: nothing invented.
-  assert.deepEqual(planContext({}, ws, { objective: OBJ }), { task: null, brief: null, milestone: null, deliverable: null, acceptance: [] });
+  assert.deepEqual(planContext({}, ws, { objective: OBJ }), { task: null, brief: null, milestone: null, deliverable: null, acceptance: [], tier: null });
 });

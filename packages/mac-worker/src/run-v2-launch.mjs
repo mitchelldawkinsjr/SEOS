@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { runVerification, verificationFixPrompt } from "./verify.mjs";
+import { validateReviewResult } from "@seos/execution-contracts";
 
 function parseRepoMap(env) {
   const out = [];
@@ -150,14 +152,32 @@ export function branchHasWork(worktree, base = "main") {
   return n === null ? true : Number(n) > 0;
 }
 
-/** Commit anything the agent left uncommitted, then push. Never pushes conflict markers. */
-export function commitAndPushBranch(worktree, branch, message) {
+/** Commit whatever the agent left (no push), so verification evidence names a real commit. Never commits conflict markers. */
+export function commitLocal(worktree, message) {
   if (leftoverConflicts(worktree).length) return false;
   if (tryGit(worktree, ["status", "--porcelain"])) {
     tryGit(worktree, ["add", "-A"]);
     tryGit(worktree, ["commit", "--quiet", "-m", message]);
   }
+  return true;
+}
+
+/** Commit anything the agent left uncommitted, then push. Never pushes conflict markers. */
+export function commitAndPushBranch(worktree, branch, message) {
+  if (!commitLocal(worktree, message)) return false;
   return tryGit(worktree, ["push", "--quiet", "-u", "origin", branch]) !== null;
+}
+
+/** Add two usage records; a field unknown in either run stays unknown (null), never 0. */
+export function sumUsage(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  const out = { ...a };
+  for (const k of ["inputTotal", "uncachedInput", "cacheRead", "cacheWrite", "output", "reasoning", "reportedCostMicros", "actualChargeMicros"]) {
+    if (!(k in a) && !(k in b)) continue;
+    out[k] = a[k] == null || b[k] == null ? null : Number(a[k]) + Number(b[k]);
+  }
+  return out;
 }
 
 /**
@@ -185,10 +205,15 @@ export function prepareReviewWorktree(repoCwd, name, targetBranch, env = process
   return { path, headSha: git(path, ["rev-parse", "HEAD"]) };
 }
 
-/** Reviewer verdict file written by the agent; null when missing or malformed. */
-export function readReviewVerdict(worktree) {
+/**
+ * Reviewer verdict file written by the agent; null when missing or malformed.
+ * schema_version 1 (P3 structured review) is validated against the PR head and the stream's
+ * acceptance criteria; an invalid structured result is never an approval.
+ */
+export function readReviewVerdict(worktree, { headSha = null, criteria = [] } = {}) {
   try {
     const raw = JSON.parse(readFileSync(join(worktree, ".seos", "review.json"), "utf8"));
+    if (raw?.schema_version === 1) return structuredVerdict(raw, { headSha, criteria });
     const verdict = String(raw?.verdict || "").toLowerCase().replace(/[\s-]+/g, "_");
     if (!["approve", "request_changes"].includes(verdict)) return null;
     return {
@@ -205,6 +230,42 @@ export function readReviewVerdict(worktree) {
   } catch {
     return null;
   }
+}
+
+function structuredVerdict(raw, { headSha, criteria }) {
+  const errors = validateReviewResult(raw, { headSha, criteria });
+  if (errors.length) return { invalid: errors };
+  const findings = (raw.findings || []).slice(0, 50).map((f) => ({
+    id: f.id,
+    path: f.path ? String(f.path) : null,
+    line: Number.isFinite(Number(f.line)) ? Number(f.line) : null,
+    severity: f.severity,
+    blocking: f.blocking === true,
+    criterion: f.criterion || null,
+    basis: f.basis || null,
+    issue: String(f.problem || "").slice(0, 1000),
+    fix: f.expected ? String(f.expected).slice(0, 1000) : null,
+    verification: f.verification ? String(f.verification).slice(0, 500) : null,
+    status: f.status || "open",
+  }));
+  const blocking = findings.filter((f) => f.blocking && !["verified", "invalidated", "deferred"].includes(f.status));
+  // Optional suggestions alone never hold a compliant stream back.
+  const failedCriteria = (raw.criteria || []).filter((c) => c.status !== "passed");
+  const verdict =
+    raw.verdict === "changes_requested" && !blocking.length && !failedCriteria.length ? "approve" : raw.verdict === "approve" ? "approve" : "request_changes";
+  return {
+    verdict,
+    summary: String(raw.summary || "").slice(0, 4000),
+    findings,
+    structured: {
+      schemaVersion: 1,
+      reviewedCommit: raw.reviewed_commit,
+      contractVersion: raw.contract_version ?? null,
+      coverageComplete: raw.coverage_complete,
+      criteria: (raw.criteria || []).map((c) => ({ id: c.id, status: c.status })),
+      suggestions: (raw.non_blocking_suggestions || []).slice(0, 20).map(String),
+    },
+  };
 }
 
 /**
@@ -304,24 +365,69 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
   }
   let review;
   if (reviewer) {
-    const v = readReviewVerdict(intent.cwd);
-    if (!v) {
+    const v = readReviewVerdict(intent.cwd, { headSha, criteria: target.acceptance || [] });
+    if (!v || v.invalid) {
       return {
         ok: false,
         code: "no_verdict",
-        message: "reviewer did not write a valid .seos/review.json",
+        message: v?.invalid
+          ? `reviewer wrote an invalid structured review (not an approval): ${v.invalid.slice(0, 5).join("; ")}`
+          : "reviewer did not write a valid .seos/review.json",
         ...where,
       };
     }
     review = { ...v, headSha, prRef: target.prRef, targetWorkstreamId: target.workstreamId };
   }
+  // P2 gate (No LLM): repo checks must pass before a PR is opened and a reviewer dispatched.
+  let usage = started.usage || null;
+  let verification = null;
+  const base = intent.baseBranch || "main";
+  // Skip when the run changed nothing (nothing to verify) or left conflict markers (the worker
+  // reports unresolved_conflicts, which is the clearer failure).
+  const msg = `seos(${intent.workstreamKey || "ws"}): agent changes (${launch.id})`;
+  const gate =
+    !reviewer &&
+    env.SEOS_V2_VERIFY !== "0" &&
+    !leftoverConflicts(intent.cwd).length &&
+    commitLocal(intent.cwd, msg) &&
+    branchHasWork(intent.cwd, base);
+  if (gate) {
+    verification = await runVerification(intent.cwd, { base, env });
+    const retries = Math.max(0, Number(env.SEOS_V2_VERIFY_RETRIES ?? 1));
+    for (let i = 0; verification.status === "failed" && i < retries; i += 1) {
+      onLog?.({ kind: "status", text: `verification failed · fixing in this run (${i + 1}/${retries})` });
+      const again = await adapter.start(
+        { ...intent, prompt: `${verificationFixPrompt(verification)}\n\n---\nOriginal task:\n${intent.prompt || ""}` },
+        `${launch.correlationId}:verify${i + 1}`
+      );
+      if (!again || again.ok === false) break;
+      usage = sumUsage(usage, again.usage || null);
+      commitLocal(intent.cwd, `${msg} — verification fix ${i + 1}`);
+      verification = await runVerification(intent.cwd, { base, env });
+    }
+    onLog?.({ kind: "status", text: `verification ${verification.status}` });
+    if (verification.status === "failed" || verification.status === "env_failed") {
+      const bad = verification.results.find((r) => r.class !== "passed");
+      return {
+        ok: false,
+        code: verification.status === "failed" ? "verification_failed" : "verification_env",
+        message: `${bad?.name || "verification"}: ${verification.status === "failed" ? "checks fail" : "environment problem"} (${bad?.command || ""}, exit ${bad?.exitCode ?? "?"})`,
+        verification,
+        runRef: started.runRef,
+        model: started.model || null,
+        usage,
+        ...where,
+      };
+    }
+  }
   return {
     ok: true,
     ...(review ? { review } : {}),
+    ...(verification ? { verification } : {}),
     runRef: started.runRef,
     sessionRef: started.sessionRef || null,
     model: started.model || null,
-    usage: started.usage || null,
+    usage,
     // OpenCode/Claude/Codex one-shot runs are terminal; omit only if adapter keeps a live session.
     state: started.state || "terminal",
     finished: started.state === "terminal" || started.state == null,
