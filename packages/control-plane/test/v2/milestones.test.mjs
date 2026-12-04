@@ -8,7 +8,8 @@ import { createBoardSync } from "../../src/v2/board-sync.mjs";
 import { milestoneStatus, seedPlanFromEpic } from "../../src/v2/seed-plan.mjs";
 import { createMockGithubAdapter } from "@seos/github-adapter";
 
-const OBJECTIVE = `## Workstreams
+const OBJECTIVE = `Scope: apps/**
+## Workstreams
 ### M0 — Contracts
 - [x] Write contracts
 ### M1 — Lead platform
@@ -55,6 +56,12 @@ test("milestone status walks not_started → draft → running → done, and fla
       store.markMerged(w.id, { actor: "owner" });
     }
     s = status();
+    assert.equal(s.milestones[1].status, "merged_unaccepted", "merged PRs are not acceptance");
+    assert.deepEqual(s.milestones[1].progress.unaccepted, ["Acceptance: it works"]);
+    assert.equal(s.milestones[2].next, undefined, "the next milestone is not offered until M1 is accepted");
+
+    store.refreshEpicFromIssue(epic.id, { objective: OBJECTIVE.replace("- [ ] Acceptance: it works", "- [x] Acceptance: it works") });
+    s = status();
     assert.equal(s.milestones[1].status, "done");
     assert.equal(s.milestones[2].next, true);
   } finally {
@@ -89,9 +96,38 @@ test("a merge found by board-sync polling triggers the milestone hook", async ()
     github.setPullRequestState("https://github.com/o/r/pull/2", { state: "closed", merged: true });
     await sync.runOnce();
     assert.deepEqual(calls, [], "wiring stream still open");
+    // The owner ticks M1's acceptance line, so the last merge completes the milestone.
+    store.refreshEpicFromIssue(epic.id, { objective: OBJECTIVE.replace("- [ ] Acceptance: it works", "- [x] Acceptance: it works") });
     github.setPullRequestState("https://github.com/o/r/pull/3", { state: "closed", merged: true });
     await sync.runOnce();
     assert.deepEqual(calls, ["M1"]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("all PRs merged with an unticked acceptance line never rolls forward", async () => {
+  const { store, epic, cleanup } = setup();
+  const github = createMockGithubAdapter();
+  const calls = [];
+  const sync = createBoardSync({
+    store, github, enabled: true, log: { log() {}, error() {} },
+    onMerged: async (r) => calls.push(r.milestoneComplete.milestone),
+  });
+  try {
+    store.proposePlan(epic.id, seedPlanFromEpic(store.getEpic(epic.id), { milestone: "M1", includeReviewers: false }));
+    store.approvePlan(epic.id, { actor: "owner" });
+    const impl = store.listWorkstreams({ epicId: epic.id });
+    impl.forEach((w, i) => {
+      store.bindWorkstreamGithub(w.id, { prRef: `https://github.com/o/r/pull/${i + 1}` });
+      store.finishTerminalAttempt(w.id, { runRef: `r${i}` });
+    });
+    for (let i = 1; i <= impl.length; i += 1) {
+      github.setPullRequestState(`https://github.com/o/r/pull/${i}`, { state: "closed", merged: true });
+      await sync.runOnce();
+    }
+    assert.ok(store.listWorkstreams({ epicId: epic.id }).every((w) => w.state === "merged"));
+    assert.deepEqual(calls, [], "merged is not accepted");
   } finally {
     cleanup();
   }

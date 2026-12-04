@@ -1019,11 +1019,17 @@ async function maybeRollForwardMilestone(store, github, mergeResult) {
 
   const usedKeys = store.listUsedWorkstreamKeys(resolvedEpicId);
   const lastSeeded = mc.milestone || store.getLatestApprovedSeed(resolvedEpicId)?.milestone;
-  const nextPlan = seedPlanFromEpic(epic, {
-    usedKeys,
-    lastSeeded,
-    includeReviewers: true,
-  });
+  let nextPlan;
+  try {
+    nextPlan = seedPlanFromEpic(epic, {
+      usedKeys,
+      lastSeeded,
+      includeReviewers: true,
+    });
+  } catch (err) {
+    // E_NO_RUNTIME_SCOPE: the owner must declare where the next milestone's code lives.
+    return { rolled: false, reason: err.code || "seed_failed", message: err.message };
+  }
   if (!nextPlan?.seed?.milestone || nextPlan.seed.milestone === lastSeeded) {
     return {
       rolled: false,
