@@ -617,13 +617,18 @@ export function escalationFor(history = [], role = "", env = process.env) {
   return { level: 0, parks };
 }
 
-/** One step up for implementers: DeepSeek Flash → GLM 5.3 → Sonnet 5.5. Other roles unchanged. */
+/**
+ * One step up for implementers: DeepSeek Flash → GLM 5.3 → the complex model (Sonnet 5.5, or the
+ * SEOS_V2_REVIEWER_FALLBACK stand-in while Claude is exhausted). Other roles unchanged.
+ */
 export function escalateIntent(intent) {
   if (intent.label === "DeepSeek Flash" && /implementation|coordinator/i.test(intent.role)) {
     return { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go", escalated: true };
   }
   if (intent.role === "Daily implementation") {
-    return { role: "Complex implementation", label: "Sonnet 5.5", provider: "Claude Pro", escalated: true };
+    const strong = reviewerMatrixIntent();
+    if (strong.label === intent.label) return intent; // fallback is the same model: nothing stronger available
+    return { role: "Complex implementation", label: strong.label, provider: strong.provider, escalated: true };
   }
   return intent;
 }

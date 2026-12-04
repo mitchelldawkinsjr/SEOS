@@ -31,6 +31,16 @@ test("P5: escalation path DeepSeek Flash → GLM 5.3 → Sonnet 5.5; reviewers u
   assert.equal(escalateIntent(daily).label, "Sonnet 5.5");
   const rev = mapRoleToMatrixIntent("reviewer");
   assert.equal(escalateIntent(rev), rev);
+  const prev = process.env.SEOS_V2_REVIEWER_FALLBACK;
+  try {
+    process.env.SEOS_V2_REVIEWER_FALLBACK = "codex"; // Claude exhausted: escalate to the stand-in
+    assert.equal(escalateIntent(daily).label, "GPT-6.2 Sol");
+    process.env.SEOS_V2_REVIEWER_FALLBACK = "glm";
+    assert.equal(escalateIntent(daily), daily, "no stronger model available");
+  } finally {
+    if (prev === undefined) delete process.env.SEOS_V2_REVIEWER_FALLBACK;
+    else process.env.SEOS_V2_REVIEWER_FALLBACK = prev;
+  }
 });
 
 function storeStub({ session = null, verification = null, rules = [], entry = {} } = {}) {

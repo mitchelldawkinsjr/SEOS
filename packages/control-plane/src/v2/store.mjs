@@ -2141,39 +2141,43 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      * epic + plan that adds the check to the repository; the owner still approves that plan.
      */
     decideLesson(id, { decision, actor = "owner" }) {
-      const row = db.prepare("SELECT * FROM lessons WHERE id = ? AND org_id = ?").get(id, orgId);
-      if (!row) throw Object.assign(new Error("lesson not found"), { status: 404 });
-      const kind = { approve: "approved_rule", retire: "retired_rule" }[decision];
-      if (!kind) throw Object.assign(new Error("decision must be approve or retire"), { status: 400 });
-      const proposalId = row.kind === "proposal" ? row.id : parseJson(row.evidence_json, {}).proposalId;
-      if (!proposalId) throw Object.assign(new Error("not a proposal or rule"), { status: 400 });
-      const proposal = db.prepare("SELECT * FROM lessons WHERE id = ?").get(proposalId);
-      const evidence = parseJson(proposal.evidence_json, {});
-      const last = db
-        .prepare(
-          `SELECT * FROM lessons WHERE org_id = ? AND kind IN ('approved_rule','retired_rule')
-           AND json_extract(evidence_json, '$.proposalId') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
-        )
-        .get(orgId, proposalId);
-      if (last?.kind === kind) {
-        // Same decision again (double click, retry): no second rule or check epic.
-        return { id: last.id, kind, summary: last.summary, createdAt: last.created_at, checkEpicId: parseJson(last.evidence_json, {}).checkEpicId || null, duplicate: true };
-      }
-      let checkEpicId = null;
-      if (decision === "approve" && evidence.target === "repository" && evidence.repo) {
-        const plan = checkPlan(evidence);
-        const epic = this.createEpic({ title: proposal.summary.slice(0, 120), objective: plan.objective, repoFullName: evidence.repo });
-        this.proposePlan(epic.id, plan, "learning-analyst");
-        checkEpicId = epic.id;
-      }
-      const lesson = insertLesson(db, {
-        orgId,
-        kind,
-        summary: proposal.summary,
-        evidence: { ...evidence, proposalId, decidedBy: actor, ...(checkEpicId ? { checkEpicId } : {}) },
-        ruleVersion: now().slice(0, 10),
+      // One transaction: an approval never leaves a check epic without its decision row.
+      return withTransaction(db, () => {
+        const row = db.prepare("SELECT * FROM lessons WHERE id = ? AND org_id = ?").get(id, orgId);
+        if (!row) throw Object.assign(new Error("lesson not found"), { status: 404 });
+        const kind = { approve: "approved_rule", retire: "retired_rule" }[decision];
+        if (!kind) throw Object.assign(new Error("decision must be approve or retire"), { status: 400 });
+        const proposalId = row.kind === "proposal" ? row.id : parseJson(row.evidence_json, {}).proposalId;
+        if (!proposalId) throw Object.assign(new Error("not a proposal or rule"), { status: 400 });
+        const proposal = db.prepare("SELECT * FROM lessons WHERE id = ?").get(proposalId);
+        const evidence = parseJson(proposal.evidence_json, {});
+        const last = db
+          .prepare(
+            `SELECT * FROM lessons WHERE org_id = ? AND kind IN ('approved_rule','retired_rule')
+             AND json_extract(evidence_json, '$.proposalId') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
+          )
+          .get(orgId, proposalId);
+        if (last?.kind === kind) {
+          // Same decision again (double click, retry): no second rule or check epic.
+          return { id: last.id, kind, summary: last.summary, createdAt: last.created_at, checkEpicId: parseJson(last.evidence_json, {}).checkEpicId || null, duplicate: true };
+        }
+        let checkEpicId = null;
+        if (decision === "approve" && evidence.target === "repository" && evidence.repo) {
+          const plan = checkPlan(evidence);
+          const epic = this.createEpic({ title: proposal.summary.slice(0, 120), objective: plan.objective, repoFullName: evidence.repo });
+          this.proposePlan(epic.id, plan, "learning-analyst");
+          checkEpicId = epic.id;
+        }
+        const lesson = insertLesson(db, {
+          orgId,
+          kind,
+          summary: proposal.summary,
+          evidence: { ...evidence, proposalId, decidedBy: actor, ...(checkEpicId ? { checkEpicId } : {}) },
+          ruleVersion: now().slice(0, 10),
+        });
+        return { ...lesson, checkEpicId };
+    
       });
-      return { ...lesson, checkEpicId };
     },
 
     /**
