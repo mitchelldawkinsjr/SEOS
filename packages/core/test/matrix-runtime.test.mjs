@@ -60,9 +60,13 @@ describe("mapRoleToMatrixIntent", () => {
     assert.equal(a.label, "Ergo");
     assert.equal(a.provider, "Amazon Bedrock");
   });
-  it("maps reviewer to Sonnet and implementer to GLM", () => {
-    assert.equal(mapRoleToMatrixIntent("reviewer").label, "Sonnet 5.5");
+  it("routine reviews go to Sol, complex reviews to Sonnet; implementers to GLM unless routine", () => {
+    assert.equal(mapRoleToMatrixIntent("reviewer").label, "GPT-6.2 Sol");
+    assert.equal(mapRoleToMatrixIntent("reviewer", { tier: "complex" }).label, "Sonnet 5.5");
+    assert.equal(mapRoleToMatrixIntent("complex-reviewer").label, "Sonnet 5.5");
     assert.equal(mapRoleToMatrixIntent("implementer").label, "GLM 5.3");
+    assert.equal(mapRoleToMatrixIntent("implementer", { tier: "routine" }).label, "DeepSeek Flash");
+    assert.equal(mapRoleToMatrixIntent("learning-analyst").label, "GPT-6.2 Sol");
   });
   it("SEOS_V2_REVIEWER_FALLBACK=codex routes reviewer to Sol", () => {
     const prev = process.env.SEOS_V2_REVIEWER_FALLBACK;
@@ -71,7 +75,7 @@ describe("mapRoleToMatrixIntent", () => {
       const a = reviewerMatrixIntent();
       assert.equal(a.label, "GPT-6.2 Sol");
       assert.equal(a.provider, "ChatGPT Plus");
-      assert.equal(mapRoleToMatrixIntent("reviewer").label, "GPT-6.2 Sol");
+      assert.equal(mapRoleToMatrixIntent("reviewer", { tier: "complex" }).label, "GPT-6.2 Sol");
     } finally {
       if (prev === undefined) delete process.env.SEOS_V2_REVIEWER_FALLBACK;
       else process.env.SEOS_V2_REVIEWER_FALLBACK = prev;
@@ -82,7 +86,7 @@ describe("mapRoleToMatrixIntent", () => {
     const prev = process.env.SEOS_V2_REVIEWER_FALLBACK;
     process.env.SEOS_V2_REVIEWER_FALLBACK = "opencode";
     try {
-      const a = mapRoleToMatrixIntent("reviewer");
+      const a = mapRoleToMatrixIntent("reviewer", { tier: "complex" });
       assert.equal(a.label, "GLM 5.3");
       assert.equal(a.provider, "OpenCode Go");
     } finally {

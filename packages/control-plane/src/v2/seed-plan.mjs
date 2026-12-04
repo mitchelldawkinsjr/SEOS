@@ -306,6 +306,7 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
             : b, // full bullet: the title is truncated for display only
           role: i === 0 && milestoneId === "M0" ? "researcher" : "implementer",
           deliverable: rt.length ? "runtime" : "docs",
+          ...(rt.length ? {} : { tier: "routine" }), // matrix: well-defined doc/contract work → DeepSeek Flash
           scopeGlobs: shared ? area : [...new Set([...scopes, ...(rt.length ? runtimeRootsFor(b, roots).map((r) => `${r}/**`) : [])])],
           milestone: milestoneId,
         };
@@ -369,6 +370,8 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
           key: rKey,
           title: truncate(`Review ${impl.key}: ${impl.title}`, 96),
           role: "reviewer",
+          // Matrix: routine reviews go to Sol; proving acceptance or a new app skeleton is complex (Sonnet).
+          tier: impl.acceptance?.length || impl.deliverable === "scaffold" ? "complex" : "routine",
           scopeGlobs: [...impl.scopeGlobs],
           milestone: milestoneId,
           reviewsKey: impl.key,

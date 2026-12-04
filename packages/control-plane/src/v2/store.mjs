@@ -18,6 +18,7 @@ import {
 import { reviewAttempt } from "@seos/validation";
 import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
 import { unacceptedCriteria } from "./seed-plan.mjs";
+import { computeIntelligence } from "./intelligence.mjs";
 
 export { restoreV2Db };
 
@@ -1542,6 +1543,26 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return rows.map((r) => parseJson(r.payload_json));
     },
 
+    /** P7 efficiency metrics for this org (optionally one epic), from recorded rows only. */
+    engineeringIntelligence({ epicId = null } = {}) {
+      const byEpic = epicId ? " AND epic_id = ?" : "";
+      const args = epicId ? [orgId, epicId] : [orgId];
+      const workstreams = db.prepare(`SELECT id, role, state FROM workstreams WHERE org_id = ?${byEpic}`).all(...args);
+      const attempts = db
+        .prepare(`SELECT a.workstream_id FROM attempts a JOIN workstreams w ON w.id = a.workstream_id WHERE w.org_id = ?${epicId ? " AND w.epic_id = ?" : ""}`)
+        .all(...args);
+      const events = db
+        .prepare(
+          `SELECT workstream_id, type, sequence, payload_json FROM events
+           WHERE org_id = ?${byEpic} AND type IN ('review_verdict','blocker','verification') ORDER BY created_at, sequence`
+        )
+        .all(...args)
+        .map((e) => ({ ...e, payload: parseJson(e.payload_json, {}) }));
+      // Usage is org-level (deduped on external event id); epic filter does not apply to it.
+      const usage = db.prepare("SELECT payload_json FROM usage_observations WHERE org_id = ?").all(orgId).map((r) => parseJson(r.payload_json, {}));
+      return { orgId, epicId, asOf: now(), ...computeIntelligence({ workstreams, attempts, events, usage: epicId ? [] : usage }) };
+    },
+
     getBudgets() {
       const budget = db.prepare("SELECT * FROM budget_ledger WHERE org_id = ?").get(orgId);
       const owner = ownerBudget
@@ -1986,6 +2007,17 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         .map((r) => ({ id: r.id, createdAt: r.created_at, payload: parseJson(r.payload_json, {}) }));
     },
 
+    /** Latest P2 gate result for a stream (null when it never ran or the repo has no profile). */
+    latestVerification(workstreamId) {
+      const row = db
+        .prepare(
+          `SELECT payload_json FROM events WHERE workstream_id = ? AND type = 'verification'
+           ORDER BY created_at DESC, sequence DESC LIMIT 1`
+        )
+        .get(workstreamId);
+      return row ? parseJson(row.payload_json, null) : null;
+    },
+
     latestReviewVerdict(workstreamId) {
       const row = db
         .prepare(
@@ -2013,6 +2045,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       prRef = null,
       published = null,
       kind = "review", // "conflict": PR went stale against base; never counts toward maxRepairs
+      structured = null, // P3 review result: reviewed commit, per-criterion status, suggestions
       maxRepairs = Number(process.env.SEOS_V2_MAX_REPAIRS || 1),
     } = {}) {
       if (!["approve", "request_changes"].includes(verdict)) {
@@ -2074,6 +2107,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             kind,
             reviewSummary: summary ? String(summary).slice(0, 4000) : null,
             findings: (Array.isArray(findings) ? findings : []).slice(0, 50),
+            ...(structured ? { structured } : {}),
             headSha,
             prRef,
             published,
@@ -2483,6 +2517,37 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }
       }
 
+      if (result?.verification) {
+        // Evidence binds to the commit it ran on; one event per launch (idempotent on retry).
+        const evId = `evt_verify_${row.id}`;
+        if (!db.prepare("SELECT 1 FROM events WHERE epic_id = ? AND id = ?").get(row.epic_id, evId)) {
+          const v = result.verification;
+          appendEvent({
+            id: evId,
+            orgId,
+            epicId: row.epic_id,
+            workstreamId: row.workstream_id,
+            type: "verification",
+            payload: {
+              schemaVersion: 1,
+              summary: `Verification ${v.status}${v.headSha ? ` at ${String(v.headSha).slice(0, 12)}` : ""}`,
+              status: v.status,
+              headSha: v.headSha || null,
+              launchId: row.id,
+              attemptId: row.correlation_id || null,
+              results: (v.results || []).slice(0, 20).map((r) => ({
+                name: r.name,
+                command: r.command,
+                exitCode: r.exitCode ?? null,
+                durationMs: r.durationMs ?? null,
+                class: r.class,
+                tail: String(r.tail || "").slice(-2000),
+              })),
+            },
+          });
+        }
+      }
+
       if (result && result.ok === false) {
         bind = this.failLaunch(correlationId, {
           code: result.code || "launch_failed",
@@ -2491,6 +2556,21 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         db.prepare(
           `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ?`
         ).run(JSON.stringify(result), ts, id);
+        // Environment failures (missing tool, timeout, broken profile): another agent run
+        // or a stronger model cannot fix them, so park for a human instead of retrying.
+        if (String(result.code || "") === "verification_env") {
+          const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(row.workstream_id);
+          if (ws && ws.state === WorkstreamState.ready) {
+            db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(WorkstreamState.waiting_human, ts, ws.id);
+            appendEvent({
+              orgId,
+              epicId: ws.epic_id,
+              workstreamId: ws.id,
+              type: "blocker",
+              payload: { summary: `Verification environment problem; fix the environment, then resume: ${result.message || ""}`, code: "verification_env" },
+            });
+          }
+        }
         // Claude Pro / subscription caps: do not bounce ready→retry until the owner resumes.
         if (String(result.code || "") === "rate_limited") {
           try {
@@ -2569,6 +2649,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
               verdict: v,
               summary: result.review.summary,
               findings: result.review.findings,
+              structured: result.review.structured || null,
               headSha: result.review.headSha,
               prRef: intent.reviewTarget.prRef,
               published: result.review.published || null,

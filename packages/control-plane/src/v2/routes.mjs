@@ -370,6 +370,10 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
       if (req.method === "GET" && pathname === "/v1/usage") {
         return send(res, 200, { observations: store.getUsage() });
       }
+      if (req.method === "GET" && pathname === "/v1/intelligence") {
+        const epicId = new URL(req.url || "/", "http://localhost").searchParams.get("epicId") || null;
+        return send(res, 200, store.engineeringIntelligence({ epicId }));
+      }
       if (req.method === "GET" && pathname === "/v1/budgets") {
         return send(res, 200, store.getBudgets());
       }

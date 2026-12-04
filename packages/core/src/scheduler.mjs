@@ -146,7 +146,7 @@ export function createScheduler({
           continue;
         }
 
-        const matrixIntent = mapRoleToMatrixIntent(ws.role);
+        const matrixIntent = mapRoleToMatrixIntent(ws.role, { tier: planContext(store, ws, null).tier });
         const intent = buildLaunchIntent(store, ws, matrixIntent);
 
         try {
@@ -328,7 +328,11 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const childRef = ws.githubIssueRef || null;
   const isReviewer = String(ws.role || "").toLowerCase() === "reviewer";
   const reviewTarget = isReviewer ? findReviewTarget(store, ws) : null;
-  const fixup = !isReviewer && ws.state === "changes_requested" ? reviewFindings(store, ws) : null;
+  const fixup = isReviewer
+    ? null
+    : ws.state === "changes_requested"
+      ? reviewFindings(store, ws)
+      : verificationFixup(store, ws);
   const basePrompt = isReviewer && reviewTarget?.prRef
     ? reviewerPrompt(ws, reviewTarget, epic, objective, planContext(store, { ...ws, key: reviewTarget.key, title: reviewTarget.title }, epic))
     : ws.prompt ||
@@ -396,6 +400,9 @@ export function findReviewTarget(store, ws) {
       prRef: t.prRef || null,
       branch: t.branch || null,
       scopeGlobs: t.scopeGlobs || [],
+      verification: store.latestVerification?.(t.id) || null,
+      acceptance: (plan?.workstreams || []).find((p) => p.key === key)?.acceptance || [],
+      priorReview: store.latestReviewVerdict?.(t.id) || null,
     };
   } catch {
     return null;
@@ -427,7 +434,7 @@ export function planContext(store, ws, epic) {
           .find((l) => l.startsWith(stem)) || null
       : null;
   }
-  return { task, brief, milestone, deliverable: entry?.deliverable || null, acceptance: entry?.acceptance || [] };
+  return { task, brief, milestone, deliverable: entry?.deliverable || null, acceptance: entry?.acceptance || [], tier: entry?.tier || null };
 }
 
 function milestoneSection(objective, id) {
@@ -460,14 +467,43 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
       ? `This stream owns acceptance criteria ${ctx.acceptance.join(", ")}: request_changes unless the PR shows evidence (commands run, output) for each.`
       : null,
     "",
+    t.verification
+      ? `Pre-review gate: ${t.verification.status} at ${String(t.verification.headSha || "?").slice(0, 12)} (${(t.verification.results || []).map((r) => r.name).join(", ") || "no commands"}). If HEAD differs from that commit, treat the evidence as stale and re-run the checks.`
+      : null,
     "Review the change: run `git diff origin/main...HEAD`, read the changed files, and run the relevant tests/checks if the repo has them.",
     "Check correctness, scope (no files outside the approved scope), tests, and security. Do not edit, commit or push repository files.",
-    "When done, write your verdict as JSON to .seos/review.json (create the folder):",
-    '{"verdict":"approve"|"request_changes","summary":"2-5 sentences","findings":[{"path":"src/x.ts","line":12,"severity":"blocker|major|minor","issue":"what is wrong","fix":"what to change"}]}',
-    'Use "request_changes" only for blocker/major issues that must be fixed before merge; minor notes can go with "approve".',
+    t.priorReview?.findings?.length && t.priorReview.accepted === false
+      ? `TARGETED RE-REVIEW: your previous review requested changes. Check each prior finding first and keep its id (status verified if fixed, reopened if not), then review only what changed since; still raise any new critical defect.\nPrior findings:\n${t.priorReview.findings
+          .slice(0, 30)
+          .map((f) => `- ${f.id || "?"} [${f.severity || "?"}] ${f.path || ""}: ${f.issue || ""}`)
+          .join("\n")}`
+      : null,
+    "When done, write your verdict as JSON to .seos/review.json (create the folder), exactly this structure:",
+    JSON.stringify({
+      schema_version: 1,
+      reviewed_commit: "<full SHA of HEAD you reviewed>",
+      verdict: "approve | changes_requested",
+      coverage_complete: true,
+      summary: "2-5 sentences",
+      criteria: (t.acceptance || []).map((id) => ({ id, status: "passed | failed | not_verified", evidence: "command + result" })),
+      findings: [{ id: "F-001", severity: "P0|P1|P2|P3", blocking: true, criterion: "AC-001 (or omit and set basis)", basis: "defect|security|policy", path: "src/x.ts", line: 12, problem: "what is wrong", expected: "what correct looks like", verification: "how to check the fix", status: "open" }],
+      non_blocking_suggestions: ["optional improvements; these never block"],
+    }),
+    "Blocking findings must trace to an acceptance criterion or a real defect/security/policy issue; style and optional improvements go in non_blocking_suggestions. Approve only if every listed criterion passed and no blocking finding is open.",
   ]
     .filter((l) => l !== null)
     .join("\n");
+}
+
+/** The last attempt failed the repo checks: hand this attempt the failing commands, not a fresh start. */
+function verificationFixup(store, ws) {
+  const v = store.latestVerification?.(ws.id);
+  if (!v || v.status !== "failed") return null;
+  const failed = (v.results || []).filter((r) => r.class === "defect");
+  return [
+    `FIXUP: the previous attempt's changes are on this branch${v.headSha ? ` (${String(v.headSha).slice(0, 12)})` : ""} but fail the repository checks. Fix the code (not the checks) and stay within scope.`,
+    ...failed.map((r) => `$ ${r.command} (exit ${r.exitCode})\n${String(r.tail || "").slice(-1500)}`),
+  ].join("\n");
 }
 
 /** Fixup instructions from the latest rejected review of this implementer stream. */
@@ -493,24 +529,29 @@ function reviewFindings(store, ws) {
  *   - `opencode` | `glm` → GLM 5.3 via OpenCode Go
  * Same `.seos/review.json` contract either way; unset restores Sonnet.
  */
+export function routineReviewerIntent() {
+  return { role: "Routine reviewer", label: "GPT-6.2 Sol", provider: "ChatGPT Plus" };
+}
+
+/** Complex reviewer (Sonnet 5.5) with the existing Claude-exhausted fallbacks. */
 export function reviewerMatrixIntent() {
   const fb = String(process.env.SEOS_V2_REVIEWER_FALLBACK || "").toLowerCase().trim();
   if (fb === "codex" || fb === "sol" || fb === "chatgpt") {
     return {
-      role: "Implementation and review",
+      role: "Complex reviewer",
       label: "GPT-6.2 Sol",
       provider: "ChatGPT Plus",
     };
   }
   if (fb === "opencode" || fb === "glm") {
     return {
-      role: "Implementation and review",
+      role: "Complex reviewer",
       label: "GLM 5.3",
       provider: "OpenCode Go",
     };
   }
   return {
-    role: "Implementation and review",
+    role: "Complex reviewer",
     label: "Sonnet 5.5",
     provider: "Claude Pro",
   };
@@ -524,11 +565,12 @@ export function reviewerMatrixIntent() {
  * stack decisions, architecture recovery after failed agents) — set the role
  * explicitly; SEOS does not auto-classify complexity.
  */
-export function mapRoleToMatrixIntent(role = "") {
+export function mapRoleToMatrixIntent(role = "", { tier = null } = {}) {
   const r = String(role || "").toLowerCase();
   // Prefer exact owner-budget roles when workstream carries them.
+  // Reviews are routine (Sol) unless the plan marks them complex (Sonnet): acceptance owners, scaffolds.
   if (r === "reviewer" || r.includes("reviewer")) {
-    return reviewerMatrixIntent();
+    return tier === "complex" || r.includes("complex") ? reviewerMatrixIntent() : routineReviewerIntent();
   }
   // Complex architect before plain architect / generic complex.
   if (
@@ -562,11 +604,17 @@ export function mapRoleToMatrixIntent(role = "") {
       provider: "Metered API reserve",
     };
   }
+  if (r.includes("learning") || r.includes("analyst")) {
+    return { role: "Learning analyst", label: "GPT-6.2 Sol", provider: "ChatGPT Plus" };
+  }
   if (r.includes("coord") || r.includes("test") || r.includes("doc") || r.includes("research")) {
     return { role: "Coordinator", label: "DeepSeek Flash", provider: "OpenCode Go" };
   }
   if (r.includes("review")) {
-    return reviewerMatrixIntent();
+    return tier === "complex" ? reviewerMatrixIntent() : routineReviewerIntent();
+  }
+  if (tier === "routine" || r.includes("routine")) {
+    return { role: "Routine implementation", label: "DeepSeek Flash", provider: "OpenCode Go" };
   }
   return { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" };
 }
