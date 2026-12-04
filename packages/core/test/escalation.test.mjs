@@ -93,3 +93,9 @@ test("Phase C: runtime intent asks for proof; reviewers get proof links before t
   const rev = buildLaunchIntent(store, { id: "r", key: "R", epicId: "e", role: "reviewer", state: "ready" }, mapRoleToMatrixIntent("reviewer"));
   assert.match(rev.prompt, /PROOF FIRST[\s\S]*FT-inbox: https:\/\/github\.com\/o\/r\/blob\/c{40}\/proof\/screens\/FT-inbox\.png/);
 });
+
+test("Phase D: verification authors get GLM 5.3 and escalate like implementers", () => {
+  const v = mapRoleToMatrixIntent("verification-author");
+  assert.deepEqual([v.role, v.label], ["Verification author", "GLM 5.3"]);
+  assert.equal(escalateIntent(v).role, "Complex implementation");
+});

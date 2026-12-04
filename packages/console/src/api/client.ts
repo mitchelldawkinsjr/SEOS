@@ -128,6 +128,7 @@ export type EngineeringIntelligence = {
   sessionReuse: number | null;
   sessionReuseEligible?: number;
   revertRate?: number | null;
+  verificationTokenShare?: number | null;
   mergedPrs?: number;
   postMergeFixRate?: number | null;
   escalations?: number;

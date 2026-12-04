@@ -632,7 +632,7 @@ export function escalateIntent(intent) {
   if (intent.label === "DeepSeek Flash" && /implementation|coordinator/i.test(intent.role)) {
     return { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go", escalated: true };
   }
-  if (intent.role === "Daily implementation") {
+  if (intent.role === "Daily implementation" || intent.role === "Verification author") {
     const strong = reviewerMatrixIntent();
     if (strong.label === intent.label) return intent; // fallback is the same model: nothing stronger available
     return { role: "Complex implementation", label: strong.label, provider: strong.provider, escalated: true };
@@ -724,6 +724,10 @@ export function mapRoleToMatrixIntent(role = "", { tier = null } = {}) {
   }
   if (r.includes("learning") || r.includes("analyst")) {
     return { role: "Learning analyst", label: "GPT-6.2 Sol", provider: "ChatGPT Plus" };
+  }
+  // Tests that prove acceptance get a daily-implementation model, not the cheapest row.
+  if (r.includes("verification")) {
+    return { role: "Verification author", label: "GLM 5.3", provider: "OpenCode Go" };
   }
   if (r.includes("coord") || r.includes("test") || r.includes("doc") || r.includes("research")) {
     return { role: "Coordinator", label: "DeepSeek Flash", provider: "OpenCode Go" };

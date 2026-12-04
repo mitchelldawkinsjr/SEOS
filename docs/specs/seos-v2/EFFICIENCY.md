@@ -126,6 +126,23 @@ adapters are leaves, core sits below the control plane, and contracts stay pure.
 - **Reviewers** get "PROOF FIRST" links and judge each criterion against them before reading the diff.
 - **Acceptance lines** that mention `FT-…` ids carry them as `features` on the criterion.
 
+### Verification first: tests before features
+
+When a milestone has acceptance criteria and runtime work, the seeder adds one **Verification author**
+stream (GLM 5.3; escalates like implementation). It runs after the app scaffold and before every
+runtime slice.
+
+- It writes the tests that prove each criterion, named by AC id, skipped/todo so repo checks stay green.
+  It writes no feature code.
+- It tests through public entry points and prefers property-based tests (fast-check) for pure rules
+  such as qualification, scoring and parsing.
+- Its scope is test folders only.
+- Runtime slices are told to enable the tests they satisfy and never weaken them.
+- The acceptance owner is still the last non-test implementer.
+
+The panel shows **verification token share**: review plus verification-author tokens ÷ all tokens with
+a known class. Gate fix passes are summed into their implementer launch, so they count as work.
+
 ## P3: structured review result
 
 Reviewers write [`contracts/review-result.schema.json`](contracts/review-result.schema.json) to

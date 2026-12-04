@@ -3323,7 +3323,7 @@ export function launchUsageObservation(orgId, row, result, ts) {
     cacheWriteByTtl: u.cacheWrite == null ? null : { unknown: num(u.cacheWrite) },
     output,
     reasoningSubset: num(u.reasoningSubset),
-    usageClass: role === "reviewer" ? "review" : role ? "work" : "unknown",
+    usageClass: role === "reviewer" ? "review" : role.includes("verification") ? "verification" : role ? "work" : "unknown",
     actualChargeMicros: billingMode === "metered" ? reported : null,
     estimatedChargeMicros: estimated,
     currency: "USD",

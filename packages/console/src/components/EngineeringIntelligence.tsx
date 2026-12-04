@@ -32,6 +32,11 @@ export function EngineeringIntelligence() {
                 <dd className="muted">merged SEOS PRs later reverted · {m.mergedPrs ?? 0} merged</dd>
               </div>
               <div>
+                <dt>Verification token share</dt>
+                <dd className="mono">{pct(m.verificationTokenShare ?? null)}</dd>
+                <dd className="muted">review + tests-first streams ÷ all tokens</dd>
+              </div>
+              <div>
                 <dt>Post-merge fix rate</dt>
                 <dd className="mono">{pct(m.postMergeFixRate ?? null)}</dd>
                 <dd className="muted">not instrumented yet</dd>

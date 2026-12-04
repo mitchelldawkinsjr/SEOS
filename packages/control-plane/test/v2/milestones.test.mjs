@@ -44,12 +44,12 @@ test("milestone status walks not_started → draft → running → done, and fla
     s = status();
     assert.equal(s.milestones[1].status, "draft");
     assert.equal(s.draft.milestone, "M1");
-    assert.deepEqual(s.draft.plan.workstreams.filter((w) => w.role !== "reviewer").length, 3, "acceptance is not a stream; 2 bullets + wiring");
+    assert.deepEqual(s.draft.plan.workstreams.filter((w) => w.role !== "reviewer").length, 4, "acceptance is not a stream; 2 bullets + acceptance tests + wiring");
 
     store.approvePlan(epic.id, { actor: "owner" });
     s = status();
     assert.equal(s.milestones[1].status, "running");
-    assert.deepEqual(s.milestones[1].progress, { merged: 0, total: 3 });
+    assert.deepEqual(s.milestones[1].progress, { merged: 0, total: 4 });
     assert.equal(s.draft, null);
 
     for (const w of store.listWorkstreams({ epicId: epic.id }).filter((w) => w.role !== "reviewer")) {
@@ -99,6 +99,9 @@ test("a merge found by board-sync polling triggers the milestone hook", async ()
     // The owner ticks M1's acceptance line, so the last merge completes the milestone.
     store.refreshEpicFromIssue(epic.id, { objective: OBJECTIVE.replace("- [ ] Acceptance: it works", "- [x] Acceptance: it works") });
     github.setPullRequestState("https://github.com/o/r/pull/3", { state: "closed", merged: true });
+    await sync.runOnce();
+    assert.deepEqual(calls, [], "one stream still open");
+    github.setPullRequestState("https://github.com/o/r/pull/4", { state: "closed", merged: true });
     await sync.runOnce();
     assert.deepEqual(calls, ["M1"]);
   } finally {

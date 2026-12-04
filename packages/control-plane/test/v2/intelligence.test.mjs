@@ -59,3 +59,16 @@ test("session reuse counts fix-ups that resumed; unknown until one ran", () => {
   assert.equal(m.sessionReuse, 0.5);
   assert.equal(m.escalations, 1);
 });
+
+test("verification token share: review + tests-first tokens over all known tokens", () => {
+  assert.equal(computeIntelligence({ usage: [{ inputTotal: 10, output: 0, usageClass: "unknown" }] }).verificationTokenShare, null);
+  const m = computeIntelligence({
+    usage: [
+      { inputTotal: 600, output: 0, usageClass: "work" },
+      { inputTotal: 300, output: 0, usageClass: "review" },
+      { inputTotal: 100, output: 0, usageClass: "verification" },
+      { inputTotal: null, output: 50, usageClass: "work" },
+    ],
+  });
+  assert.equal(m.verificationTokenShare, 0.4);
+});
