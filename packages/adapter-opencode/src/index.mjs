@@ -215,7 +215,7 @@ export function createOpenCodeAdapter({
       if (!result.ok) {
         return {
           ok: false,
-          code: result.code || (result.timedOut ? "timeout" : "launch_failed"),
+          code: !result.timedOut && OPENCODE_LIMIT.test(String(result.error || "")) ? "rate_limited" : result.code || (result.timedOut ? "timeout" : "launch_failed"),
           message: result.error,
           timedOut: Boolean(result.timedOut),
           launch_unknown: false,
@@ -356,6 +356,10 @@ function extractUsage(stdout = "") {
     confidence: "reported",
   };
 }
+
+/** OpenCode Go allowance spent (weekly/5-hour/monthly cap, 429, no credits): park, don't retry. */
+export const OPENCODE_LIMIT =
+  /\b(weekly|monthly|daily|5-hour|rolling|usage|rate)[ -]limit\b|limit (reached|exceeded)|quota (exceeded|exhausted|reached)|insufficient (credits|balance|quota)|too many requests|\b429\b/i;
 
 async function defaultRunner({ bin, args, timeoutMs = 120_000, cwd } = {}) {
   try {

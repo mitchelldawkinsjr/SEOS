@@ -629,11 +629,11 @@ export function escalationFor(history = [], role = "", env = process.env) {
  * SEOS_V2_REVIEWER_FALLBACK stand-in while Claude is exhausted). Other roles unchanged.
  */
 export function escalateIntent(intent) {
-  if (intent.label === "DeepSeek Flash" && /implementation|coordinator/i.test(intent.role)) {
-    return { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go", escalated: true };
+  if ((intent.label === "DeepSeek Flash" || intent.fallbackFrom === "DeepSeek Flash") && /implementation|coordinator/i.test(intent.role)) {
+    return { ...opencodeFallback({ role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" }), escalated: true };
   }
   if (intent.role === "Daily implementation" || intent.role === "Verification author") {
-    const strong = reviewerMatrixIntent();
+    const strong = opencodeFallback(reviewerMatrixIntent());
     if (strong.label === intent.label) return intent; // fallback is the same model: nothing stronger available
     return { role: "Complex implementation", label: strong.label, provider: strong.provider, escalated: true };
   }
@@ -683,7 +683,25 @@ export function reviewerMatrixIntent() {
  * stack decisions, architecture recovery after failed agents) — set the role
  * explicitly; SEOS does not auto-classify complexity.
  */
-export function mapRoleToMatrixIntent(role = "", { tier = null } = {}) {
+/**
+ * While OpenCode Go's allowance is spent, set SEOS_V2_OPENCODE_FALLBACK:
+ *   - `codex` | `sol` | `chatgpt` → GPT-6.2 Sol via ChatGPT Plus
+ *   - `claude` | `sonnet` → Sonnet 5.5 via Claude Pro
+ * Every OpenCode Go row (GLM 5.3, DeepSeek Flash) moves there; unset restores the matrix.
+ */
+export function opencodeFallback(intent) {
+  if (intent?.provider !== "OpenCode Go") return intent;
+  const fb = String(process.env.SEOS_V2_OPENCODE_FALLBACK || "").toLowerCase().trim();
+  if (fb === "codex" || fb === "sol" || fb === "chatgpt") return { ...intent, label: "GPT-6.2 Sol", provider: "ChatGPT Plus", fallbackFrom: intent.label };
+  if (fb === "claude" || fb === "sonnet") return { ...intent, label: "Sonnet 5.5", provider: "Claude Pro", fallbackFrom: intent.label };
+  return intent;
+}
+
+export function mapRoleToMatrixIntent(role = "", opts = {}) {
+  return opencodeFallback(matrixIntentForRole(role, opts));
+}
+
+function matrixIntentForRole(role = "", { tier = null } = {}) {
   const r = String(role || "").toLowerCase();
   // Prefer exact owner-budget roles when workstream carries them.
   // Reviews are routine (Sol) unless the plan marks them complex (Sonnet): acceptance owners, scaffolds.

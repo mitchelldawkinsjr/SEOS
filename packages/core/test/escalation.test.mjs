@@ -99,3 +99,25 @@ test("Phase D: verification authors get GLM 5.3 and escalate like implementers",
   assert.deepEqual([v.role, v.label], ["Verification author", "GLM 5.3"]);
   assert.equal(escalateIntent(v).role, "Complex implementation");
 });
+
+test("SEOS_V2_OPENCODE_FALLBACK moves every OpenCode Go row while Go is spent", () => {
+  const prev = process.env.SEOS_V2_OPENCODE_FALLBACK;
+  try {
+    delete process.env.SEOS_V2_OPENCODE_FALLBACK;
+    assert.equal(mapRoleToMatrixIntent("verification-author").provider, "OpenCode Go");
+    process.env.SEOS_V2_OPENCODE_FALLBACK = "codex";
+    const v = mapRoleToMatrixIntent("verification-author");
+    assert.deepEqual([v.role, v.label, v.provider, v.fallbackFrom], ["Verification author", "GPT-6.2 Sol", "ChatGPT Plus", "GLM 5.3"]);
+    assert.equal(mapRoleToMatrixIntent("reviewer", { tier: "complex" }).label, "Sonnet 5.5", "non-OpenCode rows unchanged");
+    const routine = mapRoleToMatrixIntent("implementer", { tier: "routine" });
+    assert.equal(routine.provider, "ChatGPT Plus");
+    const up = escalateIntent(routine);
+    assert.equal(up.provider, "ChatGPT Plus", "escalation never routes back to the spent provider");
+    assert.ok(up.escalated);
+    process.env.SEOS_V2_OPENCODE_FALLBACK = "claude";
+    assert.equal(mapRoleToMatrixIntent("verification-author").label, "Sonnet 5.5");
+  } finally {
+    if (prev === undefined) delete process.env.SEOS_V2_OPENCODE_FALLBACK;
+    else process.env.SEOS_V2_OPENCODE_FALLBACK = prev;
+  }
+});
