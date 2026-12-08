@@ -206,14 +206,16 @@ const CODEX_LIMIT = /usage[ _]limit|you've hit your\b.{0,40}\blimit\b|rate[ _]li
 
 /**
  * ChatGPT Plus usage limit → `rate_limited`, so the plane parks the stream for quota instead of
- * relaunching it. Reads only stderr and JSON error events: agent output and the prompt (which can
- * legitimately mention limits) are never matched.
+ * relaunching it. Reads only stderr and JSON error/fail events, never agent messages or the failed
+ * command line (which carries the prompt). A run that completed its turn is never a limit hit, even if
+ * Codex logged a retried 429 on the way.
  */
 export function codexLimitHit(stdout = "", stderr = "") {
   const errors = [String(stderr || "")];
   for (const line of String(stdout || "").split("\n")) {
     try {
       const ev = JSON.parse(line);
+      if (ev?.type === "turn.completed") return null;
       if (/error|fail/i.test(String(ev?.type || ev?.msg?.type || ""))) errors.push(JSON.stringify(ev));
     } catch {
       /* non-json progress line */

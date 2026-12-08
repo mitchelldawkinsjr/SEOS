@@ -132,4 +132,11 @@ describe("adapter-codex usage limit", () => {
     assert.equal(ok.ok, true);
     assert.equal(codexLimitHit("", ""), null);
   });
+
+  it("keeps a completed turn even if Codex logged a retried limit error first", async () => {
+    const r = await launch(async () => ({
+      stdout: '{"session_id":"s"}\n{"type":"error","message":"429 rate limit reached, retrying"}\n{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\n',
+    }));
+    assert.equal(r.ok, true);
+  });
 });
