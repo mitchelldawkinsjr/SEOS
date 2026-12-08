@@ -166,11 +166,30 @@ function listMilestones(objective) {
 }
 
 function sectionBullets(objective, milestone) {
-  const section = extractSection(objective, milestone.index);
-  return [...section.matchAll(/^- \[([ xX]?)\]\s+(.+)$/gm)].map((m) => ({
-    checked: Boolean(m[1] && m[1].trim()),
-    text: m[2].trim(),
-  }));
+  const lines = extractSection(objective, milestone.index).split("\n");
+  const out = [];
+  lines.forEach((line, i) => {
+    const box = line.match(/^- \[([ xX]?)\]\s+(.+)$/);
+    if (box) return out.push({ checked: Boolean(box[1] && box[1].trim()), text: box[2].trim() });
+    // `| Workstream | Deliverable | Dependencies |` rows (header and separator skipped).
+    const cells = line.match(/^\|(.*)\|\s*$/)?.[1].split("|").map((c) => c.trim());
+    if (!cells || cells.length < 2 || cells.every((c) => /^:?-+:?$/.test(c)) || /^\|[\s:|-]+\|\s*$/.test(lines[i + 1] || "")) return;
+    const [name, deliverable, deps] = cells;
+    out.push({ checked: false, text: `${name}: ${deliverable}${deps ? ` (Depends on: ${deps})` : ""}` });
+  });
+  return out;
+}
+
+/** `WS2 — …: … (Depends on: WS1, M0)` → edges to same-milestone streams; other refs (milestones, issues) are ignored. */
+function declaredDependencies(bullets, keys) {
+  const label = (b) => String(b).match(/^([A-Z]+\d+)\b/)?.[1];
+  const byLabel = new Map(bullets.map((b, i) => [label(b), keys[i]]).filter(([l]) => l));
+  return bullets.flatMap((b, i) => {
+    const deps = String(b).match(/\(depends on:\s*([^)]*)\)/i)?.[1] || "";
+    return [...new Set(deps.match(/\b[A-Z]+\d+\b/g) || [])]
+      .filter((l) => byLabel.has(l) && byLabel.get(l) !== keys[i])
+      .map((l) => ({ from: byLabel.get(l), to: keys[i], condition: "merged" }));
+  });
 }
 
 /** Prefer unchecked implementation bullets; skip Acceptance lines. */
@@ -331,6 +350,8 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
           milestone: milestoneId,
         };
       });
+      const has = new Set(dependencies.map((d) => `${d.from}>${d.to}`));
+      dependencies.push(...declaredDependencies(bullets, implKeys).filter((d) => !has.has(`${d.from}>${d.to}`)));
     } else {
       workstreams = [
         {

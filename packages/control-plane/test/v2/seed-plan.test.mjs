@@ -267,3 +267,28 @@ test("Acceptance lines become blocking criteria in the plan digest", () => {
   const changed = seed(LEAD_ENGINE.replace("without external calls", "offline"));
   assert.notEqual(planDigest(plan), planDigest(changed), "changing a criterion changes what the owner approves");
 });
+
+test("table rows become streams and declared WS dependencies become merged edges", () => {
+  const objective = `Scope: onboarding/**
+
+### M0 — Inventory and shared contracts
+| Workstream | Deliverable | Dependencies |
+| --- | --- | --- |
+| WS1 — Baseline | Record the baseline. | None |
+| WS2 — Contract | Define the manifest. | WS1 |
+| WS3 — Security | Review grants. | WS1, WS2, #83 |
+
+### M1 — Next
+- [ ] WS4 — Engine: build it (Depends on: M0)
+`;
+  const plan = seedPlanFromEpic({ title: "t", objective, repo: "o/r" }, { milestone: "M0", includeReviewers: false });
+  const impl = plan.workstreams.filter((w) => /^WS\d/.test(w.title));
+  assert.deepEqual(impl.map((w) => w.title.slice(0, 3)), ["WS1", "WS2", "WS3"]);
+  const [a, b, c] = impl.map((w) => w.key);
+  const edges = plan.dependencies.map((d) => `${d.from}>${d.to}`);
+  for (const e of [`${a}>${b}`, `${a}>${c}`, `${b}>${c}`]) assert.ok(edges.includes(e), e);
+  assert.equal(new Set(edges).size, edges.length, "no duplicate edges");
+  // checklist form with a cross-milestone dependency yields no edge
+  const m1 = seedPlanFromEpic({ title: "t", objective, repo: "o/r" }, { milestone: "M1", includeReviewers: false });
+  assert.equal(m1.dependencies.length, 0);
+});
