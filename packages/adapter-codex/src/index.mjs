@@ -163,6 +163,8 @@ export function createCodexAdapter({
             /* non-json progress line */
           }
         }
+        const limitHit = codexLimitHit(text);
+        if (limitHit) return limitHit;
         const usage = extractCodexUsage(text);
         const out = {
           ok: true,
@@ -179,11 +181,13 @@ export function createCodexAdapter({
         byCorrelation.set(correlationId, out);
         return out;
       } catch (err) {
-        return {
-          ok: false,
-          code: "launch_failed",
-          message: String(err?.message || err),
-        };
+        return (
+          codexLimitHit(err?.stdout, err?.stderr) || {
+            ok: false,
+            code: "launch_failed",
+            message: String(err?.message || err),
+          }
+        );
       }
     },
 
@@ -196,6 +200,27 @@ export function createCodexAdapter({
       return { ok: false, code: "unsupported" };
     },
   };
+}
+
+const CODEX_LIMIT = /usage[ _]limit|you've hit your\b.{0,40}\blimit\b|rate[ _]limit[ _]reached|insufficient_quota/i;
+
+/**
+ * ChatGPT Plus usage limit → `rate_limited`, so the plane parks the stream for quota instead of
+ * relaunching it. Reads only stderr and JSON error events: agent output and the prompt (which can
+ * legitimately mention limits) are never matched.
+ */
+export function codexLimitHit(stdout = "", stderr = "") {
+  const errors = [String(stderr || "")];
+  for (const line of String(stdout || "").split("\n")) {
+    try {
+      const ev = JSON.parse(line);
+      if (/error|fail/i.test(String(ev?.type || ev?.msg?.type || ""))) errors.push(JSON.stringify(ev));
+    } catch {
+      /* non-json progress line */
+    }
+  }
+  const message = errors.find((e) => CODEX_LIMIT.test(e));
+  return message ? { ok: false, code: "rate_limited", message: message.trim().slice(0, 2000) } : null;
 }
 
 /**

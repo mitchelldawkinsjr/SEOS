@@ -159,3 +159,33 @@ test("A/B split: a stable share of Flash-first streams starts on Composer, only 
   const sonnet = { role: "Complex implementation", label: "Sonnet 5.5", provider: "Claude Pro" };
   assert.equal(abStartingIntent({ id: "ws_7" }, sonnet, on), sonnet, "only Flash-first streams");
 });
+
+test("SEOS_V2_CODEX_FALLBACK moves every ChatGPT Plus row while ChatGPT is spent", () => {
+  const keys = ["SEOS_V2_CODEX_FALLBACK", "SEOS_V2_OPENCODE_FALLBACK", "SEOS_V2_REVIEWER_FALLBACK"];
+  const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    for (const k of keys) delete process.env[k];
+    assert.equal(mapRoleToMatrixIntent("reviewer", { tier: "routine" }).provider, "ChatGPT Plus");
+    process.env.SEOS_V2_CODEX_FALLBACK = "claude";
+    const r = mapRoleToMatrixIntent("reviewer", { tier: "routine" });
+    assert.deepEqual([r.role, r.label, r.provider, r.fallbackFrom], ["Routine reviewer", "Sonnet 5.5", "Claude Pro", "GPT-6.2 Sol"]);
+    assert.equal(mapRoleToMatrixIntent("verification-author").label, "DeepSeek Flash", "non-ChatGPT rows unchanged");
+    const floor = mapRoleToMatrixIntent("implementer", { tier: "routine", risk: "critical" });
+    assert.deepEqual([floor.label, floor.provider], ["Sonnet 5.5", "Claude Pro"], "critical floor moves off ChatGPT too");
+    process.env.SEOS_V2_CODEX_FALLBACK = "opencode";
+    assert.equal(mapRoleToMatrixIntent("reviewer", { tier: "routine" }).label, "GLM 5.3");
+    // Stand-ins routed to Sol by the other fallbacks also move off a spent ChatGPT.
+    process.env.SEOS_V2_CODEX_FALLBACK = "claude";
+    process.env.SEOS_V2_OPENCODE_FALLBACK = "codex";
+    const v = mapRoleToMatrixIntent("verification-author");
+    assert.deepEqual([v.label, v.provider, v.fallbackFrom], ["Sonnet 5.5", "Claude Pro", "DeepSeek Flash"]);
+    process.env.SEOS_V2_REVIEWER_FALLBACK = "codex";
+    const up = escalateIntent({ role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" });
+    assert.notEqual(up.provider, "ChatGPT Plus", "escalation never routes to the spent provider");
+  } finally {
+    for (const k of keys) {
+      if (prev[k] === undefined) delete process.env[k];
+      else process.env[k] = prev[k];
+    }
+  }
+});

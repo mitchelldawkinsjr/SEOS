@@ -24,6 +24,7 @@ To keep work moving while a provider is spent, set a stand-in in the VPS `.env` 
 |---|---|---|
 | Claude Pro | `SEOS_V2_REVIEWER_FALLBACK=codex` (or `opencode`) | Complex reviews and complex implementation → GPT-6.2 Sol (or GLM 5.3) |
 | OpenCode Go | `SEOS_V2_OPENCODE_FALLBACK=codex` (or `claude`) | GLM 5.3 and DeepSeek Flash roles (daily implementation, verification author, routine work) → GPT-6.2 Sol (or Sonnet 5.5) |
+| ChatGPT Plus | `SEOS_V2_CODEX_FALLBACK=claude` (or `opencode`) | GPT-6.2 Sol and Astra roles (routine reviews, architects, learning analyst) and any stand-in routed to Sol → Sonnet 5.5 (or GLM 5.3) |
 
 ```bash
 ssh -i ~/.ssh/github_actions_deploy root@82.25.91.63 \

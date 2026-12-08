@@ -677,11 +677,11 @@ export function escalateIntent(intent, matrix = {}) {
   const startsFlash = intent.label === "DeepSeek Flash" || intent.fallbackFrom === "DeepSeek Flash";
   const first = !intent.escalationStage && eligible && startsFlash && intent.risk !== "critical";
   if (first) {
-    return { ...opencodeFallback(cursorFallback(applyModelMatrix({ role: "Daily implementation", label: "Composer", provider: "Cursor Pro+" }, matrix, "Escalation step 1"))), escalated: true, escalationStage: 1 };
+    return { ...withFallbacks(cursorFallback(applyModelMatrix({ role: "Daily implementation", label: "Composer", provider: "Cursor Pro+" }, matrix, "Escalation step 1"))), escalated: true, escalationStage: 1 };
   }
   if (intent.escalationStage === 1 || (!intent.escalationStage && eligible)) {
     const defaultStrong = reviewerMatrixIntent();
-    const strong = opencodeFallback(process.env.SEOS_V2_REVIEWER_FALLBACK
+    const strong = withFallbacks(process.env.SEOS_V2_REVIEWER_FALLBACK
       ? defaultStrong
       : applyModelMatrix(defaultStrong, matrix, "Escalation step 2"));
     if (strong.label === intent.label && strong.provider === intent.provider) return intent;
@@ -747,6 +747,26 @@ export function opencodeFallback(intent) {
   return intent;
 }
 
+/**
+ * While ChatGPT Plus's usage limit is spent, set SEOS_V2_CODEX_FALLBACK:
+ *   - `claude` | `sonnet` → Sonnet 5.5 via Claude Pro
+ *   - `opencode` | `glm` → GLM 5.3 via OpenCode Go
+ * Every ChatGPT Plus row (Sol, Astra, and stand-ins routed to Sol) moves there; unset restores the matrix.
+ */
+export function codexFallback(intent) {
+  if (intent?.provider !== "ChatGPT Plus") return intent;
+  const fb = String(process.env.SEOS_V2_CODEX_FALLBACK || "").toLowerCase().trim();
+  const from = intent.fallbackFrom || intent.label;
+  if (fb === "claude" || fb === "sonnet") return { ...intent, label: "Sonnet 5.5", provider: "Claude Pro", fallbackFrom: from };
+  if (fb === "opencode" || fb === "glm") return { ...intent, label: "GLM 5.3", provider: "OpenCode Go", fallbackFrom: from };
+  return intent;
+}
+
+/** OpenCode Go first, then ChatGPT Plus, so an OpenCode stand-in on Sol still moves off a spent ChatGPT. */
+function withFallbacks(intent) {
+  return codexFallback(opencodeFallback(intent));
+}
+
 /** Stable [0, 1) bucket per stream (FNV-1a), so every attempt of a stream stays in one A/B arm. */
 export function abBucket(id = "") {
   let h = 0x811c9dc5;
@@ -780,7 +800,7 @@ export function mapRoleToMatrixIntent(role = "", opts = {}) {
   // The existing emergency reviewer fallback takes precedence over saved routing.
   const selected = base.role === "Complex reviewer" && process.env.SEOS_V2_REVIEWER_FALLBACK
     ? base : applyModelMatrix(base, opts.matrix, base.highRisk ? "Complex verification author" : base.role);
-  return enforceRiskFloor(opencodeFallback(cursorFallback(selected)), opts.risk);
+  return enforceRiskFloor(withFallbacks(cursorFallback(selected)), opts.risk);
 }
 
 // Classification is deliberately conservative and deterministic. Only implementation
@@ -796,10 +816,10 @@ export function classifyWorkstreamRisk(ws = {}, ctx = {}) {
 
 export function enforceRiskFloor(intent, risk = "routine") {
   if (risk === "critical" && intent.provider === "OpenCode Go") {
-    return { ...intent, label: "GPT-6.2 Sol", provider: "ChatGPT Plus", risk, riskFloorApplied: true };
+    return { ...codexFallback({ ...intent, label: "GPT-6.2 Sol", provider: "ChatGPT Plus" }), risk, riskFloorApplied: true };
   }
   if (risk === "complex" && intent.provider === "OpenCode Go" && intent.label === "DeepSeek Flash") {
-    return { ...opencodeFallback(cursorFallback({ ...intent, label: "Composer", provider: "Cursor Pro+" })), risk, riskFloorApplied: true };
+    return { ...withFallbacks(cursorFallback({ ...intent, label: "Composer", provider: "Cursor Pro+" })), risk, riskFloorApplied: true };
   }
   return risk === "routine" ? intent : { ...intent, risk };
 }
