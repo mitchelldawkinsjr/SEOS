@@ -31,6 +31,26 @@ const snapshot=()=>{
  }
  return plan(h.body,children,{limit:Number(process.env.SEOS_EPIC_LIMIT||1)});
 };
+// GitHub native auto-merge honors branch protection; never use --admin.
+if(process.env.SEOS_EPIC_APPLY==='true'&&process.env.SEOS_EPIC_AUTO_MERGE==='true'){
+ const h=issue(hub);
+ if(h.state==='OPEN'&&labels(h).includes('epic-auto')&&!labels(h).some(l=>['epic-paused','no-agent','agent-manual'].includes(l))){
+  const base=JSON.parse(gh('repo','view',repo,'--json','defaultBranchRef')).defaultBranchRef.name;
+  // Require an explicit owner-approved PR reference and a protected base.
+  const protection=JSON.parse(gh('api','repos/'+repo+'/branches/'+encodeURIComponent(base)+'/protection'));
+  if(!protection.required_status_checks?.contexts?.length&&!protection.required_status_checks?.checks?.length) throw Error('Auto-merge requires protected branch with required checks');
+  if(!(protection.required_pull_request_reviews?.required_approving_review_count>0)) throw Error('Auto-merge requires independent approval policy');
+  for(const m of h.body.matchAll(/^SEOS child (WS\d+): #(\d+)$/gm)){
+   const c=issue(Number(m[2]));
+   if(c.state!=='OPEN'||!labels(c).includes('pr-opened')||labels(c).some(l=>['agent-failed','no-agent','agent-manual','epic-paused'].includes(l))) continue;
+   const refs=[...c.body.matchAll(/^SEOS completion PR: #(\d+)$/gm)];
+   if(refs.length!==1) continue;
+   const pr=JSON.parse(gh('pr','view',refs[0][1],'--repo',repo,'--json','state,isDraft,baseRefName,headRefOid,reviewDecision,closingIssuesReferences,autoMergeRequest'));
+   if(pr.state!=='OPEN'||pr.isDraft||pr.baseRefName!==base||pr.reviewDecision!=='APPROVED'||pr.autoMergeRequest||!pr.closingIssuesReferences.some(r=>r.number===c.number&&r.repository?.nameWithOwner===repo)) continue;
+   gh('pr','merge',refs[0][1],'--repo',repo,'--auto','--squash','--match-head-commit',pr.headRefOid);
+  }
+ }
+}
 const candidates=snapshot();
 console.log('Eligible issues:',candidates);
 if(process.env.SEOS_EPIC_APPLY!=='true') process.exit(0);
