@@ -136,6 +136,21 @@ async function pollV2() {
   let result = null;
   console.log("Claimed V2 launch", launch.id, wsKey);
   try {
+    const implementer = (intent.role || "implementer") === "implementer";
+    const { checkMergedWorkstreamPr } = await import("./github-protocol.mjs");
+    const checkMerged = () => checkMergedWorkstreamPr({
+      repoFullName: intent.repo, branch, workstreamId: launch.workstreamId,
+    });
+    if (implementer && intent.repo) {
+      const check = checkMerged();
+      if (!check.ok || check.merged) {
+        result = { ok: false, code: check.merged ? "merged_elsewhere" : "github_preflight",
+          message: check.merged ? "Workstream PR already merged; reconciliation required" : check.error,
+          prRef: check.prRef || null };
+        await postComplete(launch.id, { workerId, result });
+        return true;
+      }
+    }
     // GitHub hub/child claim comments (L&O #2 protocol) — best-effort.
     try {
       const { commentClaim } = await import("./github-protocol.mjs");
@@ -168,6 +183,16 @@ async function pollV2() {
     if (hb?.launchHeld !== true) {
       console.warn("Lease lost for", launch.id, "— skipping push/PR");
       result = { ...result, ok: false, code: "lease_lost", message: "launch reclaimed during run" };
+    }
+    // The webhook may be late. Recheck the exact branch before writing even
+    // when the plane still considers this launch held.
+    if (hb?.launchHeld === true && implementer && intent.repo) {
+      const check = checkMerged();
+      if (!check.ok || check.merged) {
+        result = { ...result, ok: false, code: check.merged ? "merged_elsewhere" : "github_preflight",
+          message: check.merged ? "Workstream PR merged during this launch" : check.error,
+          prRef: check.prRef || null };
+      }
     }
     // Reviewer: post the verdict on the PR (and mark it ready on approve).
     const rv = result.review;
