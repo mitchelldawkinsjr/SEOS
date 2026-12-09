@@ -37,6 +37,11 @@ describe("matrix harness pick", () => {
     const p = pickHarness({ role: "Daily implementation", policy });
     assert.equal(p.harness, "opencode");
   });
+  it("honors explicit GLM escalation even when role defaults to Flash", () => {
+    const flashPolicy = { agentRouting: [{ role: "Verification author", preferredModel: "DeepSeek Flash", provider: "OpenCode Go" }] };
+    assert.equal(pickHarness({ role: "Verification author", label: "GLM 5.3", provider: "OpenCode Go", policy: flashPolicy }).label, "GLM 5.3");
+    assert.equal(pickHarness({ role: "implementer", policy }).label, "DeepSeek Flash");
+  });
   it("routes Bedrock complex work to bedrock deny harness", () => {
     const p = pickHarness({ role: "Complex autonomous workstreams", policy });
     assert.equal(p.harness, "bedrock");
@@ -60,11 +65,15 @@ describe("mapRoleToMatrixIntent", () => {
     assert.equal(a.label, "Ergo");
     assert.equal(a.provider, "Amazon Bedrock");
   });
-  it("routine reviews go to Sol, complex reviews to Sonnet; implementers to GLM unless routine", () => {
+  it("routine reviews go to Sol, complex reviews to Sonnet; implementers to Flash unless explicitly complex", () => {
     assert.equal(mapRoleToMatrixIntent("reviewer").label, "GPT-6.2 Sol");
     assert.equal(mapRoleToMatrixIntent("reviewer", { tier: "complex" }).label, "Sonnet 5.5");
     assert.equal(mapRoleToMatrixIntent("complex-reviewer").label, "Sonnet 5.5");
-    assert.equal(mapRoleToMatrixIntent("implementer").label, "GLM 5.3");
+    assert.equal(mapRoleToMatrixIntent("implementer").label, "DeepSeek Flash");
+    assert.equal(mapRoleToMatrixIntent("implementer", { tier: "daily" }).label, "DeepSeek Flash");
+    assert.equal(mapRoleToMatrixIntent("implementer", { tier: "complex" }).label, "GLM 5.3");
+    assert.equal(mapRoleToMatrixIntent("verification-author").label, "DeepSeek Flash");
+    assert.equal(mapRoleToMatrixIntent("verification-author", { tier: "complex" }).label, "GLM 5.3");
     assert.equal(mapRoleToMatrixIntent("implementer", { tier: "routine" }).label, "DeepSeek Flash");
     assert.equal(mapRoleToMatrixIntent("learning-analyst").label, "GPT-6.2 Sol");
   });

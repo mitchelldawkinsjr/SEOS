@@ -47,12 +47,15 @@ function pickHarness({ role, label, provider, policy }) {
     return { harness: "codex", label: gptLabel, provider: "ChatGPT Plus" };
   }
   // Default OpenCode Go everyday
-  if (lab.includes("DeepSeek") || (route?.preferredModel || "").includes("DeepSeek")) {
+  if (lab === "GLM 5.3") {
+    return { harness: "opencode", label: lab, provider: "OpenCode Go" };
+  }
+  if (lab.includes("DeepSeek")) {
     return { harness: "opencode", label: "DeepSeek Flash", provider: "OpenCode Go" };
   }
   return {
     harness: "opencode",
-    label: lab && (lab === "GLM 5.3" || lab === "DeepSeek Flash") ? lab : "GLM 5.3",
+    label: "DeepSeek Flash",
     provider: "OpenCode Go",
   };
 }

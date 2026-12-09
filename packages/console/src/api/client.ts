@@ -221,7 +221,21 @@ function listField<T>(
   return [];
 }
 
+export type ModelMatrix = {
+  revision: number;
+  updatedAt: string | null;
+  overrides: Record<string, string>;
+  options: { label: string; provider: string }[];
+  rows: { role: string; label: string; provider: string; defaultLabel: string; editable: boolean; notes: string }[];
+};
+
 export const api = {
+  getModelMatrix: () => request<ModelMatrix>("/v1/settings/model-matrix"),
+  setModelMatrix: (revision: number, overrides: Record<string, string>) =>
+    request<ModelMatrix>("/v1/settings/model-matrix", {
+      method: "POST",
+      body: JSON.stringify({ revision, overrides, actor: "owner" }),
+    }),
   getCapabilities: async () => {
     const res = await request<unknown>("/v1/capabilities");
     return { data: normalizeCapabilities(res.data) as CapabilitiesResponse, fetchedAt: res.fetchedAt };

@@ -79,6 +79,14 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, store.getCapabilities());
       }
 
+      if (req.method === "GET" && pathname === "/v1/settings/model-matrix") {
+        return send(res, 200, store.getModelMatrix());
+      }
+      if (req.method === "POST" && pathname === "/v1/settings/model-matrix") {
+        const body = await readBody(req);
+        return send(res, 200, store.setModelMatrix(body));
+      }
+
       if (req.method === "POST" && pathname === "/v1/settings/auto-merge") {
         const body = await readBody(req);
         const enabled = body.enabled ?? body.autoMerge;

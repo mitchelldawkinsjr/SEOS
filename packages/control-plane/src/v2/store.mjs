@@ -16,6 +16,7 @@ import {
   summarizeOwnerBudget,
 } from "@seos/economics";
 import { reviewAttempt } from "@seos/validation";
+import { modelMatrixSettings, validateModelMatrixOverrides } from "@seos/core/scheduler";
 import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
 import { unacceptedCriteria } from "./seed-plan.mjs";
 import { computeIntelligence } from "./intelligence.mjs";
@@ -98,6 +99,24 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`
       ).run(String(key), String(value));
       return String(value);
+    },
+
+    getModelMatrix() {
+      const raw = this.getMeta(`model_matrix:${orgId}`);
+      const saved = raw ? JSON.parse(raw) : {};
+      return modelMatrixSettings({ ...saved, overrides: validateModelMatrixOverrides(saved.overrides || {}) });
+    },
+
+    setModelMatrix({ overrides, revision, actor = "owner" } = {}) {
+      if (isAgentActor(actor)) throw Object.assign(new Error("only a human can edit model routing"), { status: 403, code: "E08" });
+      const next = validateModelMatrixOverrides(overrides);
+      const current = this.getModelMatrix();
+      if (!Number.isInteger(revision) || revision !== current.revision) {
+        throw Object.assign(new Error("Model matrix changed; refresh before saving"), { status: 409, code: "matrix_revision_conflict" });
+      }
+      const saved = { overrides: next, revision: revision + 1, updatedAt: now() };
+      this.setMeta(`model_matrix:${orgId}`, JSON.stringify(saved));
+      return modelMatrixSettings(saved);
     },
 
     getAutoMerge() {
