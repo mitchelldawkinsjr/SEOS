@@ -56,6 +56,27 @@ test("missed webhook: board polling reconciles a merged PR while repair is in fl
   assert.equal(store.getWorkstream(ws.id).state, "merged");
   assert.equal(store.isRemoteLaunchHeld(remote.id, "mac"), false);
 });
+test("missed webhook: PR polling reconciles merges without a GitHub Project", async (t) => {
+  const { store, epic } = fixture(t);
+  const ws = store.listWorkstreams({ epicId: epic.id }).find(w => w.state === "ready");
+  const { remote } = launch(store, epic, ws);
+  const prRef = "https://github.com/o/r/pull/1";
+  store.bindWorkstreamGithub(ws.id, { prRef, githubIssueRef: "o/r#2" });
+  const github = createMockGithubAdapter();
+  github.projectConfigured = false;
+  github.setPullRequestState(prRef, { state: "closed", merged: true });
+  const sync = createBoardSync({ store, github, log: { log() {}, error() {} } });
+  t.after(() => sync.stop());
+  const status = sync.start();
+  assert.equal(status.enabled, false);
+  assert.equal(status.reconciliationEnabled, true);
+  assert.equal(status.running, true);
+  const result = await sync.runOnce();
+  assert.equal(result.ok, true);
+  assert.equal(store.getWorkstream(ws.id).state, "merged");
+  assert.equal(store.isRemoteLaunchHeld(remote.id, "mac"), false);
+  assert.deepEqual(github.statusWrites, []);
+});
 test("unfinished integration cannot be skipped by manually seeding the next milestone", (t) => {
   const { store, epic } = fixture(t);
   const all = store.listWorkstreams({ epicId: epic.id });
