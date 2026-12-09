@@ -1,4 +1,5 @@
 import { api, listField } from "../api/client";
+import { ModelMatrixEditor } from "../components/ModelMatrixEditor";
 import type { Budget, UsageSlice } from "../api/types";
 import { DataState } from "../components/DataState";
 import { EngineeringIntelligence } from "../components/EngineeringIntelligence";
@@ -228,124 +229,7 @@ export function EconomicsPage() {
         </div>
       </section>
 
-      <section className="panel" aria-labelledby="matrix-title">
-        <div className="section-head">
-          <h2 id="matrix-title">Owner matrix</h2>
-          <p>Role → model routing. Intentional OFF routes stay visible.</p>
-        </div>
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th scope="col">Role</th>
-              <th scope="col">Model</th>
-              <th scope="col">Provider</th>
-              <th scope="col">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>Complex architect</td>
-              <td className="mono">GPT-6.2 Astra</td>
-              <td>ChatGPT Plus</td>
-              <td>
-                <span className="pill live">live</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Architect</td>
-              <td className="mono">GPT-6.2 Sol</td>
-              <td>ChatGPT Plus</td>
-              <td>
-                <span className="pill live">live</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Routine reviewer</td>
-              <td className="mono">GPT-6.2 Sol</td>
-              <td>ChatGPT Plus</td>
-              <td>
-                <span className="pill live">live</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Complex reviewer (acceptance owners, scaffolds)</td>
-              <td className="mono">Sonnet 5.5</td>
-              <td>Claude Pro</td>
-              <td>
-                <span className="pill live">live</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Daily implementation</td>
-              <td className="mono">GLM 5.3</td>
-              <td>OpenCode Go</td>
-              <td>
-                <span className="pill live">live</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Routine implementation (doc/contract streams)</td>
-              <td className="mono">DeepSeek Flash</td>
-              <td>OpenCode Go</td>
-              <td>
-                <span className="pill live">live</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Verification author</td>
-              <td className="mono">GLM 5.3</td>
-              <td>OpenCode Go</td>
-              <td>
-                <span className="pill live">live</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Verification runner</td>
-              <td className="mono">No LLM</td>
-              <td>Worker (.seos/verify.json)</td>
-              <td>
-                <span className="pill live">live</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Dispatch engine</td>
-              <td className="mono">No LLM</td>
-              <td>Control plane</td>
-              <td>
-                <span className="pill live">live</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Coordinator / test / doc</td>
-              <td className="mono">DeepSeek Flash</td>
-              <td>OpenCode Go</td>
-              <td>
-                <span className="pill live">live</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Complex autonomous</td>
-              <td className="mono">Ergo</td>
-              <td>Amazon Bedrock</td>
-              <td>
-                <span className="pill off">OFF</span>
-              </td>
-            </tr>
-            <tr>
-              <td>Overflow</td>
-              <td className="mono">Best available</td>
-              <td>Metered API</td>
-              <td>
-                <span className="pill off">OFF</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p className="matrix-off-note">
-          Intentional OFF: Bedrock/Ergo · metered reserve · warming. Auto-merge toggle lives on
-          Status.
-        </p>
-      </section>
+      <ModelMatrixEditor />
 
       <section className="panel" aria-labelledby="usage-title">
         <div className="section-head">

@@ -61,6 +61,24 @@ test.describe("E18 Command Center", () => {
 
     await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Economics", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Model economics" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Owner matrix" })).toBeVisible();
+    const originalMatrix = (await api("/v1/settings/model-matrix")).body;
+    try {
+      const model = page.getByRole("combobox", { name: "Routine implementation model", exact: true });
+      await expect(model).toBeVisible();
+      const next = originalMatrix.rows.find((r) => r.role === "Routine implementation").label === "DeepSeek Flash" ? "GLM 5.3" : "DeepSeek Flash";
+      await model.selectOption(next);
+      await page.getByRole("button", { name: "Save model matrix" }).click();
+      await expect(page.getByText("Saved. Applies to subsequent launches.")).toBeVisible();
+      await page.reload();
+      await expect(model).toHaveValue(next);
+    } finally {
+      const current = (await api("/v1/settings/model-matrix")).body;
+      if (current.revision !== originalMatrix.revision) {
+        const restored = await api("/v1/settings/model-matrix", { method: "POST", body: JSON.stringify({ revision: current.revision, overrides: originalMatrix.overrides }) });
+        expect(restored.res.status).toBe(200);
+      }
+    }
     // Unknown must not render as $0.00 for unobserved actuals
     const unknown = page.locator(".money-unknown").first();
     if (await unknown.count()) {

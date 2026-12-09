@@ -30,6 +30,21 @@ function approveOne(store) {
   return { epic, ws: store.listWorkstreams({ epicId: epic.id })[0] };
 }
 
+test("saved matrix is used by an already-created scheduler on its next remote tick", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    approveOne(store);
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    const original = store.getModelMatrix();
+    store.setModelMatrix({ revision: original.revision, overrides: { Coordinator: "GPT-6.2 Sol" } });
+    store.upsertWorkerHeartbeat({ id: "mac-1", capabilities: ["v2-remote"], busy: false });
+    assert.equal((await scheduler.tick({ holder: "matrix-test" })).launched.length, 1);
+    const launch = store.claimRemoteLaunch("mac-1");
+    assert.equal(launch.intent.label, "GPT-6.2 Sol");
+    assert.equal(launch.intent.provider, "ChatGPT Plus");
+  } finally { cleanup(); }
+});
+
 test("remote tick queues launch only when worker healthy", async () => {
   const { store, cleanup } = tempStore();
   try {

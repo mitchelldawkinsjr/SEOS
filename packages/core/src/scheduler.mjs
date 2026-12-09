@@ -2,6 +2,8 @@ import { createMockAdapter } from "@seos/adapter-mock";
 import { rankReadyWorkstreams, workstreamBranch } from "./index.mjs";
 import { createRuntimeAdapter, runtimeMode } from "./runtime.mjs";
 import { buildManifest, segmentDigest } from "@seos/context-intelligence";
+import { applyModelMatrix } from "./model-matrix.mjs";
+export { modelMatrixSettings, validateModelMatrixOverrides } from "./model-matrix.mjs";
 
 /**
  * One scheduling authority: admit ready workstreams through the V2 store,
@@ -46,6 +48,7 @@ export function createScheduler({
         }
       }
 
+      const matrix = store.getModelMatrix?.().overrides || {};
       const workstreams = store.listWorkstreams();
       // Cooldown streams with repeated remote launch failures so one bad stream
       // (e.g. H timing out) cannot starve siblings that share scope locks.
@@ -156,9 +159,9 @@ export function createScheduler({
           continue;
         }
 
-        let matrixIntent = mapRoleToMatrixIntent(ws.role, { tier: planContext(store, ws, null).tier });
+        let matrixIntent = mapRoleToMatrixIntent(ws.role, { tier: planContext(store, ws, null).tier, matrix });
         if (esc.level > 0) {
-          for (let step = 0; step < esc.level; step++) matrixIntent = escalateIntent(matrixIntent);
+          for (let step = 0; step < esc.level; step++) matrixIntent = escalateIntent(matrixIntent, matrix);
           store.escalate?.(ws.id, { level: esc.level, reason: esc.reason, label: matrixIntent.label, nonce: esc.parks });
         }
         const intent = buildLaunchIntent(store, ws, matrixIntent);
@@ -628,14 +631,23 @@ export function escalationFor(history = [], role = "", env = process.env) {
  * One step up for implementers: DeepSeek Flash → GLM 5.3 → the complex model (Sonnet 5.5, or the
  * SEOS_V2_REVIEWER_FALLBACK stand-in while Claude is exhausted). Other roles unchanged.
  */
-export function escalateIntent(intent) {
-  if ((intent.label === "DeepSeek Flash" || intent.fallbackFrom === "DeepSeek Flash") && /implementation|coordinator|verification author/i.test(intent.role)) {
-    return { ...opencodeFallback({ role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" }), escalated: true };
+export function escalateIntent(intent, matrix = {}) {
+  // Stage is independent of the configured label: even when two roles use the
+  // same model, the next defect must advance the bounded escalation ladder.
+  const first = !intent.escalationStage && (
+    /^(Routine implementation|Coordinator|Verification author)$/.test(intent.role) &&
+    (intent.role !== "Verification author" || !intent.highRisk)
+  );
+  if (first) {
+    return { ...opencodeFallback(applyModelMatrix({ role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" }, matrix, "Escalation step 1")), escalated: true, escalationStage: 1 };
   }
-  if (intent.role === "Daily implementation" || intent.role === "Verification author") {
-    const strong = opencodeFallback(reviewerMatrixIntent());
-    if (strong.label === intent.label) return intent; // fallback is the same model: nothing stronger available
-    return { role: "Complex implementation", label: strong.label, provider: strong.provider, escalated: true };
+  if (intent.escalationStage === 1 || /^(Daily implementation|Verification author|Complex verification author)$/.test(intent.role)) {
+    const defaultStrong = reviewerMatrixIntent();
+    const strong = opencodeFallback(process.env.SEOS_V2_REVIEWER_FALLBACK
+      ? defaultStrong
+      : applyModelMatrix(defaultStrong, matrix, "Escalation step 2"));
+    if (strong.label === intent.label && strong.provider === intent.provider) return intent;
+    return { role: "Complex implementation", label: strong.label, provider: strong.provider, escalated: true, escalationStage: 2 };
   }
   return intent;
 }
@@ -698,7 +710,11 @@ export function opencodeFallback(intent) {
 }
 
 export function mapRoleToMatrixIntent(role = "", opts = {}) {
-  return opencodeFallback(matrixIntentForRole(role, opts));
+  const base = matrixIntentForRole(role, opts);
+  // The existing emergency reviewer fallback takes precedence over saved routing.
+  const selected = base.role === "Complex reviewer" && process.env.SEOS_V2_REVIEWER_FALLBACK
+    ? base : applyModelMatrix(base, opts.matrix, base.highRisk ? "Complex verification author" : base.role);
+  return opencodeFallback(selected);
 }
 
 function matrixIntentForRole(role = "", { tier = null } = {}) {
@@ -745,7 +761,8 @@ function matrixIntentForRole(role = "", { tier = null } = {}) {
   }
   // Explicitly higher-risk verification may start at GLM; otherwise start cheap and escalate on defects.
   if (r.includes("verification")) {
-    return { role: "Verification author", label: tier === "complex" || tier === "daily" ? "GLM 5.3" : "DeepSeek Flash", provider: "OpenCode Go" };
+    const highRisk = tier === "complex" || tier === "daily";
+    return { role: "Verification author", label: highRisk ? "GLM 5.3" : "DeepSeek Flash", provider: "OpenCode Go", highRisk };
   }
   if (r.includes("coord") || r.includes("test") || r.includes("doc") || r.includes("research")) {
     return { role: "Coordinator", label: "DeepSeek Flash", provider: "OpenCode Go" };
