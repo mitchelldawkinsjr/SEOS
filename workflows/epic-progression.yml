@@ -9,9 +9,9 @@ concurrency:
   group: seos-epic-progression
   cancel-in-progress: false
 permissions:
-  contents: read
+  contents: write
   issues: write
-  pull-requests: read
+  pull-requests: write
 jobs:
   progress:
     if: vars.SEOS_EPIC_HUB != '' && vars.SEOS_EPIC_ENABLED == 'true'
@@ -30,6 +30,7 @@ jobs:
           REPO: ${{ github.repository }}
           SEOS_EPIC_HUB: ${{ vars.SEOS_EPIC_HUB }}
           SEOS_EPIC_LIMIT: ${{ vars.SEOS_EPIC_LIMIT }}
+          SEOS_EPIC_AUTO_MERGE: ${{ vars.SEOS_EPIC_AUTO_MERGE }}
           SEOS_EPIC_APPLY: ${{ vars.SEOS_EPIC_APPLY }}
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
           CONTROL_PLANE_URL: ${{ secrets.CONTROL_PLANE_URL }}
