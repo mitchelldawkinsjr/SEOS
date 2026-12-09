@@ -70,3 +70,40 @@ test("unfinished integration cannot be skipped by manually seeding the next mile
   store.markMerged(wiring.id, { actor: "owner" });
   assert.doesNotThrow(() => store.proposePlan(epic.id, next));
 });
+
+test("a reviewer of an already merged target is retired without a fake approval", (t) => {
+  const { store } = fixture(t);
+  const epic = store.createEpic({ title: "Reviewer cleanup", objective: "Review", repoFullName: "o/r" });
+  store.proposePlan(epic.id, { objective: "Review", workstreams: [
+    { key: "F", role: "implementer", scopeGlobs: ["src/**"] },
+    { key: "J", role: "reviewer", reviewsKey: "F", scopeGlobs: ["src/**"] }
+  ], dependencies: [{ from: "F", to: "J" }] });
+  store.approvePlan(epic.id, { actor: "owner" });
+  const ws = key => store.listWorkstreams({ epicId: epic.id }).find(w => w.key === key);
+  store.markMerged(ws("F").id, { actor: "owner" });
+  const reviewer = ws("J");
+  const { remote } = launch(store, epic, reviewer);
+  assert.deepEqual(store.retireMergedReviewers(), [reviewer.id]);
+  assert.equal(ws("J").state, "cancelled");
+  assert.equal(store.isRemoteLaunchHeld(remote.id, "mac"), false);
+  assert.equal(store.latestReviewVerdict(ws("F").id), null);
+  assert.deepEqual(store.retireMergedReviewers(), []);
+});
+
+test("a verification-author without a merged PR cannot unblock runtime or later milestones", (t) => {
+  const { store } = fixture(t);
+  const epic = store.createEpic({ title: "Verification first", objective: "### M1 — Tests\n- [ ] Tests\n### M2 — Build\n- [ ] Build", repoFullName: "o/r" });
+  store.proposePlan(epic.id, { objective: "Tests", seed: { milestone: "M1" }, workstreams: [
+    { key: "A", role: "verification-author", scopeGlobs: ["tests/**"] },
+    { key: "B", role: "implementer", scopeGlobs: ["src/**"] }
+  ], dependencies: [{ from: "A", to: "B", condition: "merged" }] });
+  store.approvePlan(epic.id, { actor: "owner" });
+  const ws = key => store.listWorkstreams({ epicId: epic.id }).find(w => w.key === key);
+  store.finishTerminalAttempt(ws("A").id, { runRef: "no-pr" });
+  assert.equal(ws("B").state, "blocked_dependency");
+  assert.throws(() => store.claimWorkstream(ws("B").id), /blocked on dependency/);
+  assert.equal(milestoneStatus(store.getEpic(epic.id), store.listWorkstreams({ epicId: epic.id })).milestones[0].progress.merged, 0);
+  assert.equal(store.rerunWorkstream(ws("A").id).state, "ready");
+  store.markMerged(ws("A").id, { actor: "owner" });
+  assert.equal(ws("B").state, "ready");
+});

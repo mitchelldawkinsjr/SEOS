@@ -48,6 +48,7 @@ export function createScheduler({
         }
       }
 
+      store.retireMergedReviewers?.();
       const matrix = store.getModelMatrix?.().overrides || {};
       const workstreams = store.listWorkstreams();
       // Cooldown streams with repeated remote launch failures so one bad stream

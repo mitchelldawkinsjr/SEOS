@@ -551,7 +551,7 @@ export function milestoneStatus(epic = {}, workstreams = [], proven = {}) {
     const impl = (plan?.workstreams || []).filter((w) => w.role !== "reviewer");
     // Done = merged, or finished with nothing to merge (research / no-change streams).
     const done = (ws, entry) => ws?.state === "merged" ||
-      (String(entry.role || "implementer").toLowerCase() !== "implementer" && ws?.state === "completed" && !ws.prRef);
+      (!["implementer", "verification-author"].includes(String(entry.role || "implementer").toLowerCase()) && ws?.state === "completed" && !ws.prRef);
     const merged = impl.filter((w) => done(byKey.get(w.key), w)).length;
     return { merged, total: impl.length };
   };

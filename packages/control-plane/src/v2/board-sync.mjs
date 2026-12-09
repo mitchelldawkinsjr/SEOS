@@ -196,7 +196,7 @@ export function createBoardSync({
       const repoOf = new Map(epics.map((e) => [e.id, e.repo]));
       for (const ws of store.listWorkstreams()) {
         let pr = null;
-        const implementer = String(ws.role || "").toLowerCase() === "implementer";
+        const implementer = ["implementer", "verification-author"].includes(String(ws.role || "").toLowerCase());
         if (implementer && !ws.prRef && FINISHED.has(ws.state) && repoOf.get(ws.epicId)) {
           await discoverPr(ws, repoOf.get(ws.epicId), errors);
         }
