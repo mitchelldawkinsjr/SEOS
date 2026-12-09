@@ -19,6 +19,11 @@ export REPO
 
 LABELS=$(gh issue view "$ISSUE_NUMBER" --repo "$REPO" --json labels -q '[.labels[].name] | join(",")')
 
+if [[ ",$LABELS," == *,epic-managed,* && "${SEOS_EPIC_DISPATCH:-}" != true ]]; then
+  echo "::notice::Epic-managed issue must use epic dispatcher."
+  exit 0
+fi
+
 if ! echo "$LABELS" | grep -q 'spec-added'; then
   echo "::error::Issue must have spec-added before implement."
   exit 1

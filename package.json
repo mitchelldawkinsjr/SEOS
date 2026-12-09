@@ -8,7 +8,7 @@
     "sync-template": "node scripts/sync-template.mjs && node scripts/sync-cli-bundle.mjs",
     "sync-cli-bundle": "node scripts/sync-cli-bundle.mjs",
     "validate": "node scripts/validate.mjs && node scripts/validate-vite-consumer.mjs",
-    "test": "node scripts/validate.mjs && node scripts/validate-vite-consumer.mjs && node --test packages/dispatch/load-config.test.mjs packages/dispatch/compose-context.test.mjs packages/dispatch/build-cursor-handoff.test.mjs packages/control-plane/test/*.test.mjs packages/mac-worker/test/*.test.mjs"
+    "test": "node scripts/validate.mjs && node scripts/validate-vite-consumer.mjs && node --test packages/dispatch/load-config.test.mjs packages/dispatch/compose-context.test.mjs packages/dispatch/build-cursor-handoff.test.mjs packages/control-plane/test/*.test.mjs packages/mac-worker/test/*.test.mjs && node --test packages/dispatch/epic-progression.test.mjs"
   },
   "license": "MIT"
 }

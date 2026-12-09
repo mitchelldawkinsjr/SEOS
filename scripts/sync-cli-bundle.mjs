@@ -14,12 +14,15 @@ const DISPATCH_FILES = [
   "compose-context.mjs",
   "generate-issue-spec.sh",
   "run-issue-implement.sh",
+  "epic-progression.mjs",
+  "run-epic-progression.mjs",
 ];
 
 const WORKFLOW_FILES = [
   "issue-auto-triage.yml",
   "issue-spec.yml",
   "issue-implement.yml",
+  "epic-progression.yml",
 ];
 
 // Start clean so deleted source files don't linger in the bundle.
