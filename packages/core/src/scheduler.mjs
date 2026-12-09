@@ -383,7 +383,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const rules = (store.activeRules?.() || []).filter((r) => r.target === (isReviewer ? "reviewer" : "implementer"));
   const lessons = rules.length ? `Owner-approved lessons for this organization:\n${rules.map((r) => `- ${r.summary}`).join("\n")}` : null;
   const risk = classifyWorkstreamRisk(ws, ctx);
-  const riskBrief = !isReviewer && risk !== "routine" ? `Risk classification: ${risk}. Before editing, enumerate invariants and dependencies. Implement the smallest coherent slice that satisfies the approved requirement. Test real entry points and negative cases: wrong tenant, stale approval, expired authorization, partial writes, retries, and conflicting evidence where applicable. Do not invent provider behavior or weaken tests. If scope cannot safely deliver the requirement, report the gap instead of implementing an unsafe substitute.` : null;
+  const riskBrief = !isReviewer && risk !== "routine" ? `Risk classification: ${risk}. Before editing, enumerate invariants and dependencies. Implement the smallest coherent slice that satisfies the approved requirement. Trace each changed public entry point through the shared code it calls. For trust boundaries, test an authenticated success and representative refusals using the real entry point. Try stale or substituted evidence and assert that the protected provider, export, or mutation callback was never called. Run the regression through the repository’s normal CI command. Do not invent provider behavior or weaken tests. If scope cannot safely deliver the requirement, report the gap instead of implementing an unsafe substitute.` : null;
   const selfCheck = isReviewer ? null : "Before committing, check the diff against each explicit requirement. Match each requirement to a changed path and a test or direct inspection that would catch it if missing. Run the relevant checks and report the results and any remaining gaps. If an integration reuses an existing route, config or migration, trace it to the exact file and verify the links or wiring called for by the task.";
   const taskPrompt = [basePrompt, riskBrief, selfCheck].filter(Boolean).join("\n\n");
   const stable = [lessons, taskPrompt].filter(Boolean).join("\n\n");
@@ -545,7 +545,7 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
     "Check correctness, scope (no files outside the approved scope), tests, and security. Do not edit, commit or push repository files.",
     "Separate reproduced code defects from environment limits. Use matching-head CI for checks the local sandbox cannot run. If evidence for a required criterion is still missing, record it as not_verified with the reason.",
     t.priorReview?.findings?.length && t.priorReview.accepted === false
-      ? `TARGETED RE-REVIEW: your previous review requested changes. Check each prior finding first and keep its id (status verified if fixed, reopened if not), then review only what changed since; still raise any new critical defect.\nPrior findings:\n${t.priorReview.findings
+      ? `TARGETED RE-REVIEW: your previous review requested changes. Check each prior finding first and keep its id (status verified if fixed, reopened if not), then trace changed entry points through their downstream authorization, provider, and data boundaries, including unchanged helpers they now reach. Report new blocking regressions introduced by the fix.\nPrior findings:\n${t.priorReview.findings
           .slice(0, 30)
           .map((f) => `- ${f.id || "?"} [${f.severity || "?"}] ${f.path || ""}: ${f.issue || ""}`)
           .join("\n")}`
@@ -587,11 +587,13 @@ function reviewFindings(store, ws) {
     `- ${f.id || "Finding"} [${f.severity || "major"}] ${f.path || "?"}${f.line ? `:${f.line}` : ""} ${f.issue || ""}`,
     f.fix ? `Expected: ${f.fix}` : null,
     f.verification ? `Verify: ${f.verification}` : null,
+    f.checkHint?.detail ? `Regression check (${f.checkHint.kind}): ${f.checkHint.detail}` : null,
   ].filter(Boolean).join(" — "));
   const criteria = (v.structured?.criteria || []).filter((criterion) => criterion.status !== "passed");
   return [
     `FIXUP: the reviewer requested changes on ${ws.prRef || "your PR"}${v.headSha ? ` at ${v.headSha}` : ""}. Resolve the open blockers in scope on this branch, preserve verified fixes, and report the check and result for each finding ID.`,
     v.reviewSummary || v.summary ? `Review summary: ${String(v.reviewSummary || v.summary).slice(0, 1500)}` : null,
+    findings.length ? "Before the fix, run or add the regression for each executable finding at the public entry point. For a refused operation, assert the side effect did not run. Rerun the same checks after the fix and verify they are reachable from CI." : null,
     findings.length ? `Open blocking findings:\n${findings.join("\n")}` : null,
     criteria.length ? `Acceptance criteria still needing evidence: ${criteria.map(({ id, status }) => `${id} (${status})`).join(", ")}` : null,
   ]
