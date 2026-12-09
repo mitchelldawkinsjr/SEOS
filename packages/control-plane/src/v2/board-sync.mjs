@@ -250,7 +250,7 @@ export function createBoardSync({
               }
             }
           }
-          if (pr?.merged && typeof store.markMerged === "function") {
+          if (pr?.merged && ws.state !== "merged" && typeof store.markMerged === "function") {
             try {
               const merged = store.markMerged(ws.id, { actor: "github-reconcile" });
               ws.state = store.getWorkstream(ws.id)?.state || ws.state;
