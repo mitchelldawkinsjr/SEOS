@@ -128,3 +128,9 @@ Every 60s (`SEOS_V2_BOARD_SYNC_MS`; off with `SEOS_V2_BOARD_SYNC=0`) the plane m
 | Done | PR merged (also marks the workstream `merged` if the webhook missed it), cancelled, or finished with nothing to merge (reviewer/no-change) |
 
 Only changed cards are written. Status: `GET /v1/github/board`; force a pass: `POST /v1/github/board/sync`. Token needs the `project` scope.
+
+### Recover after a merge/retry race
+
+A merge is terminal. The plane fences outstanding attempts and remote claims when it sees an authoritative GitHub merge. Workers check the exact workstream branch for a merged PR before running and before publishing; they do not continue on an unavailable merge lookup or missing lease confirmation. A worker-reported merged PR is independently checked against the repository, branch and workstream marker by the plane.
+
+For pre-existing duplicate drafts, preserve unique unmerged commits and review them as separate follow-ups; never close or merge a PR solely because it shares a workstream marker. Use Command Center's board sync and doctor, compare the exact PR reference and worker state, and resolve any outstanding integration or acceptance gates before planning the next milestone. Do not edit SQLite state by hand to force advancement. Deploy both updated control plane and workers to activate the new guards.
