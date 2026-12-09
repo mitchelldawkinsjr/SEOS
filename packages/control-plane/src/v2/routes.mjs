@@ -661,7 +661,29 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
       const launchDone = pathname.match(/^\/v1\/workers\/v2\/launches\/([^/]+)\/complete$/);
       if (req.method === "POST" && launchDone) {
         const body = await readBody(req);
-        const result = store.completeRemoteLaunch(decodeURIComponent(launchDone[1]), body.result || body, {
+        const launchId = decodeURIComponent(launchDone[1]);
+        const reported = body.result || body;
+        const launch = store.getRemoteLaunch(launchId);
+        // A worker can report evidence, but only the plane's GitHub lookup can
+        // settle a merge. Validate claim holder, repository, marker and branch.
+        if (reported.code === "merged_elsewhere" && reported.prRef && launch &&
+            store.isRemoteLaunchHeld(launchId, body.workerId)) {
+          const ws = store.getWorkstream(launch.workstreamId);
+          const repo = store.getEpic(launch.epicId)?.repo;
+          const number = mergePrNumber(reported.prRef, repo);
+          if (ws && number && (!ws.prRef || ws.prRef === reported.prRef)) {
+            const pr = await githubAdapter.getPullRequestState(reported.prRef);
+            const marker = "seos:workstream:" + ws.id;
+            if (pr?.ok && pr.merged && pr.head === launch.intent?.branch &&
+                String(pr.body || "").split(/\\s+/).includes(marker) &&
+                store.isRemoteLaunchHeld(launchId, body.workerId)) {
+              store.bindWorkstreamGithub(ws.id, { prRef: reported.prRef, branch: pr.head });
+              const marked = store.markMerged(ws.id, { actor: "github-reconcile" });
+              await maybeRollForwardMilestone(store, githubAdapter, marked);
+            }
+          }
+        }
+        const result = store.completeRemoteLaunch(launchId, reported, {
           workerId: body.workerId || null,
         });
         if (result?.bind?.review?.targetState === "awaiting_merge") {
