@@ -5,6 +5,7 @@ import {
   resolveModelLabel,
   buildClaimCommentBody,
   buildDraftPrBody,
+  buildReviewCommentBody,
   summarizeBranchChanges,
   formatChangeDescription,
 } from "../src/github-protocol.mjs";
@@ -149,4 +150,22 @@ describe("merged workstream publication guard", () => {
     assert.equal(checkMergedWorkstreamPr({ ...opts, run: () => ({ ok: true, stdout: "{}" }) }).ok, false);
     assert.deepEqual(checkMergedWorkstreamPr({ ...opts, run: () => ({ ok: true, stdout: "[]" }) }), { ok: true, merged: false, prRef: null });
   });
+});
+
+
+it("publishes open review blockers with verification and does not promise a repair", () => {
+  const body = buildReviewCommentBody({
+    verdict: "request_changes", key: "AJ", headSha: "abc",
+    findings: [
+      { id: "F-001", severity: "P1", path: "sdk.mjs", line: 20, issue: "Export happens early",
+        fix: "Bind the reviewed job", verification: "Check that the callback is untouched", status: "reopened" },
+      { id: "F-002", issue: "Missing evidence", status: "verified" },
+    ],
+  });
+  const [open, other] = body.split("**Other findings**");
+  assert.match(open, /F-001.*Export happens early/);
+  assert.match(open, /Verification — Check that the callback is untouched/);
+  assert.doesNotMatch(open, /F-002|fixup scheduled/);
+  assert.match(other, /F-002.*\(verified\)/);
+  assert.match(body, /<!-- seos:review:request_changes:abc -->/);
 });

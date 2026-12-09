@@ -2303,8 +2303,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      * Reviewer verdict on an implementer stream's PR.
      * approve → target awaiting_merge (human merges). request_changes → target
      * changes_requested (scheduler re-runs it with the findings) and the reviewer goes
-     * back to blocked_dependency to re-review the fixup; after maxRepairs rejected
-     * reviews the target goes to waiting_human instead (spec: bounded repair passes).
+     * back to blocked_dependency to re-review the fixup. Once maxRepairs
+     * automatic repairs have been scheduled, another rejection waits for the owner.
      */
     applyReviewVerdict({
       reviewerWorkstreamId = null,
@@ -2383,7 +2383,11 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             prRef,
             published,
             reviewerWorkstreamId,
-            repairsUsed: accepted || conflict ? undefined : priorRejections + 1,
+            ...(accepted || conflict ? {} : {
+              repairLimit: maxRepairs,
+              repairsUsed: Math.min(maxRepairs, priorRejections + 1),
+              repairDisposition: next === WorkstreamState.waiting_human ? "owner_action_required" : "scheduled",
+            }),
           },
         });
         return {

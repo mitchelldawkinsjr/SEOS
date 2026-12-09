@@ -499,44 +499,47 @@ export function publishImplementerHandoff(ctx) {
   return { pr, model: resolved, changeSummary };
 }
 
-/**
- * Post the reviewer verdict on the PR. GitHub does not let the PR author approve
- * their own PR (worker and implementer share a token), so the verdict is a review
- * comment; approval also takes the PR out of draft so it is ready for the human merge.
- */
-export function publishReview({
-  prRef,
-  verdict,
-  summary,
-  findings = [],
-  headSha,
-  key,
-  cwd,
-  model = null,
-  intent = null,
-  result = null,
-}) {
-  if (!prRef) return { ok: false, error: "missing_pr" };
+const CLOSED_FINDING_STATUSES = new Set(["verified", "invalidated", "deferred"]);
+
+export function buildReviewCommentBody({
+  verdict, summary, findings = [], headSha, key, model = null, intent = null, result = null,
+} = {}) {
   const approved = verdict === "approve";
   const resolved = resolveModelLabel({ intent, result, model });
-  const body = [
-    `### SEOS review${key ? ` [${key}]` : ""}: ${approved ? "APPROVED - ready for merge" : "CHANGES REQUESTED - fixup scheduled"}`,
+  const open = findings.filter((finding) => finding.blocking !== false && !CLOSED_FINDING_STATUSES.has(finding.status));
+  const closed = findings.filter((finding) => !open.includes(finding));
+  const lineFor = (finding) =>
+    `- ${finding.id ? `**${finding.id}** ` : ""}${finding.severity ? `[${finding.severity}] ` : ""}${finding.path ? `\`${finding.path}${finding.line ? `:${finding.line}` : ""}\` ` : ""}${finding.issue}`;
+  return [
+    `### SEOS review${key ? ` [${key}]` : ""} — ${approved ? "APPROVED" : "CHANGES REQUESTED"}`,
     "",
     resolved ? `Model: \`${resolved}\`` : null,
     headSha ? `Reviewed commit: \`${headSha}\`` : null,
     "",
     summary || null,
-    findings.length ? "" : null,
-    ...findings.map(
-      (f) =>
-        `- ${f.path ? `\`${f.path}${f.line ? `:${f.line}` : ""}\` ` : ""}${f.severity ? `**${f.severity}** ` : ""}${f.issue}${f.fix ? ` - fix: ${f.fix}` : ""}`
-    ),
+    open.length ? "\n**Open blockers**" : null,
+    ...open.flatMap((finding) => [
+      lineFor(finding),
+      finding.fix ? `  Expected fix — ${finding.fix}` : null,
+      finding.verification ? `  Verification — ${finding.verification}` : null,
+    ]),
+    closed.length ? "\n**Other findings**" : null,
+    ...closed.map((finding) => `${lineFor(finding)} (${finding.status || "non-blocking"})`),
+    approved ? null : "\nThe SEOS activity log records whether a repair was scheduled or the workstream needs owner action.",
     "",
     resolved ? `<!-- seos:model:${resolved} -->` : null,
     `<!-- seos:review:${verdict}:${headSha || ""} -->`,
-  ]
-    .filter((l) => l !== null)
-    .join("\n");
+  ].filter((line) => line !== null).join("\n");
+}
+
+/**
+ * GitHub disallows approval from the PR author. Publish the review as a
+ * comment and take an approved PR out of draft.
+ */
+export function publishReview({ prRef, cwd, ...review }) {
+  if (!prRef) return { ok: false, error: "missing_pr" };
+  const approved = review.verdict === "approve";
+  const body = buildReviewCommentBody(review);
   const commented = gh(["pr", "review", prRef, "--comment", "--body", body], { cwd });
   const readied = approved ? gh(["pr", "ready", prRef], { cwd }) : null;
   return {

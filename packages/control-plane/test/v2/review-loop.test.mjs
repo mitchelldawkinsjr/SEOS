@@ -50,7 +50,7 @@ test("reviewer reviews the PR, requests a fixup, then approves", async () => {
       review: {
         verdict: "request_changes", summary: "The test needs to cover the normal entry point.", headSha: "abc",
         findings: [
-          { id: "F-001", path: "src/a.ts", line: 3, severity: "P2", issue: "no test", fix: "add one", verification: "run npm test" },
+          { id: "F-001", path: "src/a.ts", line: 3, severity: "P2", issue: "no test", fix: "add one", verification: "run npm test", checkHint: { kind: "test", detail: "Observe the callback count" } },
           { id: "F-002", severity: "P1", issue: "already fixed", status: "verified" },
           { id: "F-003", severity: "P3", issue: "optional rename", blocking: false },
         ],
@@ -76,6 +76,8 @@ test("reviewer reviews the PR, requests a fixup, then approves", async () => {
     assert.match(f2.intent.prompt, /FIXUP/);
     assert.match(f2.intent.prompt, /F-001 \[P2\] src\/a\.ts:3 no test — Expected: add one — Verify: run npm test/);
     assert.match(f2.intent.prompt, /The test needs to cover the normal entry point/);
+    assert.match(f2.intent.prompt, /Observe the callback count/);
+    assert.match(f2.intent.prompt, /assert the side effect did not run/);
     assert.match(f2.intent.prompt, /AC-001 \(not_verified\)/);
     assert.doesNotMatch(f2.intent.prompt, /F-002|F-003|AC-002/);
     assert.equal(key("J").state, "ready");
@@ -97,6 +99,10 @@ test("second rejection hits the repair limit and waits for a human", async () =>
     await runNext(() => ({ prRef: PR, branch: "seos/F-x" }));
     await runNext(() => ({ review: { verdict: "request_changes", findings: [], headSha: "b" } }));
     assert.equal(key("F").state, "waiting_human");
+    const verdict = store.latestReviewVerdict(key("F").id);
+    assert.equal(verdict.repairDisposition, "owner_action_required");
+    assert.equal(verdict.repairLimit, 1);
+    assert.equal(verdict.repairsUsed, 1);
     assert.equal(key("J").state, "completed");
   } finally {
     cleanup();
