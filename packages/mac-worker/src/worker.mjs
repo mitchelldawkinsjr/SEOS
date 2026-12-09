@@ -165,7 +165,7 @@ async function pollV2() {
     }
     // Fence: if the plane reclaimed this launch while we ran, do not push or publish.
     const hb = await heartbeat().catch(() => null);
-    if (hb?.launchHeld === false) {
+    if (hb?.launchHeld !== true) {
       console.warn("Lease lost for", launch.id, "— skipping push/PR");
       result = { ...result, ok: false, code: "lease_lost", message: "launch reclaimed during run" };
     }
@@ -196,7 +196,7 @@ async function pollV2() {
     }
     // Gate failed: keep the work on the remote branch for the next attempt, but open no PR
     // (no PR → no reviewer is dispatched for failing code).
-    if (result.code === "verification_failed" && result.cwd) {
+    if (hb?.launchHeld === true && result.code === "verification_failed" && result.cwd) {
       if (!commitAndPushBranch(result.cwd, branch, `seos(${wsKey}): agent changes (${launch.id})`)) {
         console.warn("Branch push failed for", branch);
       }
