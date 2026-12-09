@@ -36,6 +36,27 @@ export function findMarkerPullRequest(repoFullName, workstreamId, { run = gh } =
   }
 }
 
+/** Query the exact worker branch without relying on GitHub search indexing.
+ * A merged PR bearing this stream's exact marker is terminal, even if the
+ * control plane has not yet consumed its webhook. Never overwrite that branch.
+ */
+export function checkMergedWorkstreamPr({ repoFullName, branch, workstreamId, run = gh } = {}) {
+  if (!repoFullName || !branch || !workstreamId) return { ok: false, error: "missing_args" };
+  const r = run(["pr", "list", "--repo", repoFullName, "--head", branch, "--state", "merged",
+    "--json", "url,body,headRefName", "--limit", "100"]);
+  if (!r.ok) return { ok: false, error: r.stderr || "merged_pr_lookup_failed" };
+  try {
+    const marker = "seos:workstream:" + workstreamId;
+    const prs = JSON.parse(r.stdout || "[]");
+    if (!Array.isArray(prs)) return { ok: false, error: "invalid_pr_list" };
+    const hit = prs.find(pr => pr.headRefName === branch &&
+      String(pr.body || "").split(/\s+/).includes(marker) && pr.url);
+    return { ok: true, merged: Boolean(hit), prRef: hit?.url || null };
+  } catch {
+    return { ok: false, error: "invalid_pr_list" };
+  }
+}
+
 export function parseRepoRef(ref) {
   const m = String(ref || "").match(/^([^/]+)\/([^/#]+)/);
   if (!m) return null;

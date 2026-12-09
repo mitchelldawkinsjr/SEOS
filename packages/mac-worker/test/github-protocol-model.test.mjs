@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  checkMergedWorkstreamPr,
   resolveModelLabel,
   buildClaimCommentBody,
   buildDraftPrBody,
@@ -126,5 +127,26 @@ describe("PR change narrative", () => {
     assert.match(text, /## Docs/);
     assert.match(text, /No dedicated test\/fixture files/);
     assert.match(text, /## Commits/);
+  });
+});
+
+describe("merged workstream publication guard", () => {
+  const opts = { repoFullName: "o/r", branch: "seos/A-1", workstreamId: "ws_1" };
+  it("matches the exact branch and marker; never a prefix or unrelated PR", () => {
+    const prs = [
+      { url: "other", headRefName: opts.branch, body: "seos:workstream:ws_10" },
+      { url: "wrong-branch", headRefName: "other", body: "seos:workstream:ws_1" },
+      { url: "merged", headRefName: opts.branch, body: "Summary\nseos:workstream:ws_1\n" },
+    ];
+    const result = checkMergedWorkstreamPr({ ...opts, run(args) {
+      assert.deepEqual(args.slice(0, 8), ["pr", "list", "--repo", "o/r", "--head", opts.branch, "--state", "merged"]);
+      return { ok: true, stdout: JSON.stringify(prs) };
+    } });
+    assert.deepEqual(result, { ok: true, merged: true, prRef: "merged" });
+  });
+  it("fails closed on lookup or parse failure", () => {
+    assert.equal(checkMergedWorkstreamPr({ ...opts, run: () => ({ ok: false }) }).ok, false);
+    assert.equal(checkMergedWorkstreamPr({ ...opts, run: () => ({ ok: true, stdout: "{}" }) }).ok, false);
+    assert.deepEqual(checkMergedWorkstreamPr({ ...opts, run: () => ({ ok: true, stdout: "[]" }) }), { ok: true, merged: false, prRef: null });
   });
 });
