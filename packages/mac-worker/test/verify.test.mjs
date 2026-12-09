@@ -120,6 +120,11 @@ test("structured review: valid result parsed, malformed or wrong-commit result i
     write({ ...base, verdict: "changes_requested", findings: [], non_blocking_suggestions: ["rename x"] });
     assert.equal(readReviewVerdict(dir, { headSha: head, criteria: ["AC-001"] }).verdict, "approve", "suggestions alone never block");
 
+    write({ ...base, verdict: "changes_requested", criteria: [] });
+    assert.ok(readReviewVerdict(dir, { headSha: head, criteria: ["AC-001"] }).invalid, "an omitted criterion cannot become an approval");
+    write({ ...base, verdict: "changes_requested", coverage_complete: false });
+    assert.ok(readReviewVerdict(dir, { headSha: head, criteria: ["AC-001"] }).invalid, "incomplete coverage cannot become an approval");
+
     write({ ...base, verdict: "changes_requested", criteria: [{ id: "AC-001", status: "failed" }], findings: [{ id: "F-001", severity: "P1", blocking: true, criterion: "AC-001", problem: "missing", expected: "works", verification: "npm test", status: "open" }] });
     const v = readReviewVerdict(dir, { headSha: head, criteria: ["AC-001"] });
     assert.equal(v.verdict, "request_changes");

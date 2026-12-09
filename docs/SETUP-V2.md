@@ -112,7 +112,7 @@ Each reviewer stream reviews its implementer's PR (plan `reviewsKey`):
 1. The worker checks out the PR head (detached, throwaway) and runs the reviewer there; the agent writes `.seos/review.json` (`approve` | `request_changes`, summary, findings).
 2. The worker posts the verdict as a PR review comment with the reviewed SHA. GitHub won't let the PR author approve their own PR, so it is a comment review, not an approval.
 3. **approve** → PR marked ready for review (out of draft), implementer `awaiting_merge` (board: Review until you merge).
-4. **request_changes** → implementer `changes_requested`: the scheduler re-runs it on the same branch with the findings in its prompt (fixup pushed to the same PR), then the reviewer re-reviews the new head. After `SEOS_V2_MAX_REPAIRS` (default 1) rejected reviews it goes to `waiting_human`.
+4. **request_changes** → implementer `changes_requested`: the scheduler re-runs it on the same branch with open blockers, their verification steps and missing acceptance evidence in its prompt. The first rejected review moves Flash work to the GLM escalation row and work already on the higher tier to the stronger row. The reviewer checks the new head. `SEOS_V2_MAX_REPAIRS` allows one automatic repair by default, after which a further rejection moves the stream to `waiting_human`.
 
 Re-run a completed reviewer: `POST /v1/workstreams/:id/rerun`.
 

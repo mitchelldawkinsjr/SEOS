@@ -87,6 +87,7 @@ Suggested repo layout: apps/dashboard, apps/api; packages/domain; workflows, mig
   assert.match(impl[0].task, new RegExp(`from stream ${impl[5].key}`));
   assert.ok(impl[5].scopeGlobs.every((g) => /test/.test(g)), "tests stream writes only tests");
   assert.ok(impl.at(-1).scopeGlobs.includes("README.md"));
+  assert.match(impl.at(-1).task, /index, router, app config and migration files it adds or reuses[\s\S]*Confirm the links resolve[\s\S]*existing CI entry point/);
   assert.deepEqual(impl.at(-1).acceptance, ["AC-001"], "the wiring stream owns the milestone's acceptance");
 });
 

@@ -307,8 +307,12 @@ function structuredVerdict(raw, { headSha, criteria }) {
   const blocking = findings.filter((f) => f.blocking && !["verified", "invalidated", "deferred"].includes(f.status));
   // Optional suggestions alone never hold a compliant stream back.
   const failedCriteria = (raw.criteria || []).filter((c) => c.status !== "passed");
-  const verdict =
-    raw.verdict === "changes_requested" && !blocking.length && !failedCriteria.length ? "approve" : raw.verdict === "approve" ? "approve" : "request_changes";
+  let verdict = raw.verdict === "approve" ? "approve" : "request_changes";
+  if (verdict === "request_changes" && !blocking.length && !failedCriteria.length) {
+    const approvalErrors = validateReviewResult({ ...raw, verdict: "approve" }, { headSha, criteria });
+    if (approvalErrors.length) return { invalid: approvalErrors };
+    verdict = "approve";
+  }
   return {
     verdict,
     summary: String(raw.summary || "").slice(0, 4000),
