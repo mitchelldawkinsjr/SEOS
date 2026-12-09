@@ -644,6 +644,7 @@ export function createLiveGithubAdapter({
         url: json.html_url || null,
         head: json.head?.ref || null,
         headSha: json.head?.sha || null,
+        body: json.body || "",
         base: json.base?.ref || null,
         mergeable: typeof json.mergeable === "boolean" ? json.mergeable : null, // null = GitHub still computing
       };
