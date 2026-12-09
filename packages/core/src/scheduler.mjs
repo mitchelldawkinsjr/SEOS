@@ -158,7 +158,7 @@ export function createScheduler({
 
         let matrixIntent = mapRoleToMatrixIntent(ws.role, { tier: planContext(store, ws, null).tier });
         if (esc.level > 0) {
-          matrixIntent = escalateIntent(matrixIntent);
+          for (let step = 0; step < esc.level; step++) matrixIntent = escalateIntent(matrixIntent);
           store.escalate?.(ws.id, { level: esc.level, reason: esc.reason, label: matrixIntent.label, nonce: esc.parks });
         }
         const intent = buildLaunchIntent(store, ws, matrixIntent);
@@ -589,7 +589,7 @@ function reviewFindings(store, ws) {
 /**
  * P5 deterministic escalation from a stream's own outcomes (no LLM). Counts implementation
  * defects since the last owner resume: failed repo checks and rejected (non-conflict) reviews.
- * Two defects, or one blocking finding id raised twice, → one step up the matrix. At
+ * Two defects → one step up; three defects → two steps up (unless parked). At
  * SEOS_V2_ESCALATION_PARK_AFTER defects (default 4) → park for a human.
  */
 export function escalationFor(history = [], role = "", env = process.env) {
@@ -619,7 +619,7 @@ export function escalationFor(history = [], role = "", env = process.env) {
   const parkAfter = Math.max(2, Number(env.SEOS_V2_ESCALATION_PARK_AFTER) || 4);
   if (defects >= parkAfter) return { level: 2, park: true, parks, reason: `${defects} failed implementation runs` };
   if (defects >= 2 || repeated) {
-    return { level: 1, parks, reason: repeated ? "the same blocking finding was raised twice" : `${defects} failed implementation runs` };
+    return { level: Math.min(2, defects - 1), parks, reason: repeated ? "the same blocking finding was raised twice" : `${defects} failed implementation runs` };
   }
   return { level: 0, parks };
 }
@@ -629,7 +629,7 @@ export function escalationFor(history = [], role = "", env = process.env) {
  * SEOS_V2_REVIEWER_FALLBACK stand-in while Claude is exhausted). Other roles unchanged.
  */
 export function escalateIntent(intent) {
-  if ((intent.label === "DeepSeek Flash" || intent.fallbackFrom === "DeepSeek Flash") && /implementation|coordinator/i.test(intent.role)) {
+  if ((intent.label === "DeepSeek Flash" || intent.fallbackFrom === "DeepSeek Flash") && /implementation|coordinator|verification author/i.test(intent.role)) {
     return { ...opencodeFallback({ role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" }), escalated: true };
   }
   if (intent.role === "Daily implementation" || intent.role === "Verification author") {
@@ -743,9 +743,9 @@ function matrixIntentForRole(role = "", { tier = null } = {}) {
   if (r.includes("learning") || r.includes("analyst")) {
     return { role: "Learning analyst", label: "GPT-6.2 Sol", provider: "ChatGPT Plus" };
   }
-  // Tests that prove acceptance get a daily-implementation model, not the cheapest row.
+  // Explicitly higher-risk verification may start at GLM; otherwise start cheap and escalate on defects.
   if (r.includes("verification")) {
-    return { role: "Verification author", label: "GLM 5.3", provider: "OpenCode Go" };
+    return { role: "Verification author", label: tier === "complex" || tier === "daily" ? "GLM 5.3" : "DeepSeek Flash", provider: "OpenCode Go" };
   }
   if (r.includes("coord") || r.includes("test") || r.includes("doc") || r.includes("research")) {
     return { role: "Coordinator", label: "DeepSeek Flash", provider: "OpenCode Go" };
@@ -753,8 +753,8 @@ function matrixIntentForRole(role = "", { tier = null } = {}) {
   if (r.includes("review")) {
     return tier === "complex" ? reviewerMatrixIntent() : routineReviewerIntent();
   }
-  if (tier === "routine" || r.includes("routine")) {
-    return { role: "Routine implementation", label: "DeepSeek Flash", provider: "OpenCode Go" };
+  if (tier === "daily" || tier === "complex" || r === "daily implementation") {
+    return { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" };
   }
-  return { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" };
+  return { role: "Routine implementation", label: "DeepSeek Flash", provider: "OpenCode Go" };
 }

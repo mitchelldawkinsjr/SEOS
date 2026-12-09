@@ -18,6 +18,7 @@ test("P5: two defects or a repeated blocking finding step up; the budget parks; 
   const repeated = escalationFor([reject(["F-001"]), reject(["F-001"])]);
   assert.equal(repeated.level, 1);
   assert.match(repeated.reason, /same blocking finding/);
+  assert.equal(escalationFor([fail, fail, fail]).level, 2);
   const parked = escalationFor([fail, fail, fail, fail]);
   assert.equal(parked.park, true);
   const resumed = escalationFor([fail, fail, fail, fail, { type: "blocker", payload: { code: "escalation_exhausted" } }, fail]);
@@ -94,10 +95,12 @@ test("Phase C: runtime intent asks for proof; reviewers get proof links before t
   assert.match(rev.prompt, /PROOF FIRST[\s\S]*FT-inbox: https:\/\/github\.com\/o\/r\/blob\/c{40}\/proof\/screens\/FT-inbox\.png/);
 });
 
-test("Phase D: verification authors get GLM 5.3 and escalate like implementers", () => {
+test("Phase D: verification authors start Flash-first and escalate like implementers", () => {
   const v = mapRoleToMatrixIntent("verification-author");
-  assert.deepEqual([v.role, v.label], ["Verification author", "GLM 5.3"]);
-  assert.equal(escalateIntent(v).role, "Complex implementation");
+  assert.deepEqual([v.role, v.label], ["Verification author", "DeepSeek Flash"]);
+  assert.equal(escalateIntent(v).label, "GLM 5.3");
+  assert.equal(escalateIntent(escalateIntent(v)).role, "Complex implementation");
+  assert.equal(mapRoleToMatrixIntent("verification-author", { tier: "complex" }).label, "GLM 5.3");
 });
 
 test("SEOS_V2_OPENCODE_FALLBACK moves every OpenCode Go row while Go is spent", () => {
@@ -107,7 +110,7 @@ test("SEOS_V2_OPENCODE_FALLBACK moves every OpenCode Go row while Go is spent", 
     assert.equal(mapRoleToMatrixIntent("verification-author").provider, "OpenCode Go");
     process.env.SEOS_V2_OPENCODE_FALLBACK = "codex";
     const v = mapRoleToMatrixIntent("verification-author");
-    assert.deepEqual([v.role, v.label, v.provider, v.fallbackFrom], ["Verification author", "GPT-6.2 Sol", "ChatGPT Plus", "GLM 5.3"]);
+    assert.deepEqual([v.role, v.label, v.provider, v.fallbackFrom], ["Verification author", "GPT-6.2 Sol", "ChatGPT Plus", "DeepSeek Flash"]);
     assert.equal(mapRoleToMatrixIntent("reviewer", { tier: "complex" }).label, "Sonnet 5.5", "non-OpenCode rows unchanged");
     const routine = mapRoleToMatrixIntent("implementer", { tier: "routine" });
     assert.equal(routine.provider, "ChatGPT Plus");

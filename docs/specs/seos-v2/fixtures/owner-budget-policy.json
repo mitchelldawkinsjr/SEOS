@@ -98,7 +98,8 @@
     {
       "role": "Daily implementation",
       "preferredModel": "GLM 5.3",
-      "provider": "OpenCode Go"
+      "provider": "OpenCode Go",
+      "notes": "Explicit daily/complex implementation or defect-driven escalation; not the default for unclassified work."
     },
     {
       "role": "Implementation and review",
@@ -122,13 +123,13 @@
       "role": "Routine implementation",
       "preferredModel": "DeepSeek Flash",
       "provider": "OpenCode Go",
-      "notes": "Simple, well-defined changes (doc/contract-deliverable streams)."
+      "notes": "Default for unclassified and routine implementation; escalate on repeated defects."
     },
     {
       "role": "Verification author",
-      "preferredModel": "GLM 5.3",
+      "preferredModel": "DeepSeek Flash",
       "provider": "OpenCode Go",
-      "notes": "Tests-first stream per milestone: acceptance tests (skipped until enabled) and property-based tests before features; escalates like implementation."
+      "notes": "Flash-first tests and acceptance authoring; explicitly daily/complex verification starts at GLM 5.3. Escalates on defects; existing independent reviews and deterministic checks remain unchanged."
     },
     {
       "role": "Verification runner",

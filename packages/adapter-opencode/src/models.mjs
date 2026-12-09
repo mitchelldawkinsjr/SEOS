@@ -4,7 +4,7 @@
  */
 export const OPENCODE_GO_CATALOG = Object.freeze({
   "GLM 5.3": {
-    roleHints: ["Daily implementation", "Frontend engineer", "Backend engineer"],
+    roleHints: ["Daily implementation"],
     preferredIds: [
       "opencode-go/glm-5.3",
       "opencode-go/glm-5.3-flash",
@@ -16,7 +16,7 @@ export const OPENCODE_GO_CATALOG = Object.freeze({
     paid: false,
   },
   "DeepSeek Flash": {
-    roleHints: ["Coordinator", "Testing / documentation", "Testing", "Documentation"],
+    roleHints: ["Coordinator", "Routine implementation", "Verification author", "Frontend engineer", "Backend engineer", "Testing / documentation", "Testing", "Documentation"],
     preferredIds: [
       "opencode-go/deepseek-v4.1-flash",
       "opencode/deepseek-v4.1-flash",
@@ -101,8 +101,8 @@ export function resolveModelForRole(role, availableModels = []) {
       return resolveOpenCodeModel({ label, availableModels });
     }
   }
-  // Default everyday impl
-  return resolveOpenCodeModel({ label: "GLM 5.3", availableModels });
+  // Default everyday implementation is Flash-first.
+  return resolveOpenCodeModel({ label: "DeepSeek Flash", availableModels });
 }
 
 export function isOpenCodeGoOrFreeModel(modelId = "") {
