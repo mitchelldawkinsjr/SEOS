@@ -5,8 +5,8 @@ import { approvedMergeHead, mergePrNumber } from "./merge-guard.mjs";
  *
  * Level-triggered: every interval it derives the lane from current SEOS state +
  * PR state and writes only cards whose lane changed, so a missed webhook or a
- * restart self-heals. Done means the PR merged; a merged PR also reconciles the
- * workstream to `merged` (fallback when the repo webhook is missing).
+ * restart self-heals. PR reconciliation also runs without a Projects board to
+ * recover the workstream state when a repo webhook is missing.
  */
 
 const IN_PROGRESS = new Set([
@@ -53,6 +53,7 @@ export function createBoardSync({
   log = console,
   onMerged = null, // async (markMerged result) => void — e.g. milestone roll-forward
 } = {}) {
+  const reconciliationEnabled = typeof github?.getPullRequestState === "function";
   const lanes = new Map(); // githubIssueRef -> last lane written
   const prs = new Map(); // prRef -> closed PR state (final, never re-fetched)
   const searched = new Map(); // workstreamId -> last marker search with no hit (ms)
@@ -161,6 +162,7 @@ export function createBoardSync({
     store.recordIssueNotice(ws.id, key, `${ws.key} issue updated: PR #${prNum} ${status}`);
   }
 
+  let startupTimer = null;
   let timer = null;
   let inFlight = false;
   let last = { at: null, ok: null, moved: [], errors: [] };
@@ -175,7 +177,7 @@ export function createBoardSync({
   }
 
   async function runOnce() {
-    if (!enabled) return { skipped: true, reason: "disabled" };
+    if (!enabled && !reconciliationEnabled) return { skipped: true, reason: "disabled" };
     if (inFlight) return { skipped: true, reason: "in_flight" };
     inFlight = true;
     const moved = [];
@@ -197,17 +199,18 @@ export function createBoardSync({
       for (const ws of store.listWorkstreams()) {
         let pr = null;
         const implementer = ["implementer", "verification-author"].includes(String(ws.role || "").toLowerCase());
-        if (implementer && !ws.prRef && FINISHED.has(ws.state) && repoOf.get(ws.epicId)) {
+        if (reconciliationEnabled && implementer && !ws.prRef && FINISHED.has(ws.state) && repoOf.get(ws.epicId)) {
           await discoverPr(ws, repoOf.get(ws.epicId), errors);
         }
-        if (ws.prRef && !["merged", "cancelled"].includes(ws.state)) {
+        if (reconciliationEnabled && ws.prRef && !["merged", "cancelled"].includes(ws.state)) {
           pr = await prState(ws.prRef);
-          if (ws.state === "awaiting_merge" && pr?.state === "open" && pr.mergeable === false) {
+          if (enabled && ws.state === "awaiting_merge" && pr?.state === "open" && pr.mergeable === false) {
             sendBackForMerge(ws, errors);
             ws.state = store.getWorkstream(ws.id)?.state || ws.state;
           }
           // Owner auto-merge: squash open review-ok PRs when the plane flag is on.
           if (
+            enabled &&
             ws.state === "awaiting_merge" &&
             pr?.state === "open" &&
             pr.mergeable !== false &&
@@ -260,15 +263,17 @@ export function createBoardSync({
             }
           }
         }
-        try {
-          await publishPrStatus(ws, pr, errors);
-        } catch (err) {
-          errors.push({ ref: ws.githubIssueRef, label: ws.key, code: "pr_status_failed", message: err.message });
+        if (enabled) {
+          try {
+            await publishPrStatus(ws, pr, errors);
+          } catch (err) {
+            errors.push({ ref: ws.githubIssueRef, label: ws.key, code: "pr_status_failed", message: err.message });
+          }
+          const lane = boardStatus(ws, pr);
+          if (!byEpic.has(ws.epicId)) byEpic.set(ws.epicId, []);
+          byEpic.get(ws.epicId).push(lane);
+          if (ws.githubIssueRef) await move(ws.githubIssueRef, lane, ws.key);
         }
-        const lane = boardStatus(ws, pr);
-        if (!byEpic.has(ws.epicId)) byEpic.set(ws.epicId, []);
-        byEpic.get(ws.epicId).push(lane);
-        if (ws.githubIssueRef) await move(ws.githubIssueRef, lane, ws.key);
       }
       for (const epic of epics) {
         if (epic.githubIssueRef && byEpic.has(epic.id)) {
@@ -289,23 +294,26 @@ export function createBoardSync({
   }
 
   function start() {
-    if (!enabled || timer) return status();
+    if ((!enabled && !reconciliationEnabled) || timer) return status();
     const ms = Math.max(10_000, Number(intervalMs) || 60_000);
     log.log(`[board-sync] enabled interval=${ms}ms`);
-    setTimeout(() => void runOnce(), 3_000);
+    startupTimer = setTimeout(() => void runOnce(), 3_000);
+    startupTimer.unref?.();
     timer = setInterval(() => void runOnce(), ms);
     if (typeof timer.unref === "function") timer.unref();
     return status();
   }
 
   function stop() {
+    if (startupTimer) clearTimeout(startupTimer);
     if (timer) clearInterval(timer);
+    startupTimer = null;
     timer = null;
     return status();
   }
 
   function status() {
-    return { enabled, running: Boolean(timer), intervalMs, last };
+    return { enabled, reconciliationEnabled, running: Boolean(timer), intervalMs, last };
   }
 
   return { start, stop, status, runOnce };

@@ -127,7 +127,7 @@ Every 60s (`SEOS_V2_BOARD_SYNC_MS`; off with `SEOS_V2_BOARD_SYNC=0`) the plane m
 | Review | run finished and its draft PR is open |
 | Done | PR merged (also marks the workstream `merged` if the webhook missed it), cancelled, or finished with nothing to merge (reviewer/no-change) |
 
-Only changed cards are written. Status: `GET /v1/github/board`; force a pass: `POST /v1/github/board/sync`. Token needs the `project` scope.
+Only changed cards are written. Card updates require the `project` scope. The same polling interval applies to PR reconciliation when a Project is absent or board updates are disabled. Reconciliation needs GitHub access to read the repository's PRs. View status with `GET /v1/github/board` and run a pass with `POST /v1/github/board/sync`.
 
 ### Recover after a merge/retry race
 
