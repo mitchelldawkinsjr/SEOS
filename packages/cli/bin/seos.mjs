@@ -49,6 +49,7 @@ const WORKFLOWS = [
   "issue-auto-triage.yml",
   "issue-spec.yml",
   "issue-implement.yml",
+  "epic-progression.yml",
 ];
 
 const DISPATCH_SCRIPTS = [
@@ -59,9 +60,14 @@ const DISPATCH_SCRIPTS = [
   "compose-context.mjs",
   "generate-issue-spec.sh",
   "run-issue-implement.sh",
+  "epic-progression.mjs",
+  "run-epic-progression.mjs",
 ];
 
 const LABELS = [
+  ["epic-auto", "Opt in to epic progression", "0E8A16"],
+  ["epic-paused", "Pause epic progression", "666666"],
+  ["epic-verified", "Owner accepted completion evidence", "0E8A16"],
   ["needs-spec", "Request AI acceptance criteria", "C5DEF5"],
   ["spec-added", "AI-generated acceptance criteria posted", "0E8A16"],
   ["ready", "Trigger Cursor cloud agent implementation", "FBCA04"],
