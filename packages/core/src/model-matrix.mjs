@@ -4,7 +4,7 @@ import { loadOwnerBudgetPolicy, loadCapabilityRegistry } from "@seos/economics";
 const PROVIDERS = { opencode: "OpenCode Go", claude: "Claude Pro", codex: "ChatGPT Plus" };
 const EXTRA_ROWS = [
   { role: "Complex verification author", preferredModel: "GLM 5.3", provider: "OpenCode Go", notes: "Explicit daily/complex verification." },
-  { role: "Escalation step 1", preferredModel: "GLM 5.3", provider: "OpenCode Go", notes: "After two defects on a Flash-first workstream." },
+  { role: "Escalation step 1", preferredModel: "GLM 5.3", provider: "OpenCode Go", notes: "After two defects on a Flash-first workstream; independent of its initial model selection." },
   { role: "Escalation step 2", preferredModel: "Sonnet 5.5", provider: "Claude Pro", notes: "After three defects, or two for a higher-risk starting tier." },
 ];
 

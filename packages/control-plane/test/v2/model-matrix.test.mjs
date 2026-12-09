@@ -18,7 +18,7 @@ test("owner matrix persists, rejects paid or unknown routes and stale edits", ()
       assert.throws(() => store.setModelMatrix({ revision: 0, overrides }), (e) => e.status === 400);
     }
     assert.throws(() => store.setModelMatrix({ revision: 0, overrides: {}, actor: "agent:reviewer" }), (e) => e.status === 403);
-    const saved = store.setModelMatrix({ revision: 0, overrides: { "Daily implementation": "DeepSeek Flash", "Escalation step 2": "GPT-6.2 Sol" } });
+    const saved = store.setModelMatrix({ revision: 0, overrides: { "Higher-risk implementation": "DeepSeek Flash", "Escalation step 2": "GPT-6.2 Sol" } });
     assert.equal(saved.revision, 1);
     assert.throws(() => store.setModelMatrix({ revision: 0, overrides: {} }), (e) => e.status === 409);
     store.close();
@@ -29,7 +29,12 @@ test("owner matrix persists, rejects paid or unknown routes and stale edits", ()
     const first = escalateIntent(initialIntent, matrix.overrides);
     assert.equal(first.label, "GLM 5.3");
     assert.equal(escalateIntent(first, matrix.overrides).label, "GPT-6.2 Sol");
-    assert.equal(mapRoleToMatrixIntent("implementer", { tier: "daily", matrix: matrix.overrides }).label, "DeepSeek Flash");
+    for (const tier of ["daily", "complex"]) {
+      const flash = mapRoleToMatrixIntent("implementer", { tier, matrix: matrix.overrides });
+      assert.equal(flash.label, "DeepSeek Flash");
+      assert.equal(escalateIntent(flash, matrix.overrides).label, "GLM 5.3");
+      assert.equal(escalateIntent(escalateIntent(flash, matrix.overrides), matrix.overrides).label, "GPT-6.2 Sol");
+    }
     assert.equal(Object.keys(store.setModelMatrix({ revision: 1, overrides: {} }).overrides).length, 0);
   } finally {
     store.close();

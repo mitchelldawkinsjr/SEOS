@@ -634,14 +634,13 @@ export function escalationFor(history = [], role = "", env = process.env) {
 export function escalateIntent(intent, matrix = {}) {
   // Stage is independent of the configured label: even when two roles use the
   // same model, the next defect must advance the bounded escalation ladder.
-  const first = !intent.escalationStage && (
-    /^(Routine implementation|Coordinator|Verification author)$/.test(intent.role) &&
-    (intent.role !== "Verification author" || !intent.highRisk)
-  );
+  const eligible = /^(Routine implementation|Daily implementation|Higher-risk implementation|Coordinator|Verification author)$/.test(intent.role);
+  const startsFlash = intent.label === "DeepSeek Flash" || intent.fallbackFrom === "DeepSeek Flash";
+  const first = !intent.escalationStage && eligible && (startsFlash || /^(Routine implementation|Coordinator)$/.test(intent.role) || (intent.role === "Verification author" && !intent.highRisk));
   if (first) {
     return { ...opencodeFallback(applyModelMatrix({ role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" }, matrix, "Escalation step 1")), escalated: true, escalationStage: 1 };
   }
-  if (intent.escalationStage === 1 || /^(Daily implementation|Verification author|Complex verification author)$/.test(intent.role)) {
+  if (intent.escalationStage === 1 || /^(Daily implementation|Higher-risk implementation|Verification author|Complex verification author)$/.test(intent.role)) {
     const defaultStrong = reviewerMatrixIntent();
     const strong = opencodeFallback(process.env.SEOS_V2_REVIEWER_FALLBACK
       ? defaultStrong
@@ -770,8 +769,11 @@ function matrixIntentForRole(role = "", { tier = null } = {}) {
   if (r.includes("review")) {
     return tier === "complex" ? reviewerMatrixIntent() : routineReviewerIntent();
   }
-  if (tier === "daily" || tier === "complex" || r === "daily implementation") {
-    return { role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" };
+  if (tier === "complex" || r === "higher-risk implementation") {
+    return { role: "Higher-risk implementation", label: "GLM 5.3", provider: "OpenCode Go" };
+  }
+  if (tier === "daily" || r === "daily implementation") {
+    return { role: "Daily implementation", label: "DeepSeek Flash", provider: "OpenCode Go" };
   }
   return { role: "Routine implementation", label: "DeepSeek Flash", provider: "OpenCode Go" };
 }

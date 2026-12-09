@@ -32,12 +32,13 @@ describe("opencode go catalog", () => {
     assert.equal(r.label, "DeepSeek Flash");
   });
 
-  it("defaults generic implementation and verification to Flash, reserving explicit daily for GLM", () => {
+  it("defaults generic implementation and verification to Flash, reserving explicit higher-risk for GLM", () => {
     const available = ["opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3"];
     for (const role of ["implementer", "Frontend engineer", "Backend engineer", "Verification author"]) {
       assert.equal(resolveModelForRole(role, available).label, "DeepSeek Flash");
     }
-    assert.equal(resolveModelForRole("Daily implementation", available).label, "GLM 5.3");
+    assert.equal(resolveModelForRole("Daily implementation", available).label, "DeepSeek Flash");
+    assert.equal(resolveModelForRole("Higher-risk implementation", available).label, "GLM 5.3");
   });
   it("blocks bedrock/ergo ids", () => {
     assert.equal(isBlockedPaidProviderModel("us.amazon.ergo-1.0"), true);

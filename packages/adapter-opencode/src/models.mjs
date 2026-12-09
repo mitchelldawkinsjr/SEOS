@@ -4,7 +4,7 @@
  */
 export const OPENCODE_GO_CATALOG = Object.freeze({
   "GLM 5.3": {
-    roleHints: ["Daily implementation"],
+    roleHints: ["Higher-risk implementation"],
     preferredIds: [
       "opencode-go/glm-5.3",
       "opencode-go/glm-5.3-flash",
@@ -16,7 +16,7 @@ export const OPENCODE_GO_CATALOG = Object.freeze({
     paid: false,
   },
   "DeepSeek Flash": {
-    roleHints: ["Coordinator", "Routine implementation", "Verification author", "Frontend engineer", "Backend engineer", "Testing / documentation", "Testing", "Documentation"],
+    roleHints: ["Coordinator", "Routine implementation", "Daily implementation", "Verification author", "Frontend engineer", "Backend engineer", "Testing / documentation", "Testing", "Documentation"],
     preferredIds: [
       "opencode-go/deepseek-v4.1-flash",
       "opencode/deepseek-v4.1-flash",

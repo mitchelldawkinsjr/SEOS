@@ -25,7 +25,7 @@ function MatrixForm({ matrix, refresh }: { matrix: ModelMatrix; refresh: () => P
 
   function maximumUsage() {
     // Keep review independent, complex verification stronger, and escalation available.
-    const cheapRoles = ["Coordinator", "Routine implementation", "Daily implementation", "Verification author"];
+    const cheapRoles = ["Coordinator", "Routine implementation", "Daily implementation", "Higher-risk implementation", "Verification author"];
     const next: Record<string, string> = {};
     for (const role of cheapRoles) {
       const row = matrix.rows.find((r) => r.role === role);
@@ -62,7 +62,7 @@ function MatrixForm({ matrix, refresh }: { matrix: ModelMatrix; refresh: () => P
         <button className="btn btn-primary" type="button" disabled={busy || !changed} onClick={() => void save()}>{busy ? "Saving…" : "Save model matrix"}</button>
         <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => void refresh()}>Refresh saved matrix</button>
       </div>
-      <p className="muted">Maximum usage starts everyday implementation and verification on Flash, retains independent reviews, and escalates on defects. Presets replace the draft; changes are not active until saved.</p>
+      <p className="muted">Everyday implementation and verification default to Flash. Maximum usage also starts explicitly complex implementation on Flash while preserving stronger complex verification and independent reviews. Presets replace the draft; save to activate. Choose progressively stronger escalation models.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       {message && <p role="status">{message}</p>}
       <table className="data-table">

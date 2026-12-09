@@ -65,12 +65,12 @@ describe("mapRoleToMatrixIntent", () => {
     assert.equal(a.label, "Ergo");
     assert.equal(a.provider, "Amazon Bedrock");
   });
-  it("routine reviews go to Sol, complex reviews to Sonnet; implementers to Flash unless explicitly daily/complex", () => {
+  it("routine reviews go to Sol, complex reviews to Sonnet; implementers to Flash unless explicitly complex", () => {
     assert.equal(mapRoleToMatrixIntent("reviewer").label, "GPT-6.2 Sol");
     assert.equal(mapRoleToMatrixIntent("reviewer", { tier: "complex" }).label, "Sonnet 5.5");
     assert.equal(mapRoleToMatrixIntent("complex-reviewer").label, "Sonnet 5.5");
     assert.equal(mapRoleToMatrixIntent("implementer").label, "DeepSeek Flash");
-    assert.equal(mapRoleToMatrixIntent("implementer", { tier: "daily" }).label, "GLM 5.3");
+    assert.equal(mapRoleToMatrixIntent("implementer", { tier: "daily" }).label, "DeepSeek Flash");
     assert.equal(mapRoleToMatrixIntent("implementer", { tier: "complex" }).label, "GLM 5.3");
     assert.equal(mapRoleToMatrixIntent("verification-author").label, "DeepSeek Flash");
     assert.equal(mapRoleToMatrixIntent("verification-author", { tier: "complex" }).label, "GLM 5.3");

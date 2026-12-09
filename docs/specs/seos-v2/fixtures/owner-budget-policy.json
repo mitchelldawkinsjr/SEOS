@@ -97,9 +97,15 @@
     },
     {
       "role": "Daily implementation",
+      "preferredModel": "DeepSeek Flash",
+      "provider": "OpenCode Go",
+      "notes": "Flash-first everyday implementation; stronger models are reserved for escalation and explicitly higher-risk work."
+    },
+    {
+      "role": "Higher-risk implementation",
       "preferredModel": "GLM 5.3",
       "provider": "OpenCode Go",
-      "notes": "Explicit daily/complex implementation or defect-driven escalation; not the default for unclassified work."
+      "notes": "Explicit complex-tier implementation, not the default."
     },
     {
       "role": "Implementation and review",
