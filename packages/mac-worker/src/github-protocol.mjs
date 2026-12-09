@@ -50,7 +50,7 @@ export function checkMergedWorkstreamPr({ repoFullName, branch, workstreamId, ru
     const prs = JSON.parse(r.stdout || "[]");
     if (!Array.isArray(prs)) return { ok: false, error: "invalid_pr_list" };
     const hit = prs.find(pr => pr.headRefName === branch &&
-      String(pr.body || "").split(/\\s+/).includes(marker) && pr.url);
+      String(pr.body || "").split(/\s+/).includes(marker) && pr.url);
     return { ok: true, merged: Boolean(hit), prRef: hit?.url || null };
   } catch {
     return { ok: false, error: "invalid_pr_list" };
