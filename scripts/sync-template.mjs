@@ -32,6 +32,7 @@ for (const file of [
   "issue-auto-triage.yml",
   "issue-spec.yml",
   "issue-implement.yml",
+  "epic-progression.yml",
 ]) {
   await copyFile(
     join(ROOT, "workflows", file),
@@ -47,6 +48,8 @@ for (const file of [
   "compose-context.mjs",
   "generate-issue-spec.sh",
   "run-issue-implement.sh",
+  "epic-progression.mjs",
+  "run-epic-progression.mjs",
 ]) {
   await copyFile(
     join(ROOT, "packages/dispatch", file),
