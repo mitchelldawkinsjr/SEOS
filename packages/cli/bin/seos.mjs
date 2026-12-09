@@ -65,6 +65,7 @@ const DISPATCH_SCRIPTS = [
 ];
 
 const LABELS = [
+  ["epic-managed", "Dispatch only through epic progression", "1D76DB"],
   ["epic-auto", "Opt in to epic progression", "0E8A16"],
   ["epic-paused", "Pause epic progression", "666666"],
   ["epic-verified", "Owner accepted completion evidence", "0E8A16"],
