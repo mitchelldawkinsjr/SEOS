@@ -1,5 +1,5 @@
 // Pure V1 progression policy. Hub checkboxes are owner acceptance, not PR inference.
-export function plan(body, children, {paused=false, limit=1}={}) {
+export function plan(body, children, {paused=false, limit=1, autoAccept=false}={}) {
   if (!Number.isInteger(limit) || limit<1) throw Error('Invalid concurrency');
   const rows=[]; let milestone=null;
   for(const line of body.split(/\r?\n/)){
@@ -20,13 +20,16 @@ export function plan(body, children, {paused=false, limit=1}={}) {
     const next=new Set(stack).add(id);
     for(const dep of byId.get(id).deps) visit(dep,next);
   };
-  for(const r of rows) visit(r.id);
+  for(const r of rows) {
+    visit(r.id);
+    if(r.deps.some(d=>byId.get(d).milestone>r.milestone)) throw Error('Forward milestone dependency '+r.id);
+  }
   const mapping=new Map();
   for(const c of children){
     if(mapping.has(c.id)||!byId.has(c.id)) throw Error('Invalid child mapping '+c.id);
     mapping.set(c.id,c);
   }
-  const accepted=r=>r.done && mapping.get(r.id)?.closed===true && mapping.get(r.id)?.verified===true;
+  const accepted=r=>(r.done || autoAccept) && mapping.get(r.id)?.closed===true && mapping.get(r.id)?.verified===true;
   const pending=rows.filter(r=>!accepted(r));
   if(paused||!pending.length) return [];
   const stage=Math.min(...pending.map(r=>r.milestone));
