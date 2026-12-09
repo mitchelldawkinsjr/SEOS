@@ -1,3 +1,4 @@
+import { approvedMergeHead, mergePrNumber } from "./merge-guard.mjs";
 /**
  * GitHub Project board projection: moves each workstream's child issue (and the
  * epic hub issue) across Status swimlanes Todo → In Progress → Review → Done.
@@ -215,21 +216,23 @@ export function createBoardSync({
             typeof github.mergePullRequest === "function"
           ) {
             const repo = repoOf.get(ws.epicId);
-            const num = Number(String(ws.prRef).replace(/^.*[#/]/, ""));
-            if (repo && Number.isFinite(num) && num > 0) {
+            const num = mergePrNumber(ws.prRef, repo);
+            const approval = approvedMergeHead(store, ws, pr);
+            if (repo && num && approval.ok) {
               try {
                 const merged = await github.mergePullRequest({
+                  expectedHeadSha: approval.sha,
                   repoFullName: repo,
                   number: num,
                   method: "squash",
                   commitTitle: `${ws.key}: ${ws.title || "SEOS auto-merge"}`,
                 });
-                if (merged?.ok && typeof store.markMerged === "function") {
+                if (merged?.ok && merged.merged === true && typeof store.markMerged === "function") {
                   const marked = store.markMerged(ws.id, { actor: "owner-auto-merge" });
                   if (onMerged && marked?.milestoneComplete?.complete) await onMerged(marked);
                   pr = await prState(ws.prRef);
                   ws.state = store.getWorkstream(ws.id)?.state || ws.state;
-                } else if (!merged?.ok) {
+                } else if (!merged?.ok || merged.merged !== true) {
                   errors.push({
                     ref: ws.prRef,
                     label: ws.key,

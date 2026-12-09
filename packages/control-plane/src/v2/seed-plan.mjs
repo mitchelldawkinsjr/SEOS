@@ -391,6 +391,7 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
           ...acceptance.map((a) => `- ${a.id}: ${a.requirement}${a.verification.type === "command" ? ` (gate runs \`${a.verification.command}\`)` : ""}`),
           "Name each test with its AC id. Mark them skipped/todo (test.todo, it.skip, pytest.mark.skip) so the repo checks stay green; feature streams enable them as they implement.",
           "Test behavior through public entry points (HTTP routes, CLI, exported functions), not internals. For pure rules (qualification, scoring, parsing, validation) prefer property-based tests (fast-check or the repo's equivalent) over hand-picked examples.",
+          "For security or stateful provider integration, specify invariants and add adversarial cases: stale or replaced approval, cross-tenant identifiers, expiry between awaits, partial side effects, duplicate or concurrent retries, and changed resources before rollback. Use real public entry points and independent expected values; mocks must fail when a required guard is removed.",
           "Add shared fixtures and builders the feature streams can reuse.",
         ].join("\n"),
         role: "verification-author",

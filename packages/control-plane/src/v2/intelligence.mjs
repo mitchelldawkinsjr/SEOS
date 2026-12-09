@@ -59,7 +59,7 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
   }
   const reviewed = [...reviews.values()];
   const firstPass = reviewed.filter((v) => v[0]?.accepted === true).length;
-  const accepted = impl.filter((w) => w.state === "merged" || reviews.get(w.id)?.at(-1)?.accepted === true);
+  const accepted = impl.filter((w) => reviews.get(w.id)?.at(-1)?.accepted === true);
 
   // Repeated blockers: a blocking finding id raised again in a later rejected review of the same stream.
   let blocking = 0;
@@ -164,5 +164,6 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
     // API-equivalent estimate from the rate card; never a subscription charge.
     acceptedPerHundredUsdApiEquivalent: estObs && estMicros > 0 ? accepted.length / (estMicros / 100_000_000) : null,
     estimatedApiEquivalentMicros: estObs ? estMicros : null,
+    estimatedApiEquivalentMicrosPerApprovedStream: estObs && accepted.length ? estMicros / accepted.length : null,
   };
 }
