@@ -18,7 +18,7 @@ import {
 import { reviewAttempt } from "@seos/validation";
 import { modelMatrixSettings, validateModelMatrixOverrides } from "@seos/core/scheduler";
 import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
-import { unacceptedCriteria } from "./seed-plan.mjs";
+import { milestoneStatus, unacceptedCriteria } from "./seed-plan.mjs";
 import { computeIntelligence } from "./intelligence.mjs";
 import { checkPlan, MAX_PROSE_RULES } from "./learning.mjs";
 
@@ -346,6 +346,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           throw Object.assign(new Error("epic not editable"), { status: 409 });
         }
         validatePlanDag(plan);
+        assertMilestoneOrder(this, epicId, plan);
         const digest = planDigest(plan);
         const same = db
           .prepare(
@@ -477,6 +478,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         if (plan.approved) {
           return this.getEpic(epicId);
         }
+        assertMilestoneOrder(this, epicId, parseJson(plan.plan_json, {}));
         const ts = now();
         db.prepare(
           `UPDATE plan_revisions SET approved = 1, approved_by = ?, approved_at = ? WHERE id = ?`
@@ -770,11 +772,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           });
         }
         const ts = now();
-        db.prepare(
-          `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
-        ).run(WorkstreamState.merged, ts, ws.id);
-        db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
-        db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
+        if (ws.state === WorkstreamState.merged) {
+          return { workstream: serializeWorkstream(ws), unlocked: [], milestoneComplete: detectMilestoneComplete(db, ws.epic_id) };
+        }
+        settleMergedWorkstream(db, ws, ts);
 
         appendEvent({
           orgId,
@@ -840,6 +841,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (ws.state === WorkstreamState.merged && prRef && prRef !== ws.pr_ref) {
+          throw Object.assign(new Error("merged workstream PR is immutable"), { status: 409 });
+        }
         const ts = now();
         db.prepare(
           `UPDATE workstreams SET
@@ -998,6 +1002,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (ws.state === WorkstreamState.merged || ws.state === WorkstreamState.cancelled) {
+          throw Object.assign(new Error("terminal workstream cannot be reviewed again"), { status: 409 });
+        }
         const allowedScope = parseJson(ws.scope_globs, []);
         const finalReview = reviewAttempt({
           claimedSuccess,
@@ -1264,12 +1271,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         if (merged && wsId) {
           // Human reconcile path — nested transaction not available; inline merge unlock
           const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(wsId);
-          if (ws && !isAgentActor(actor)) {
-            db.prepare(
-              `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
-            ).run(WorkstreamState.merged, ts, ws.id);
-            db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
-            db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
+          if (ws && !isAgentActor(actor) && ws.state !== WorkstreamState.merged) {
+            const prRef = payload?.pull_request?.html_url;
+            // A marker on a later PR must not replace the canonical PR after merge.
+            if (prRef && ws.pr_ref && prRef !== ws.pr_ref) {
+              return { duplicate: false, deliveryId, source, event, action: "pr_ref_mismatch", result: null };
+            }
+            if (prRef && !ws.pr_ref) {
+              db.prepare("UPDATE workstreams SET pr_ref = ? WHERE id = ?").run(prRef, ws.id);
+            }
+            settleMergedWorkstream(db, ws, ts);
             appendEvent({
               orgId,
               epicId: ws.epic_id,
@@ -1676,7 +1687,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     rejectStaleCompletion(workstreamId, fenceToken) {
       const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
       if (!ws) return { accepted: false, reason: "missing" };
-      if (fenceToken !== ws.fence_token) {
+      if (ws.state === WorkstreamState.merged || fenceToken !== ws.fence_token) {
         return { accepted: false, reason: "stale_fence", code: "E13" };
       }
       return { accepted: true };
@@ -1687,6 +1698,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if ([WorkstreamState.merged, WorkstreamState.cancelled].includes(ws.state)) {
+          throw Object.assign(new Error("terminal workstream cannot be parked"), { status: 409 });
+        }
         if (paidAllowed && !policy.meteredEnabled) {
           throw Object.assign(new Error("paid overflow denied by policy"), {
             status: 409,
@@ -1719,6 +1733,11 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           .get(correlationId);
         if (!attempt) {
           return { status: "missing", action: "operator_block", code: "E12" };
+        }
+        const current = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(attempt.workstream_id);
+        if (!current || [WorkstreamState.merged, WorkstreamState.cancelled].includes(current.state) ||
+            attempt.fence_token !== current.fence_token || attempt.state === AttemptState.terminal) {
+          return { status: "stale", action: "noop", code: "E13", attemptId: attempt.id };
         }
         if (attempt.external_run_ref) {
           return {
@@ -1796,6 +1815,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(attempt.workstream_id);
         if (!ws) throw Object.assign(new Error("workstream not found"), { status: 404 });
+        if ([WorkstreamState.merged, WorkstreamState.cancelled].includes(ws.state) ||
+            attempt.fence_token !== ws.fence_token || attempt.state === AttemptState.terminal) {
+          return { released: false, stale: true, code: "E13", workstream: serializeWorkstream(ws) };
+        }
         const ts = now();
 
         const held = db
@@ -2411,7 +2434,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
 
     isRemoteLaunchHeld(id, workerId) {
       const row = db
-        .prepare("SELECT state, claimed_by FROM remote_launches WHERE id = ?")
+        .prepare(`SELECT r.state, r.claimed_by FROM remote_launches r
+          JOIN workstreams w ON w.id = r.workstream_id
+          WHERE r.id = ? AND w.state NOT IN ('merged', 'cancelled')`)
         .get(String(id));
       return Boolean(row && row.state === "claimed" && row.claimed_by === workerId);
     },
@@ -2449,6 +2474,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         throw Object.assign(new Error("workstreamId, epicId, correlationId required"), {
           status: 400,
         });
+      }
+      const wsState = db.prepare("SELECT state FROM workstreams WHERE id = ?").get(workstreamId);
+      if (!wsState || ["merged", "cancelled"].includes(wsState.state)) {
+        throw Object.assign(new Error("terminal workstream cannot enqueue"), { status: 409, code: "E13" });
       }
       const id = newId("rl");
       const ts = now();
@@ -2534,12 +2563,12 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return withTransaction(db, () => {
         const held = db
           .prepare(
-            `SELECT * FROM remote_launches WHERE state = 'claimed' AND claimed_by = ? ORDER BY claimed_at ASC LIMIT 1`
+            `SELECT r.* FROM remote_launches r JOIN workstreams w ON w.id = r.workstream_id WHERE r.state = 'claimed' AND r.claimed_by = ? AND w.state NOT IN ('merged','cancelled') ORDER BY r.claimed_at ASC LIMIT 1`
           )
           .get(workerId);
         if (held) return serializeRemoteLaunch(held);
         const row = db
-          .prepare(`SELECT * FROM remote_launches WHERE state = 'queued' ORDER BY created_at ASC`)
+          .prepare(`SELECT r.* FROM remote_launches r JOIN workstreams w ON w.id = r.workstream_id WHERE r.state = 'queued' AND w.state NOT IN ('merged','cancelled') ORDER BY r.created_at ASC`)
           .all()
           .find((r) => repoMatches(parseJson(r.intent_json, {})?.repo, repos));
         if (!row) return null;
@@ -2712,6 +2741,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           status: 409,
           code: "stale_worker",
         });
+      }
+      const current = db.prepare("SELECT state FROM workstreams WHERE id = ?").get(row.workstream_id);
+      if (!current || ["merged", "cancelled"].includes(current.state)) {
+        return { launch: serializeRemoteLaunch(row), duplicate: true };
       }
       const ts = now();
       const correlationId = row.correlation_id;
@@ -3388,6 +3421,38 @@ function provenForMilestone(db, epicId, milestone) {
     if (v?.status === "passed") for (const c of v.criteria || []) if (c.status === "passed") ids.push(c.id);
   }
   return ids;
+}
+
+// Must run inside the same transaction as the merge. Late worker results and
+// retry callbacks must never resurrect a terminal stream or retain its write lease.
+function settleMergedWorkstream(db, ws, ts) {
+  db.prepare(`UPDATE workstreams SET state = ?, fence_token = fence_token + 1,
+    agent_id = NULL, updated_at = ? WHERE id = ?`).run(WorkstreamState.merged, ts, ws.id);
+  db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
+  db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
+  db.prepare("UPDATE attempts SET state = ?, updated_at = ? WHERE workstream_id = ? AND state != ?")
+    .run(AttemptState.terminal, ts, ws.id, AttemptState.terminal);
+  db.prepare("UPDATE session_bindings SET status = 'superseded', updated_at = ? WHERE workstream_id = ? AND status = 'active'")
+    .run(ts, ws.id);
+  db.prepare(`UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ?
+    WHERE workstream_id = ? AND state IN ('queued','claimed')`)
+    .run(JSON.stringify({ ok: false, code: "merged_elsewhere" }), ts, ws.id);
+}
+
+// Both direct plan requests and approval of a previously drafted plan enforce
+// the same ordering. A re-plan of the current milestone remains possible.
+function assertMilestoneOrder(store, epicId, plan) {
+  const target = plan?.seed?.milestone;
+  if (!target) return;
+  const epic = store.getEpic(epicId);
+  if (!epic) return;
+  const status = milestoneStatus(epic, store.listWorkstreams({ epicId }), store.provenCriteria(epicId));
+  const index = status.milestones.findIndex(m => m.id === target);
+  const blocked = status.milestones.slice(0, Math.max(0, index)).find(m => m.status !== "done");
+  if (blocked) {
+    throw Object.assign(new Error(`Cannot advance to ${target}: ${blocked.id} is ${blocked.status}`),
+      { status: 409, code: "milestone_incomplete" });
+  }
 }
 
 function detectMilestoneComplete(db, epicId) {
