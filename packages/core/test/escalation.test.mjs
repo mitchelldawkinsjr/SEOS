@@ -5,16 +5,16 @@ import { escalationFor, escalateIntent, buildLaunchIntent, mapRoleToMatrixIntent
 const fail = { type: "blocker", payload: { code: "verification_failed" } };
 const reject = (ids) => ({ type: "review_verdict", payload: { accepted: false, findings: ids.map((id) => ({ id, blocking: true })) } });
 
-test("P5: no escalation for one defect, environment failures, or reviewers", () => {
+test("P5: one failed check, environment failures, and reviewer runs do not escalate", () => {
   assert.equal(escalationFor([fail]).level, 0);
   assert.equal(escalationFor([{ type: "blocker", payload: { code: "verification_env" } }, { type: "blocker", payload: { code: "rate_limited" } }]).level, 0);
   assert.equal(escalationFor([fail, fail, fail, fail], "reviewer").level, 0);
   assert.equal(escalationFor([{ type: "review_verdict", payload: { accepted: false, kind: "conflict" } }, fail]).level, 0, "merge conflicts are not defects");
 });
 
-test("P5: two defects or a repeated blocking finding step up; the budget parks; an owner resume resets it", () => {
+test("P5: the first rejected review steps up; the budget parks and an owner resume resets it", () => {
   assert.equal(escalationFor([fail, reject(["F-001"])]).level, 1);
-  assert.equal(escalationFor([reject(["F-001"])]).level, 0);
+  assert.equal(escalationFor([reject(["F-001"])]).level, 1);
   const repeated = escalationFor([reject(["F-001"]), reject(["F-001"])]);
   assert.equal(repeated.level, 1);
   assert.match(repeated.reason, /same blocking finding/);

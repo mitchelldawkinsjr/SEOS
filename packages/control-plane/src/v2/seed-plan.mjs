@@ -407,7 +407,7 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
       workstreams.push({
         key: wiringKey,
         title: truncate(`Wire ${milestoneId} work into indexes and CI`, 96),
-        task: `Link every ${milestoneId} stream's work from the shared files (indexes, routers, app config, migrations) and add each new test to CI. Make all checks pass on main. Change nothing else.`,
+        task: `For each ${milestoneId} stream, identify the index, router, app config and migration files it adds or reuses. Link the applicable paths from the shared indexes, including existing files that need no edits. Confirm the links resolve and each new suite runs through the existing CI entry point. Record which surfaces do not apply. Keep existing bindings and configuration values unless the approved milestone requires a change.`,
         role: "implementer",
         scopeGlobs: [...new Set([...shared, ...scopes, ...roots.map((r) => `${r}/**`)])], // integrator runs last, alone, so it may touch anything
         milestone: milestoneId,

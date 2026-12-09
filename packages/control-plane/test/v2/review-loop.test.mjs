@@ -42,12 +42,23 @@ test("reviewer reviews the PR, requests a fixup, then approves", async () => {
   try {
     const f1 = await runNext(() => ({ prRef: PR, branch: "seos/F-x" }));
     assert.equal(f1.intent.workstreamKey, "F");
+    assert.equal(f1.intent.label, "DeepSeek Flash");
+    assert.match(f1.intent.prompt, /check the diff against each explicit requirement/);
     assert.equal(key("F").state, "completed");
 
     const j1 = await runNext((l) => ({
-      review: { verdict: "request_changes", summary: "Missing test", findings: [{ path: "src/a.ts", line: 3, severity: "major", issue: "no test", fix: "add one" }], headSha: "abc" },
+      review: {
+        verdict: "request_changes", summary: "The test needs to cover the normal entry point.", headSha: "abc",
+        findings: [
+          { id: "F-001", path: "src/a.ts", line: 3, severity: "P2", issue: "no test", fix: "add one", verification: "run npm test" },
+          { id: "F-002", severity: "P1", issue: "already fixed", status: "verified" },
+          { id: "F-003", severity: "P3", issue: "optional rename", blocking: false },
+        ],
+        structured: { criteria: [{ id: "AC-001", status: "not_verified" }, { id: "AC-002", status: "passed" }] },
+      },
     }));
     assert.equal(j1.intent.workstreamKey, "J");
+    assert.equal(j1.intent.label, "GPT-6.2 Sol");
     assert.deepEqual(
       { prRef: j1.intent.reviewTarget.prRef, branch: j1.intent.reviewTarget.branch, key: j1.intent.reviewTarget.key },
       { prRef: PR, branch: "seos/F-x", key: "F" }
@@ -59,9 +70,14 @@ test("reviewer reviews the PR, requests a fixup, then approves", async () => {
 
     const f2 = await runNext(() => ({ prRef: PR, branch: "seos/F-x" }));
     assert.equal(f2.intent.workstreamKey, "F");
+    assert.equal(f2.intent.branch, "seos/F-x");
+    assert.equal(f2.intent.label, "GLM 5.3");
     assert.equal(f2.intent.repair, true);
     assert.match(f2.intent.prompt, /FIXUP/);
-    assert.match(f2.intent.prompt, /src\/a\.ts:3 \[major\] no test — fix: add one/);
+    assert.match(f2.intent.prompt, /F-001 \[P2\] src\/a\.ts:3 no test — Expected: add one — Verify: run npm test/);
+    assert.match(f2.intent.prompt, /The test needs to cover the normal entry point/);
+    assert.match(f2.intent.prompt, /AC-001 \(not_verified\)/);
+    assert.doesNotMatch(f2.intent.prompt, /F-002|F-003|AC-002/);
     assert.equal(key("J").state, "ready");
 
     await runNext(() => ({ review: { verdict: "approve", summary: "LGTM", findings: [], headSha: "def" } }));

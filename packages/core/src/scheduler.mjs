@@ -348,11 +348,9 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const childRef = ws.githubIssueRef || null;
   const isReviewer = String(ws.role || "").toLowerCase() === "reviewer";
   const reviewTarget = isReviewer ? findReviewTarget(store, ws) : null;
-  const fixup = isReviewer
-    ? null
-    : ws.state === "changes_requested"
-      ? reviewFindings(store, ws)
-      : verificationFixup(store, ws);
+  const gateFixup = isReviewer ? null : verificationFixup(store, ws);
+  const reviewFixup = !isReviewer && (ws.state === "changes_requested" || gateFixup) ? reviewFindings(store, ws) : null;
+  const fixup = [reviewFixup, gateFixup].filter(Boolean).join("\n\n");
   const basePrompt = isReviewer && reviewTarget?.prRef
     ? reviewerPrompt(ws, reviewTarget, epic, objective, planContext(store, { ...ws, key: reviewTarget.key, title: reviewTarget.title }, epic))
     : ws.prompt ||
@@ -386,7 +384,9 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const lessons = rules.length ? `Owner-approved lessons for this organization:\n${rules.map((r) => `- ${r.summary}`).join("\n")}` : null;
   const risk = classifyWorkstreamRisk(ws, ctx);
   const riskBrief = !isReviewer && risk !== "routine" ? `Risk classification: ${risk}. Before editing, enumerate invariants and dependencies. Implement the smallest coherent slice that satisfies the approved requirement. Test real entry points and negative cases: wrong tenant, stale approval, expired authorization, partial writes, retries, and conflicting evidence where applicable. Do not invent provider behavior or weaken tests. If scope cannot safely deliver the requirement, report the gap instead of implementing an unsafe substitute.` : null;
-  const stable = [lessons, basePrompt, riskBrief].filter(Boolean).join("\n\n");
+  const selfCheck = isReviewer ? null : "Before committing, check the diff against each explicit requirement. Match each requirement to a changed path and a test or direct inspection that would catch it if missing. Run the relevant checks and report the results and any remaining gaps. If an integration reuses an existing route, config or migration, trace it to the exact file and verify the links or wiring called for by the task.";
+  const taskPrompt = [basePrompt, riskBrief, selfCheck].filter(Boolean).join("\n\n");
+  const stable = [lessons, taskPrompt].filter(Boolean).join("\n\n");
   const prompt = fixup ? `${stable}\n\n${fixup}` : stable;
 
   // P4: a fix-up continues the provider session that wrote the code, if the model is unchanged,
@@ -395,7 +395,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const resumeSession =
     last?.sessionRef && last.label === matrixIntent.label ? { sessionRef: last.sessionRef, workerId: last.workerId || null } : null;
   const resumePrompt = resumeSession
-    ? `${fixup}\n\nYou are continuing your earlier session on branch ${workstreamBranch(ws)}: same task and scope. Commit on this branch; do not push or open a PR.`
+    ? `${fixup}\n\nYou are continuing your earlier session on branch ${workstreamBranch(ws)}: same task and scope. Commit on this branch; do not push or open a PR. ${selfCheck}`
     : null;
 
   // P6: what this launch's context is made of, by digest, so reuse and drift are measurable.
@@ -410,7 +410,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
       roleVersion: matrixIntent.role,
       segments: [
         lessons ? { kind: "S0", content: lessons } : null,
-        { kind: "S1", content: basePrompt },
+        { kind: "S1", content: taskPrompt },
         fixup ? { kind: "D1", content: fixup } : null,
       ].filter(Boolean),
       sourceRefs: [ws.id],
@@ -543,6 +543,7 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
       : null,
     "Review the change: run `git diff origin/main...HEAD`, read the changed files, and run the relevant tests/checks if the repo has them.",
     "Check correctness, scope (no files outside the approved scope), tests, and security. Do not edit, commit or push repository files.",
+    "Separate reproduced code defects from environment limits. Use matching-head CI for checks the local sandbox cannot run. If evidence for a required criterion is still missing, record it as not_verified with the reason.",
     t.priorReview?.findings?.length && t.priorReview.accepted === false
       ? `TARGETED RE-REVIEW: your previous review requested changes. Check each prior finding first and keep its id (status verified if fixed, reopened if not), then review only what changed since; still raise any new critical defect.\nPrior findings:\n${t.priorReview.findings
           .slice(0, 30)
@@ -582,27 +583,37 @@ function verificationFixup(store, ws) {
 function reviewFindings(store, ws) {
   const v = store.latestReviewVerdict?.(ws.id);
   if (!v || v.accepted !== false) return null;
-  const findings = (v.findings || [])
-    .slice(0, 30)
-    .map((f) => `- ${f.path || "?"}${f.line ? `:${f.line}` : ""} [${f.severity || "major"}] ${f.issue || ""}${f.fix ? ` — fix: ${f.fix}` : ""}`);
+  const findings = (v.findings || []).filter(isOpenBlockingFinding).slice(0, 30).map((f) => [
+    `- ${f.id || "Finding"} [${f.severity || "major"}] ${f.path || "?"}${f.line ? `:${f.line}` : ""} ${f.issue || ""}`,
+    f.fix ? `Expected: ${f.fix}` : null,
+    f.verification ? `Verify: ${f.verification}` : null,
+  ].filter(Boolean).join(" — "));
+  const criteria = (v.structured?.criteria || []).filter((criterion) => criterion.status !== "passed");
   return [
-    `FIXUP: the reviewer requested changes on ${ws.prRef || "your PR"}. Address every finding on this same branch, commit, and stay within scope.`,
-    v.summary ? `Review summary: ${String(v.summary).slice(0, 1500)}` : null,
-    findings.length ? `Findings:\n${findings.join("\n")}` : null,
+    `FIXUP: the reviewer requested changes on ${ws.prRef || "your PR"}${v.headSha ? ` at ${v.headSha}` : ""}. Resolve the open blockers in scope on this branch, preserve verified fixes, and report the check and result for each finding ID.`,
+    v.reviewSummary || v.summary ? `Review summary: ${String(v.reviewSummary || v.summary).slice(0, 1500)}` : null,
+    findings.length ? `Open blocking findings:\n${findings.join("\n")}` : null,
+    criteria.length ? `Acceptance criteria still needing evidence: ${criteria.map(({ id, status }) => `${id} (${status})`).join(", ")}` : null,
   ]
     .filter(Boolean)
     .join("\n");
 }
 
+function isOpenBlockingFinding(finding) {
+  return finding && finding.blocking !== false && !["verified", "invalidated", "deferred"].includes(finding.status);
+}
+
 /**
  * P5 deterministic escalation from a stream's own outcomes (no LLM). Counts implementation
  * defects since the last owner resume: failed repo checks and rejected (non-conflict) reviews.
- * Two defects → one step up; three defects → two steps up (unless parked). At
+ * The first rejected review or second failed implementation run steps up;
+ * three defects step up twice. At
  * SEOS_V2_ESCALATION_PARK_AFTER defects (default 4) → park for a human.
  */
 export function escalationFor(history = [], role = "", env = process.env) {
   if (String(role || "").toLowerCase().includes("review")) return { level: 0, parks: 0 };
   let defects = 0;
+  let rejectedReview = false;
   let parks = 0;
   let repeated = false;
   let securityDefect = false;
@@ -612,16 +623,21 @@ export function escalationFor(history = [], role = "", env = process.env) {
     if (e.type === "blocker" && p.code === "escalation_exhausted") {
       parks += 1; // the owner resumed after a park: a fresh budget
       defects = 0;
+      rejectedReview = false;
       repeated = false;
       securityDefect = false;
       seen = new Set();
     } else if (e.type === "blocker" && p.code === "verification_failed") {
       defects += 1;
     } else if (e.type === "review_verdict" && p.accepted === false && p.kind !== "conflict") {
+      const findings = (p.findings || []).filter(isOpenBlockingFinding);
+      const missingCriteria = (p.structured?.criteria || []).some((criterion) => criterion.status !== "passed");
+      if (p.findings?.length && !findings.length && !missingCriteria) continue;
       defects += 1;
-      for (const f of p.findings || []) {
-        if (f?.blocking !== false && !["verified", "invalidated", "deferred"].includes(f?.status) && (f?.severity === "P0" || (f?.severity === "P1" && f?.basis === "security"))) securityDefect = true;
-        if (!f?.id || f.blocking === false || ["verified", "invalidated", "deferred"].includes(f.status)) continue;
+      rejectedReview = true;
+      for (const f of findings) {
+        if (f.severity === "P0" || (f.severity === "P1" && f.basis === "security")) securityDefect = true;
+        if (!f.id) continue;
         if (seen.has(f.id)) repeated = true;
         seen.add(f.id);
       }
@@ -633,6 +649,7 @@ export function escalationFor(history = [], role = "", env = process.env) {
   if (defects >= 2 || repeated) {
     return { level: Math.min(2, defects - 1), parks, reason: repeated ? "the same blocking finding was raised twice" : `${defects} failed implementation runs` };
   }
+  if (rejectedReview) return { level: 1, parks, reason: "independent review requested changes" };
   return { level: 0, parks };
 }
 
@@ -643,13 +660,13 @@ export function escalationFor(history = [], role = "", env = process.env) {
 export function escalateIntent(intent, matrix = {}) {
   // Stage is independent of the configured label: even when two roles use the
   // same model, the next defect must advance the bounded escalation ladder.
-  const eligible = /^(Routine implementation|Daily implementation|Higher-risk implementation|Coordinator|Verification author)$/.test(intent.role);
+  const eligible = /^(Routine implementation|Daily implementation|Higher-risk implementation|Coordinator|Verification author|Complex verification author)$/.test(intent.role);
   const startsFlash = intent.label === "DeepSeek Flash" || intent.fallbackFrom === "DeepSeek Flash";
-  const first = !intent.escalationStage && eligible && (startsFlash || /^(Routine implementation|Coordinator)$/.test(intent.role) || (intent.role === "Verification author" && !intent.highRisk));
+  const first = !intent.escalationStage && eligible && startsFlash && intent.risk !== "critical";
   if (first) {
     return { ...opencodeFallback(applyModelMatrix({ role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" }, matrix, "Escalation step 1")), escalated: true, escalationStage: 1 };
   }
-  if (intent.escalationStage === 1 || /^(Daily implementation|Higher-risk implementation|Verification author|Complex verification author)$/.test(intent.role)) {
+  if (intent.escalationStage === 1 || (!intent.escalationStage && eligible)) {
     const defaultStrong = reviewerMatrixIntent();
     const strong = opencodeFallback(process.env.SEOS_V2_REVIEWER_FALLBACK
       ? defaultStrong
@@ -729,9 +746,10 @@ export function mapRoleToMatrixIntent(role = "", opts = {}) {
 // and verification-author roles are routed; review and architect roles stay independent.
 export function classifyWorkstreamRisk(ws = {}, ctx = {}) {
   if (!/implement|verification.author/i.test(String(ws.role || ""))) return "routine";
-  const subject = [ws.title, ctx.task, ...(ws.scopeGlobs || [])].filter(Boolean).join(" ");
+  const requirement = String(ctx.task || "").split("\n\nOwn only your scope.")[0];
+  const subject = [ws.title, requirement, ...(ws.scopeGlobs || [])].filter(Boolean).join(" ");
   if (/\b(auth(?:entication|orization)?|oauth|consent|tenant|tenancy|security|permissions?|secrets?|credential[s]?|rollback|uninstall|revocation|deletion|delete|provider writes?|provisioning|idempotenc\w*)\b/i.test(subject)) return "critical";
-  if (ctx.tier === "complex" || /\b(orchestration|lifecycle|integration|state machine|migration|concurren\w*|recovery|adapter|shared contract[s]?)\b/i.test(subject)) return "complex";
+  if (ctx.tier === "complex" || ["runtime", "scaffold"].includes(ctx.deliverable) || /\b(orchestration|lifecycle|integration|state machines?|migrations?|concurren\w*|recovery|adapters?|shared contracts?|indexes and CI)\b/i.test(subject)) return "complex";
   return "routine";
 }
 
