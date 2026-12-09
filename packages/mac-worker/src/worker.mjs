@@ -136,7 +136,7 @@ async function pollV2() {
   let result = null;
   console.log("Claimed V2 launch", launch.id, wsKey);
   try {
-    const implementer = (intent.role || "implementer") === "implementer";
+    const implementer = ["implementer", "verification-author"].includes(intent.role || "implementer");
     const { checkMergedWorkstreamPr } = await import("./github-protocol.mjs");
     const checkMerged = () => checkMergedWorkstreamPr({
       repoFullName: intent.repo, branch, workstreamId: launch.workstreamId,
