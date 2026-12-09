@@ -760,6 +760,39 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }));
     },
 
+    // Old plans can leave a reviewer in the queue after its target merged
+    // manually. Retire only reviewers linked by an approved plan, not arbitrary
+    // open issue threads, and never synthesize an approval.
+    retireMergedReviewers() {
+      return withTransaction(db, () => {
+        const rows = db.prepare(`SELECT epic_id, plan_json FROM plan_revisions WHERE approved = 1
+          ORDER BY revision DESC`).all();
+        const seen = new Set();
+        const retired = [];
+        for (const row of rows) {
+          const plan = parseJson(row.plan_json, {});
+          for (const entry of plan.workstreams || []) {
+            const key = row.epic_id + ":" + entry.key;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            if (entry.role !== "reviewer" || !entry.reviewsKey) continue;
+            const reviewer = db.prepare("SELECT * FROM workstreams WHERE epic_id = ? AND key = ? AND org_id = ?")
+              .get(row.epic_id, entry.key, orgId);
+            const target = db.prepare("SELECT state FROM workstreams WHERE epic_id = ? AND key = ? AND org_id = ?")
+              .get(row.epic_id, entry.reviewsKey, orgId);
+            if (!reviewer || target?.state !== WorkstreamState.merged ||
+                [WorkstreamState.completed, WorkstreamState.cancelled, WorkstreamState.merged].includes(reviewer.state)) continue;
+            const ts = now();
+            settleMergedWorkstream(db, reviewer, ts, WorkstreamState.cancelled, "review_target_merged");
+            appendEvent({ orgId, epicId: row.epic_id, workstreamId: reviewer.id,
+              type: "cancelled", payload: { summary: `${entry.key} retired: target ${entry.reviewsKey} already merged`, code: "review_target_merged" } });
+            retired.push(reviewer.id);
+          }
+        }
+        return retired;
+      });
+    },
+
     markMerged(workstreamId, { actor = "github-reconcile" } = {}) {
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
@@ -2413,7 +2446,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           ws.state === WorkstreamState.failed ||
           (ws.state === WorkstreamState.completed && role === "reviewer") ||
           // An implementer that finished without opening a PR did not land anything.
-          (ws.state === WorkstreamState.completed && role === "implementer" && !ws.pr_ref);
+          (ws.state === WorkstreamState.completed && ["implementer", "verification-author"].includes(role) && !ws.pr_ref);
         if (!ok) {
           throw Object.assign(new Error(`cannot re-run ${ws.key} in state ${ws.state}`), { status: 409 });
         }
@@ -3311,7 +3344,7 @@ function hasUnmetDependencies(db, workstreamId) {
     if (!finished.has(e.state)) return true;
     if (reviewer || e.condition === "completed") return false;
     // An implementer must land its work; finishing without a PR means it produced nothing.
-    if (String(e.role || "").toLowerCase() === "implementer") return true;
+    if (["implementer", "verification-author"].includes(String(e.role || "implementer").toLowerCase())) return true;
     return Boolean(e.pr_ref); // research/no-change streams with no PR have nothing to merge
   });
 }
@@ -3425,9 +3458,9 @@ function provenForMilestone(db, epicId, milestone) {
 
 // Must run inside the same transaction as the merge. Late worker results and
 // retry callbacks must never resurrect a terminal stream or retain its write lease.
-function settleMergedWorkstream(db, ws, ts) {
+function settleMergedWorkstream(db, ws, ts, state = WorkstreamState.merged, code = "merged_elsewhere") {
   db.prepare(`UPDATE workstreams SET state = ?, fence_token = fence_token + 1,
-    agent_id = NULL, updated_at = ? WHERE id = ?`).run(WorkstreamState.merged, ts, ws.id);
+    agent_id = NULL, updated_at = ? WHERE id = ?`).run(state, ts, ws.id);
   db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
   db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
   db.prepare("UPDATE attempts SET state = ?, updated_at = ? WHERE workstream_id = ? AND state != ?")
@@ -3436,7 +3469,7 @@ function settleMergedWorkstream(db, ws, ts) {
     .run(ts, ws.id);
   db.prepare(`UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ?
     WHERE workstream_id = ? AND state IN ('queued','claimed')`)
-    .run(JSON.stringify({ ok: false, code: "merged_elsewhere" }), ts, ws.id);
+    .run(JSON.stringify({ ok: false, code }), ts, ws.id);
 }
 
 // Both direct plan requests and approval of a previously drafted plan enforce
