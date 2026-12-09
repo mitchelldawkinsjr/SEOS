@@ -159,9 +159,11 @@ export function createScheduler({
           continue;
         }
 
-        let matrixIntent = mapRoleToMatrixIntent(ws.role, { tier: planContext(store, ws, null).tier, matrix });
+        const ctx = planContext(store, ws, store.getEpic?.(ws.epicId));
+        const risk = classifyWorkstreamRisk(ws, ctx);
+        let matrixIntent = mapRoleToMatrixIntent(ws.role, { tier: ctx.tier, matrix, risk });
         if (esc.level > 0) {
-          for (let step = 0; step < esc.level; step++) matrixIntent = escalateIntent(matrixIntent, matrix);
+          for (let step = 0; step < esc.level; step++) matrixIntent = enforceRiskFloor(escalateIntent(matrixIntent, matrix), risk);
           store.escalate?.(ws.id, { level: esc.level, reason: esc.reason, label: matrixIntent.label, nonce: esc.parks });
         }
         const intent = buildLaunchIntent(store, ws, matrixIntent);
@@ -381,7 +383,9 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   // P8: only owner-approved rules reach prompts (stable, so they go first for prefix caching).
   const rules = (store.activeRules?.() || []).filter((r) => r.target === (isReviewer ? "reviewer" : "implementer"));
   const lessons = rules.length ? `Owner-approved lessons for this organization:\n${rules.map((r) => `- ${r.summary}`).join("\n")}` : null;
-  const stable = lessons ? `${lessons}\n\n${basePrompt}` : basePrompt;
+  const risk = classifyWorkstreamRisk(ws, ctx);
+  const riskBrief = !isReviewer && risk !== "routine" ? `Risk classification: ${risk}. Before editing, enumerate invariants and dependencies. Implement the smallest coherent slice that satisfies the approved requirement. Test real entry points and negative cases: wrong tenant, stale approval, expired authorization, partial writes, retries, and conflicting evidence where applicable. Do not invent provider behavior or weaken tests. If scope cannot safely deliver the requirement, report the gap instead of implementing an unsafe substitute.` : null;
+  const stable = [lessons, basePrompt, riskBrief].filter(Boolean).join("\n\n");
   const prompt = fixup ? `${stable}\n\n${fixup}` : stable;
 
   // P4: a fix-up continues the provider session that wrote the code, if the model is unchanged,
@@ -600,6 +604,7 @@ export function escalationFor(history = [], role = "", env = process.env) {
   let defects = 0;
   let parks = 0;
   let repeated = false;
+  let securityDefect = false;
   let seen = new Set();
   for (const e of history) {
     const p = e.payload || {};
@@ -607,13 +612,15 @@ export function escalationFor(history = [], role = "", env = process.env) {
       parks += 1; // the owner resumed after a park: a fresh budget
       defects = 0;
       repeated = false;
+      securityDefect = false;
       seen = new Set();
     } else if (e.type === "blocker" && p.code === "verification_failed") {
       defects += 1;
     } else if (e.type === "review_verdict" && p.accepted === false && p.kind !== "conflict") {
       defects += 1;
       for (const f of p.findings || []) {
-        if (!f?.id || f.blocking === false) continue;
+        if (f?.blocking !== false && !["verified", "invalidated", "deferred"].includes(f?.status) && (f?.severity === "P0" || (f?.severity === "P1" && f?.basis === "security"))) securityDefect = true;
+        if (!f?.id || f.blocking === false || ["verified", "invalidated", "deferred"].includes(f.status)) continue;
         if (seen.has(f.id)) repeated = true;
         seen.add(f.id);
       }
@@ -621,6 +628,7 @@ export function escalationFor(history = [], role = "", env = process.env) {
   }
   const parkAfter = Math.max(2, Number(env.SEOS_V2_ESCALATION_PARK_AFTER) || 4);
   if (defects >= parkAfter) return { level: 2, park: true, parks, reason: `${defects} failed implementation runs` };
+  if (securityDefect) return { level: 2, parks, reason: "critical or blocking security defect" };
   if (defects >= 2 || repeated) {
     return { level: Math.min(2, defects - 1), parks, reason: repeated ? "the same blocking finding was raised twice" : `${defects} failed implementation runs` };
   }
@@ -713,7 +721,27 @@ export function mapRoleToMatrixIntent(role = "", opts = {}) {
   // The existing emergency reviewer fallback takes precedence over saved routing.
   const selected = base.role === "Complex reviewer" && process.env.SEOS_V2_REVIEWER_FALLBACK
     ? base : applyModelMatrix(base, opts.matrix, base.highRisk ? "Complex verification author" : base.role);
-  return opencodeFallback(selected);
+  return enforceRiskFloor(opencodeFallback(selected), opts.risk);
+}
+
+// Classification is deliberately conservative and deterministic. Only implementation
+// and verification-author roles are routed; review and architect roles stay independent.
+export function classifyWorkstreamRisk(ws = {}, ctx = {}) {
+  if (!/implement|verification.author/i.test(String(ws.role || ""))) return "routine";
+  const subject = [ws.title, ctx.task, ...(ws.scopeGlobs || [])].filter(Boolean).join(" ");
+  if (/\b(auth(?:entication|orization)?|oauth|consent|tenant|tenancy|security|permissions?|secrets?|credential[s]?|rollback|uninstall|revocation|deletion|delete|provider writes?|provisioning|idempotenc\w*)\b/i.test(subject)) return "critical";
+  if (ctx.tier === "complex" || /\b(orchestration|lifecycle|integration|state machine|migration|concurren\w*|recovery|adapter|shared contract[s]?)\b/i.test(subject)) return "complex";
+  return "routine";
+}
+
+export function enforceRiskFloor(intent, risk = "routine") {
+  if (risk === "critical" && intent.provider === "OpenCode Go") {
+    return { ...intent, label: "GPT-6.2 Sol", provider: "ChatGPT Plus", risk, riskFloorApplied: true };
+  }
+  if (risk === "complex" && intent.provider === "OpenCode Go" && intent.label === "DeepSeek Flash") {
+    return { ...intent, label: "GLM 5.3", risk, riskFloorApplied: true };
+  }
+  return risk === "routine" ? intent : { ...intent, risk };
 }
 
 function matrixIntentForRole(role = "", { tier = null } = {}) {

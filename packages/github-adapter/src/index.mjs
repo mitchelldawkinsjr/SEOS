@@ -215,7 +215,13 @@ export function createMockGithubAdapter() {
       number,
       method = "squash",
       commitTitle = null,
+      expectedHeadSha = null,
     } = {}) {
+      if (expectedHeadSha !== null) {
+        const ref = `https://github.com/${repoFullName}/pull/${number}`;
+        const pr = pullRequests.get(ref) || pullRequests.get(`${repoFullName}#${number}`);
+        if (pr?.headSha !== expectedHeadSha) return { ok: false, code: "conflict" };
+      }
       return {
         ok: true,
         merged: true,
@@ -637,6 +643,7 @@ export function createLiveGithubAdapter({
         merged: Boolean(json.merged_at || json.merged),
         url: json.html_url || null,
         head: json.head?.ref || null,
+        headSha: json.head?.sha || null,
         base: json.base?.ref || null,
         mergeable: typeof json.mergeable === "boolean" ? json.mergeable : null, // null = GitHub still computing
       };
@@ -912,6 +919,7 @@ export function createLiveGithubAdapter({
       number,
       method = "squash",
       commitTitle = null,
+      expectedHeadSha = null,
     } = {}) {
       if (!token) return { ok: false, code: "missing_token" };
       const [owner, repo] = String(repoFullName || "").split("/");
@@ -919,6 +927,10 @@ export function createLiveGithubAdapter({
       const body = {
         merge_method: ["merge", "squash", "rebase"].includes(method) ? method : "squash",
       };
+      if (expectedHeadSha !== null) {
+        if (!/^[a-f0-9]{40}$/i.test(expectedHeadSha)) return { ok: false, code: "invalid_head_sha" };
+        body.sha = expectedHeadSha;
+      }
       if (commitTitle) body.commit_title = String(commitTitle).slice(0, 240);
       const { ok, status, json } = await rest(`/repos/${owner}/${repo}/pulls/${number}/merge`, {
         method: "PUT",
@@ -934,7 +946,7 @@ export function createLiveGithubAdapter({
       }
       return {
         ok: true,
-        merged: Boolean(json?.merged ?? true),
+        merged: json?.merged === true,
         method: body.merge_method,
         sha: json?.sha || null,
         pull: {

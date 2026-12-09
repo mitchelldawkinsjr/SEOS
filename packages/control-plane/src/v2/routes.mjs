@@ -1,3 +1,4 @@
+import { approvedMergeHead, mergePrNumber } from "./merge-guard.mjs";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1005,28 +1006,37 @@ async function maybeAutoMerge(store, github, workstreamId) {
   if (!ws.prRef) return { skipped: true, reason: "no_pr" };
   const epic = store.getEpic(ws.epicId);
   const repo = epic?.repo;
-  const num = Number(String(ws.prRef).replace(/^.*[#/]/, ""));
-  if (!repo || !Number.isFinite(num) || num <= 0) {
+  const num = mergePrNumber(ws.prRef, repo);
+  if (!repo || !num) {
     return { skipped: true, reason: "bad_pr_ref" };
   }
   try {
+    const pr = await github.getPullRequestState?.(ws.prRef);
+    const approval = approvedMergeHead(store, ws, pr);
+    if (!approval.ok) return { skipped: true, reason: approval.reason };
     if (typeof github.markPullRequestReady === "function") {
-      await github.markPullRequestReady({
+      const ready = await github.markPullRequestReady({
         repoFullName: repo,
         number: num,
         labels: ["seos:review-ok"],
       });
+      if (!ready?.ok) return { ok: false, reason: "ready_failed" };
     }
     if (typeof github.mergePullRequest !== "function") {
       return { ok: false, reason: "merge_unsupported" };
     }
+    const finalApproval = approvedMergeHead(store, ws, await github.getPullRequestState?.(ws.prRef));
+    if (!finalApproval.ok || finalApproval.sha !== approval.sha || !store.getAutoMerge()) {
+      return { skipped: true, reason: finalApproval.reason || "approval_or_setting_changed" };
+    }
     const merged = await github.mergePullRequest({
+      expectedHeadSha: finalApproval.sha,
       repoFullName: repo,
       number: num,
       method: "squash",
       commitTitle: `${ws.key}: ${ws.title || "SEOS auto-merge"}`,
     });
-    if (!merged?.ok) {
+    if (!merged?.ok || merged.merged !== true) {
       return {
         ok: false,
         reason: merged?.code || "merge_failed",

@@ -1057,6 +1057,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             reasons: [],
             actor,
             headSha,
+            prRef: ws.pr_ref || null,
           },
         });
         insertLesson(db, {
