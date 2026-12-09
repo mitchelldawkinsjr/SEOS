@@ -170,7 +170,7 @@ export function createBoardSync({
     // shortcut: one REST call per open PR per interval; batch via GraphQL if PR count grows past ~100
     const r = await github.getPullRequestState(prRef);
     if (!r?.ok) return null;
-    if (r.state === "closed") prs.set(prRef, r);
+    if (r.state === "closed" && r.merged) prs.set(prRef, r);
     return r;
   }
 
@@ -200,7 +200,7 @@ export function createBoardSync({
         if (implementer && !ws.prRef && FINISHED.has(ws.state) && repoOf.get(ws.epicId)) {
           await discoverPr(ws, repoOf.get(ws.epicId), errors);
         }
-        if (ws.prRef && FINISHED.has(ws.state)) {
+        if (ws.prRef && !["merged", "cancelled"].includes(ws.state)) {
           pr = await prState(ws.prRef);
           if (ws.state === "awaiting_merge" && pr?.state === "open" && pr.mergeable === false) {
             sendBackForMerge(ws, errors);
@@ -253,6 +253,7 @@ export function createBoardSync({
           if (pr?.merged && typeof store.markMerged === "function") {
             try {
               const merged = store.markMerged(ws.id, { actor: "github-reconcile" });
+              ws.state = store.getWorkstream(ws.id)?.state || ws.state;
               if (onMerged && merged?.milestoneComplete?.complete) await onMerged(merged);
             } catch (err) {
               errors.push({ ref: ws.prRef, label: ws.key, code: "mark_merged_failed", message: err.message });
