@@ -675,7 +675,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
             const pr = await githubAdapter.getPullRequestState(reported.prRef);
             const marker = "seos:workstream:" + ws.id;
             if (pr?.ok && pr.merged && pr.head === launch.intent?.branch &&
-                String(pr.body || "").split(/\\s+/).includes(marker) &&
+                String(pr.body || "").split(/\s+/).includes(marker) &&
                 store.isRemoteLaunchHeld(launchId, body.workerId)) {
               store.bindWorkstreamGithub(ws.id, { prRef: reported.prRef, branch: pr.head });
               const marked = store.markMerged(ws.id, { actor: "github-reconcile" });
