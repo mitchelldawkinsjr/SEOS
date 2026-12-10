@@ -4,6 +4,8 @@ import { workstreamStateLabel } from "../lib/schedulerTick";
 type Props = {
   workstreams: Workstream[];
   dependencies?: EpicDependency[];
+  /** Any node opens its session (live while running, the last run otherwise). */
+  onSelect?: (ws: Workstream) => void;
 };
 
 /**
@@ -11,7 +13,7 @@ type Props = {
  * depth: streams that don't depend on each other share a column and stack,
  * so work that runs in parallel looks parallel instead of a single A → B → C line.
  */
-export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
+export function WorkstreamDag({ workstreams, dependencies = [], onSelect }: Props) {
   if (!workstreams.length) {
     return <p className="muted">No workstreams to map.</p>;
   }
@@ -110,7 +112,25 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
           const holder = w.lease?.holder || w.session?.agentId;
           const active = ["running", "leased", "validating"].includes(status);
           return (
-            <g key={w.id} transform={`translate(${p.x - nodeW / 2}, ${p.y - nodeH / 2})`}>
+            <g
+              key={w.id}
+              transform={`translate(${p.x - nodeW / 2}, ${p.y - nodeH / 2})`}
+              className={onSelect ? "dag-node-hit" : undefined}
+              role={onSelect ? "button" : undefined}
+              tabIndex={onSelect ? 0 : undefined}
+              aria-label={onSelect ? `Open session for ${w.key || w.id}` : undefined}
+              onClick={onSelect ? () => onSelect(w) : undefined}
+              onKeyDown={
+                onSelect
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelect(w);
+                      }
+                    }
+                  : undefined
+              }
+            >
               <rect
                 className={`dag-node ${active ? "dag-node-active" : ""}`}
                 width={nodeW}

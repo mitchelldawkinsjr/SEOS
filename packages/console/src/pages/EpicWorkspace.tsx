@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, listField } from "../api/client";
 import type { TimelineEvent, Workstream } from "../api/types";
+import { AttachLightbox } from "../components/AttachLightbox";
 import { DataState } from "../components/DataState";
 import { MoneyCell } from "../components/MoneyCell";
 import { MilestonePanel } from "../components/MilestonePanel";
@@ -9,6 +10,7 @@ import { WorkstreamDag } from "../components/WorkstreamDag";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
 import { cezarCockpitUrl, cezarRunUrl } from "../lib/cezar";
+import { launchForWorkstream, resolveLaunchModel } from "../lib/launchModel";
 import {
   formatSchedulerTickNote,
   summarizeWorkstreamPosture,
@@ -28,6 +30,17 @@ function currentWorkstreams(
 
 const TIMELINE_LIMIT = 50;
 
+type AttachLaunch = {
+  id: string;
+  workstreamId?: string;
+  state?: string;
+  claimedBy?: string | null;
+  intent?: Record<string, unknown>;
+  result?: Record<string, unknown> | null;
+  updatedAt?: string;
+  createdAt?: string;
+};
+
 export function EpicWorkspacePage() {
   const { id = "" } = useParams();
   const epicId = decodeURIComponent(id);
@@ -37,6 +50,39 @@ export function EpicWorkspacePage() {
   const [showAllEvents, setShowAllEvents] = useState(false);
   const workstreams = useResource(() => api.getWorkstreams(epicId), [epicId]);
   const scheduler = useResource(() => api.getSchedulerStatus(), []);
+  const [attachWs, setAttachWs] = useState<Workstream | null>(null);
+  const [attachLaunches, setAttachLaunches] = useState<AttachLaunch[]>([]);
+
+  // The selected stream's own launches; re-checked while open so a new run takes over the view.
+  useEffect(() => {
+    if (!attachWs) {
+      setAttachLaunches([]);
+      return;
+    }
+    let cancelled = false;
+    const pull = async () => {
+      try {
+        const res = await api.getRemoteLaunches({ workstreamId: attachWs.id, limit: 20 });
+        if (!cancelled) setAttachLaunches(listField<AttachLaunch>(res.data, ["launches", "items"]));
+      } catch {
+        /* keep the last list */
+      }
+    };
+    void pull();
+    const id = window.setInterval(() => void pull(), 5_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [attachWs?.id]);
+
+  const attachLaunch = attachWs ? launchForWorkstream(attachWs, attachLaunches) : undefined;
+  const attachModel = (() => {
+    const fromLaunch = resolveLaunchModel(attachLaunch);
+    if (fromLaunch.model) return fromLaunch;
+    const short = String(attachWs?.checkpoint?.model || "").trim().split("/").pop() || "";
+    return short ? { model: short, selected: null, actual: short, source: "result" as const } : fromLaunch;
+  })();
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [tickNote, setTickNote] = useState<string | null>(null);
@@ -311,7 +357,7 @@ export function EpicWorkspacePage() {
         <div className="section-head row">
           <div>
             <h2 id="map-title">Execution map</h2>
-            <p>Dependency order and live claim state for this epic.</p>
+            <p>Dependency order and live claim state. Click a node for its session: live while it runs, the last run otherwise.</p>
           </div>
           <div className="hero-actions">
             <Link className="btn btn-secondary" to="/runtime">
@@ -344,8 +390,36 @@ export function EpicWorkspacePage() {
             {activeExec.attempt?.state ? ` · attempt ${activeExec.attempt.state}` : ""}
           </p>
         ) : null}
-        <WorkstreamDag workstreams={wsRows} dependencies={epicDeps} />
+        <WorkstreamDag workstreams={wsRows} dependencies={epicDeps} onSelect={setAttachWs} />
       </section>
+
+      <AttachLightbox
+        open={Boolean(attachWs)}
+        onClose={() => setAttachWs(null)}
+        launchId={attachLaunch?.id || null}
+        kicker={[
+          attachLaunch?.state === "claimed" ? "Live attach" : "Last session",
+          attachWs?.key || attachWs?.id,
+          (attachLaunch?.intent as { role?: string } | undefined)?.role,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+        title={
+          attachModel.model
+            ? attachModel.source === "intent"
+              ? `${attachModel.model} · selected`
+              : attachModel.model
+            : "model unknown"
+        }
+        subtitle={[
+          attachModel.source === "result" && attachModel.selected ? `selected ${attachModel.selected}` : null,
+          attachLaunch?.claimedBy,
+          attachLaunch?.state,
+          attachWs?.title,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      />
 
       <section className="panel" aria-labelledby="ws-title">
         <div className="section-head row">

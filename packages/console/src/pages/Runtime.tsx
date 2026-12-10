@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, listField } from "../api/client";
+import { AttachStream } from "../components/AttachStream";
 import { DataState } from "../components/DataState";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
@@ -19,46 +20,12 @@ type RemoteLaunchRow = {
   updatedAt?: string;
 };
 
-type StreamEvent = { seq: number; at?: string; kind?: string; text: string };
-
-const isFullKind = (kind?: string) => String(kind || "").endsWith(".full");
-
-/** Summary view hides `.full` twins; full view shows them plus lines that have no twin (status). */
-function inView(e: StreamEvent, full: boolean): boolean {
-  if (isFullKind(e.kind)) return full;
-  return !full || e.kind === "status";
-}
-
-function attachLine(e: StreamEvent): string | null {
-  const text = String(e.text || "").trim();
-  if (!text) return null;
-  // Older workers teed the model catalog and empty step markers. Hide those.
-  if (/^(opencode\/|opencode-go\/)\S+$/.test(text)) return null;
-  if (/^opencode v\d/i.test(text)) return null;
-  if (
-    text === "tool_use" ||
-    text === "step_start · step-start" ||
-    text === "step_finish · step-finish"
-  ) {
-    return null;
-  }
-  const clock = e.at ? String(e.at).slice(11, 19) : "";
-  const bang = e.kind === "err" || e.kind === "err.full" ? "! " : "";
-  const prefix = `${clock ? `${clock}  ` : ""}${bang}`;
-  // Indent continuation lines of multi-line (full view) entries under the clock.
-  return prefix + text.split("\n").join(`\n${" ".repeat(prefix.length)}`);
-}
-
 export function RuntimePage() {
   const scheduler = useResource(() => api.getSchedulerStatus(), []);
   const launches = useResource(() => api.getRemoteLaunches({ limit: 20 }), []);
   const doctor = useResource(() => api.getDoctor(), []);
   const [liveAt, setLiveAt] = useState<string | null>(null);
   const [attachId, setAttachId] = useState<string | null>(null);
-  const [streamLines, setStreamLines] = useState<StreamEvent[]>([]);
-  const [fullView, setFullView] = useState(false);
-  const streamSeq = useRef(0);
-  const streamBox = useRef<HTMLPreElement | null>(null);
 
   const sched =
     scheduler.state.status === "success" ||
@@ -109,56 +76,6 @@ export function RuntimePage() {
     const next = claimedIds[0] || null;
     if (next !== attachId) setAttachId(next);
   }, [attachId, claimedIds.join("|")]);
-
-  useEffect(() => {
-    if (!attachId) {
-      setStreamLines([]);
-      streamSeq.current = 0;
-      return;
-    }
-    let cancelled = false;
-    streamSeq.current = 0;
-    setStreamLines([]);
-    const pull = async () => {
-      try {
-        const res = await api.getRemoteLaunchEvents(attachId, {
-          after: streamSeq.current,
-          limit: 200,
-        });
-        if (cancelled) return;
-        const payload = res.data;
-        const evs = Array.isArray(payload.events) ? payload.events : [];
-        if (evs.length) {
-          setStreamLines((prev) => [...prev, ...evs].slice(-1200));
-          const maxSeq = Math.max(
-            streamSeq.current,
-            ...evs.map((e: StreamEvent) => Number(e.seq) || 0),
-            Number(payload.lastSeq) || 0,
-          );
-          streamSeq.current = maxSeq;
-        }
-      } catch {
-        /* keep last lines */
-      }
-    };
-    void pull();
-    const id = window.setInterval(() => {
-      void pull();
-    }, 2_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(id);
-    };
-  }, [attachId]);
-
-  // Launches from older workers have no `.full` twins: show their lines in either view.
-  const hasFull = streamLines.some((e) => isFullKind(e.kind));
-  const visibleLines = hasFull ? streamLines.filter((e) => inView(e, fullView)) : streamLines;
-
-  useEffect(() => {
-    const el = streamBox.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [streamLines, fullView]);
 
   return (
     <div className="page runtime-live">
@@ -364,26 +281,15 @@ export function RuntimePage() {
                 );
               })}
           </select>
-          <label className="attach-full-toggle">
-            <input
-              type="checkbox"
-              checked={fullView}
-              onChange={(e) => setFullView(e.target.checked)}
-            />
-            Full output
-          </label>
-          <span className="muted">
-            {visibleLines.length ? `${visibleLines.length} lines` : "no lines yet"}
-          </span>
         </div>
-        <pre className="attach-stream" ref={streamBox} aria-live="polite">
-          {visibleLines.length
-            ? visibleLines.map(attachLine).filter(Boolean).join("\n") ||
-              "No session text yet — waiting for the model to speak or call a tool."
-            : attachId
+        <AttachStream
+          launchId={attachId}
+          emptyHint={
+            attachId
               ? "Waiting for the session to speak or call a tool…"
-              : "No claimed launch to attach."}
-        </pre>
+              : "No claimed launch to attach."
+          }
+        />
       </section>
 
       <section className="panel" aria-labelledby="queue-title">

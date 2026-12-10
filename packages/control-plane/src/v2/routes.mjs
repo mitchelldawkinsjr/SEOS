@@ -625,8 +625,9 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         const url = new URL(req.url || "/", "http://localhost");
         const state = url.searchParams.get("state") || undefined;
         const limit = url.searchParams.get("limit") || undefined;
+        const workstreamId = url.searchParams.get("workstreamId") || undefined;
         return send(res, 200, {
-          launches: store.listRemoteLaunches({ state, limit }),
+          launches: store.listRemoteLaunches({ state, limit, workstreamId }),
         });
       }
 

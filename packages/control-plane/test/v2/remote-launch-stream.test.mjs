@@ -118,3 +118,28 @@ test("appendRemoteLaunchStream rings and lists after seq", () => {
     cleanup();
   }
 });
+
+test("listRemoteLaunches filters by workstream", () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const epic = store.createEpic({ title: "Filter", objective: "filter" });
+    store.proposePlan(epic.id, {
+      objective: "filter",
+      workstreams: [
+        { key: "A", role: "implementer", scopeGlobs: ["docs/a/**"] },
+        { key: "B", role: "implementer", scopeGlobs: ["docs/b/**"] },
+      ],
+      dependencies: [],
+    });
+    store.approvePlan(epic.id, { actor: "owner" });
+    const [a, b] = store.listWorkstreams({ epicId: epic.id });
+    const la = store.enqueueRemoteLaunch({ workstreamId: a.id, epicId: epic.id, correlationId: "corr-a", intent: {} });
+    const lb = store.enqueueRemoteLaunch({ workstreamId: b.id, epicId: epic.id, correlationId: "corr-b", intent: {} });
+    assert.deepEqual(store.listRemoteLaunches({ workstreamId: a.id }).map((l) => l.id), [la.id]);
+    assert.deepEqual(store.listRemoteLaunches({ workstreamId: b.id }).map((l) => l.id), [lb.id]);
+    assert.equal(store.listRemoteLaunches({ workstreamId: "ws_nope" }).length, 0);
+    assert.equal(store.listRemoteLaunches({}).length, 2);
+  } finally {
+    cleanup();
+  }
+});
