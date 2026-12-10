@@ -26,3 +26,17 @@ test("security blocker immediately escalates, environmental failure does not", (
   assert.equal(escalationFor([{ type: "blocker", payload: { code: "verification_env" } }]).level, 0);
   assert.equal(escalationFor([{ ...rejected, payload: { ...rejected.payload, findings: [{ severity: "P1", basis: "security", blocking: true, status: "verified" }] } }]).level, 0);
 });
+
+test("critical comes from the stream name and paths; sensitive description words start on Composer", () => {
+  const role = "implementer";
+  const ws38 = "WS38 — Client invitations (P0). Split from notifications so invite records can land with foundation work. Acceptance: invitation replay rejected; creator auth unaffected.";
+  const ws24 = "WS24 — Client identity and architecture (P0). Separate Access audience, tenant-scoped D1 tables.";
+  const ws32 = "WS32 — Content calendar (P0). Proposed publishing dates per tenant. Acceptance: no credential exposure.";
+  const ws30 = "WS30 — Delivery batches and archive (P0). Weekly release batches and download audit.";
+  assert.equal(classifyWorkstreamRisk({ role, title: ws38 }), "critical");
+  assert.equal(classifyWorkstreamRisk({ role, title: ws24 }), "critical");
+  assert.equal(classifyWorkstreamRisk({ role, title: ws32 }), "complex", "tenant/credential only in the description");
+  assert.equal(classifyWorkstreamRisk({ role, title: "Calendar UI" }, { task: "Show entries. Keep tenant scope." }), "complex");
+  assert.equal(classifyWorkstreamRisk({ role, title: "Calendar UI", scopeGlobs: ["apps/api/src/auth/**"] }), "critical", "owned path is sensitive");
+  assert.equal(classifyWorkstreamRisk({ role, title: ws30 }), "routine");
+});

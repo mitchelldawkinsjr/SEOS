@@ -807,12 +807,25 @@ export function mapRoleToMatrixIntent(role = "", opts = {}) {
 
 // Classification is deliberately conservative and deterministic. Only implementation
 // and verification-author roles are routed; review and architect roles stay independent.
+const CRITICAL_RISK = /\b(auth(?:entication|orization)?|oauth|consent|identity|invitations?|tenant|tenancy|security|permissions?|secrets?|credential[s]?|rollback|uninstall|revocation|deletion|delete|provider writes?|provisioning|idempotenc\w*)\b/i;
+const COMPLEX_RISK = /\b(orchestration|lifecycle|integration|state machines?|migrations?|concurren\w*|recovery|adapters?|shared contracts?|indexes and CI)\b/i;
+
+// The stream's name: a plan title is often the whole checkbox ("WS38 — Client invitations (P0). Split …
+// Acceptance: …"), and its long description mentions tenants and auth in nearly every portal stream.
+function workstreamName(title = "") {
+  return String(title).split(/ \(|\. /)[0];
+}
+
 export function classifyWorkstreamRisk(ws = {}, ctx = {}) {
   if (!/implement|verification.author/i.test(String(ws.role || ""))) return "routine";
   const requirement = String(ctx.task || "").split("\n\nOwn only your scope.")[0];
+  const named = [workstreamName(ws.title), ...(ws.scopeGlobs || [])].filter(Boolean).join(" ");
   const subject = [ws.title, requirement, ...(ws.scopeGlobs || [])].filter(Boolean).join(" ");
-  if (/\b(auth(?:entication|orization)?|oauth|consent|tenant|tenancy|security|permissions?|secrets?|credential[s]?|rollback|uninstall|revocation|deletion|delete|provider writes?|provisioning|idempotenc\w*)\b/i.test(subject)) return "critical";
-  if (ctx.tier === "complex" || ["runtime", "scaffold"].includes(ctx.deliverable) || /\b(orchestration|lifecycle|integration|state machines?|migrations?|concurren\w*|recovery|adapters?|shared contracts?|indexes and CI)\b/i.test(subject)) return "complex";
+  // Critical only when the stream itself is about a sensitive area (its name or owned paths).
+  if (CRITICAL_RISK.test(named)) return "critical";
+  // Sensitive words only in the description: start on Composer rather than DeepSeek Flash.
+  if (CRITICAL_RISK.test(subject)) return "complex";
+  if (ctx.tier === "complex" || ["runtime", "scaffold"].includes(ctx.deliverable) || COMPLEX_RISK.test(subject)) return "complex";
   return "routine";
 }
 
