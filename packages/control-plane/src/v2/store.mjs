@@ -2581,9 +2581,15 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return out;
     },
 
-    listRemoteLaunches({ state, limit = 40 } = {}) {
+    listRemoteLaunches({ state, limit = 40, workstreamId } = {}) {
       const lim = Math.min(100, Math.max(1, Number(limit) || 40));
-      const rows = state
+      const rows = workstreamId
+        ? db
+            .prepare(
+              `SELECT * FROM remote_launches WHERE workstream_id = ? ORDER BY created_at DESC LIMIT ?`
+            )
+            .all(String(workstreamId), lim)
+        : state
         ? db
             .prepare(
               `SELECT * FROM remote_launches WHERE state = ? ORDER BY created_at DESC LIMIT ?`

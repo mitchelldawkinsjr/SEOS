@@ -390,9 +390,10 @@ export const api = {
         reason?: string;
       };
     }>("/v1/scheduler/status"),
-  getRemoteLaunches: (opts: { state?: string; limit?: number } = {}) => {
+  getRemoteLaunches: (opts: { state?: string; limit?: number; workstreamId?: string } = {}) => {
     const q = new URLSearchParams();
     if (opts.state) q.set("state", opts.state);
+    if (opts.workstreamId) q.set("workstreamId", opts.workstreamId);
     if (opts.limit != null) q.set("limit", String(opts.limit));
     const suffix = q.toString() ? `?${q}` : "";
     return request<{

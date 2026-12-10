@@ -933,6 +933,20 @@ code {
   stroke: var(--primary);
 }
 
+.dag-node-hit {
+  cursor: pointer;
+}
+
+.dag-node-hit:focus {
+  outline: none;
+}
+
+.dag-node-hit:focus .dag-node,
+.dag-node-hit:hover .dag-node {
+  stroke: var(--primary);
+  stroke-width: 2;
+}
+
 .dag-key {
   fill: var(--primary);
   font-family: var(--font-mono);
@@ -1047,11 +1061,78 @@ code {
   border-radius: var(--radius);
   border: 1px solid var(--outline-variant);
   background: color-mix(in srgb, var(--surface) 88%, #0a0a0a);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* Unified-diff coloring in Attach full output (git-style, no highlighter dep). */
+.attach-stream .diff-line {
+  display: block;
+  margin: 0 -0.25rem;
+  padding: 0 0.25rem;
+  border-radius: 2px;
+}
+
+.attach-stream .diff-meta {
+  color: var(--on-surface-variant);
+  font-weight: 600;
+}
+
+.attach-stream .diff-hunk {
+  color: var(--info);
+  background: color-mix(in srgb, var(--info) 10%, transparent);
+}
+
+.attach-stream .diff-add {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+.attach-stream .diff-del {
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 14%, transparent);
+}
+
+.attach-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: var(--gutter-lg);
+  background: color-mix(in srgb, #000 55%, transparent);
+}
+
+.attach-lightbox-panel {
+  width: min(56rem, 100%);
+  max-height: min(86vh, 52rem);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gutter-sm);
+  padding: var(--gutter-lg);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--outline-variant);
+  background: var(--surface-container);
+  box-shadow: 0 18px 48px color-mix(in srgb, #000 45%, transparent);
+}
+
+.attach-lightbox-head {
+  display: flex;
+  gap: var(--gutter-md);
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.attach-lightbox-head h2 {
+  margin: 0.15rem 0 0;
+  font-size: 1.15rem;
+}
+
+.attach-stream-lightbox {
+  max-height: min(62vh, 36rem);
 }
 
 .doctor-grid {

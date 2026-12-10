@@ -66,3 +66,36 @@ export function launchForWorker<T extends { claimedBy?: string | null; state?: s
     mine[0]
   );
 }
+
+/** Best launch tee for a workstream: claimed first, else newest matching id/key. */
+export function launchForWorkstream<
+  T extends {
+    workstreamId?: string;
+    state?: string;
+    intent?: Record<string, unknown> | null;
+    updatedAt?: string;
+    createdAt?: string;
+  },
+>(
+  ws: { id: string; key?: string | null },
+  launches: T[],
+): T | undefined {
+  const key = String(ws.key || "").trim();
+  const mine = launches.filter((row) => {
+    if (row.workstreamId && row.workstreamId === ws.id) return true;
+    const intentKey = String(
+      (row.intent as { workstreamKey?: string } | null | undefined)?.workstreamKey || "",
+    ).trim();
+    return Boolean(key && intentKey && intentKey === key);
+  });
+  if (!mine.length) return undefined;
+  // A live claim wins; otherwise the newest run, whatever its outcome.
+  const rank = (s?: string) => (s === "claimed" ? 0 : 1);
+  return [...mine].sort((a, b) => {
+    const byState = rank(a.state) - rank(b.state);
+    if (byState !== 0) return byState;
+    return String(b.updatedAt || b.createdAt || "").localeCompare(
+      String(a.updatedAt || a.createdAt || ""),
+    );
+  })[0];
+}
