@@ -953,6 +953,13 @@ code {
   font-size: 11px;
 }
 
+.dag-model {
+  fill: var(--on-surface-variant);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  opacity: 0.75;
+}
+
 .dag-edge {
   stroke: var(--outline);
   stroke-width: 1.5;
@@ -962,22 +969,6 @@ code {
   fill: var(--outline);
 }
 
-.dag-legend {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: var(--gutter-xs) var(--gutter-lg);
-}
-
-.dag-legend li {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--gutter-sm);
-  align-items: baseline;
-  font-size: 13px;
-}
 
 .worker-grid {
   display: grid;

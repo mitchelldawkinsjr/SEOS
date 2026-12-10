@@ -1,8 +1,5 @@
 import type { EpicDependency, Workstream } from "../api/types";
-import {
-  workstreamStateLabel,
-  workstreamStatePill,
-} from "../lib/schedulerTick";
+import { workstreamStateLabel } from "../lib/schedulerTick";
 
 type Props = {
   workstreams: Workstream[];
@@ -29,8 +26,8 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
     return c + Math.ceil(layer.length / MAX_ROWS);
   }, 0);
   const maxRows = Math.max(...columns.map((c) => c.length));
-  const nodeW = 112;
-  const nodeH = 56;
+  const nodeW = 140;
+  const nodeH = 64;
   const gap = 44;
   const rowGap = 14;
   const padX = 16;
@@ -110,6 +107,7 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
           const p = positions.get(w.id)!;
           const status = String(w.status || "").toLowerCase();
           const model = w.checkpoint?.model?.split("/").pop();
+          const holder = w.lease?.holder || w.session?.agentId;
           const active = ["running", "leased", "validating"].includes(status);
           return (
             <g key={w.id} transform={`translate(${p.x - nodeW / 2}, ${p.y - nodeH / 2})`}>
@@ -122,40 +120,19 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
               <text className="dag-key" x={12} y={20}>
                 {w.key || "?"}
               </text>
-              <text className="dag-state" x={12} y={38}>
+              <text className="dag-state" x={12} y={37}>
                 {workstreamStateLabel(status)}
               </text>
               {model ? (
-                <title>{`${w.title || w.key}\n${model}`}</title>
-              ) : (
-                <title>{w.title || w.key || w.id}</title>
-              )}
+                <text className="dag-model" x={12} y={53}>
+                  {model.length > 20 ? `${model.slice(0, 19)}…` : model}
+                </text>
+              ) : null}
+              <title>{[w.title || w.key || w.id, model, holder].filter(Boolean).join("\n")}</title>
             </g>
           );
         })}
       </svg>
-      <ul className="dag-legend">
-        {order.map((w) => {
-          const status = String(w.status || "").toLowerCase();
-          const model = w.checkpoint?.model?.split("/").pop();
-          const holder = w.lease?.holder || w.session?.agentId;
-          return (
-            <li key={w.id}>
-              <span className="mono ws-key">{w.key}</span>
-              <span className={workstreamStatePill(status)}>
-                {workstreamStateLabel(status)}
-              </span>
-              {model || holder ? (
-                <span className="muted">
-                  {model || ""}
-                  {model && holder ? " · " : ""}
-                  {holder || ""}
-                </span>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
     </div>
   );
 }
