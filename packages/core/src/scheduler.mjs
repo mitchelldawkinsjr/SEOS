@@ -170,7 +170,7 @@ export function createScheduler({
 
         const ctx = planContext(store, ws, store.getEpic?.(ws.epicId));
         const risk = classifyWorkstreamRisk(ws, ctx);
-        let matrixIntent = mapRoleToMatrixIntent(ws.role, { tier: ctx.tier, matrix, risk });
+        let matrixIntent = abStartingIntent(ws, mapRoleToMatrixIntent(ws.role, { tier: ctx.tier, matrix, risk }));
         if (esc.level > 0) {
           for (let step = 0; step < esc.level; step++) matrixIntent = enforceRiskFloor(escalateIntent(matrixIntent, matrix), risk);
           store.escalate?.(ws.id, { level: esc.level, reason: esc.reason, label: matrixIntent.label, nonce: esc.parks });
@@ -742,6 +742,25 @@ export function opencodeFallback(intent) {
   if (fb === "codex" || fb === "sol" || fb === "chatgpt") return { ...intent, label: "GPT-6.2 Sol", provider: "ChatGPT Plus", fallbackFrom: intent.label };
   if (fb === "claude" || fb === "sonnet") return { ...intent, label: "Sonnet 5.5", provider: "Claude Pro", fallbackFrom: intent.label };
   return intent;
+}
+
+/** Stable [0, 1) bucket per stream (FNV-1a), so every attempt of a stream stays in one A/B arm. */
+export function abBucket(id = "") {
+  let h = 0x811c9dc5;
+  for (const ch of String(id)) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+  return h / 2 ** 32;
+}
+
+/**
+ * Composer vs Flash A/B: with SEOS_V2_AB_COMPOSER_SHARE (0..1) and Cursor live, that share of
+ * Flash-first streams starts on Composer instead. Intelligence compares first-pass by starting model.
+ */
+export function abStartingIntent(ws, intent, env = process.env) {
+  const share = Number(env.SEOS_V2_AB_COMPOSER_SHARE || 0);
+  if (!(share > 0) || env.SEOS_V2_CURSOR_LIVE !== "1" || intent.label !== "DeepSeek Flash" || intent.provider !== "OpenCode Go") return intent;
+  return abBucket(ws.id) < share
+    ? { ...intent, label: "Composer", provider: "Cursor Pro+", abArm: "composer" }
+    : { ...intent, abArm: "flash" };
 }
 
 /**

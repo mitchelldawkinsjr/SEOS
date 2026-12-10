@@ -1630,6 +1630,13 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       // Usage is org-level (deduped on external event id); epic filter does not apply to it.
       const usage = db.prepare("SELECT payload_json FROM usage_observations WHERE org_id = ?").all(orgId).map((r) => parseJson(r.payload_json, {}));
       const revertScanAt = this.getMeta(`revert_scan:${orgId}`);
+      // Starting model per stream = the label of its first launch (Cursor runs have no usage rows).
+      const startingModels = {};
+      for (const r of db
+        .prepare(`SELECT l.workstream_id, l.intent_json FROM remote_launches l JOIN workstreams w ON w.id = l.workstream_id WHERE w.org_id = ?${epicId ? " AND w.epic_id = ?" : ""} ORDER BY l.created_at`)
+        .all(...args)) {
+        if (!(r.workstream_id in startingModels)) startingModels[r.workstream_id] = parseJson(r.intent_json, {}).label || null;
+      }
       return {
         orgId,
         epicId,
@@ -1642,6 +1649,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           usage: epicId ? [] : usage,
           revertScanned: Boolean(revertScanAt),
           fixScanned: Boolean(this.getMeta(`fix_scan:${orgId}`)),
+          startingModels,
         }),
       };
     },

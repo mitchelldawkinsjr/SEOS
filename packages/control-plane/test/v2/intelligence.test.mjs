@@ -72,3 +72,19 @@ test("verification token share: review + tests-first tokens over all known token
   });
   assert.equal(m.verificationTokenShare, 0.4);
 });
+
+test("A/B: first-pass acceptance and attempts by starting model", () => {
+  const m = computeIntelligence({
+    workstreams: ws,
+    attempts: [{ workstream_id: "a" }, { workstream_id: "b" }, { workstream_id: "b" }],
+    events: [
+      ev("a", "review_verdict", { accepted: true }),
+      ev("b", "review_verdict", { accepted: false, findings: [{ id: "F-001", blocking: true }] }),
+      ev("b", "review_verdict", { accepted: true }),
+    ],
+    startingModels: { a: "Composer", b: "DeepSeek Flash" },
+  });
+  assert.deepEqual(m.firstPassByStartingModel.Composer, { reviewedStreams: 1, firstPass: 1, attempts: 1, firstPassAcceptance: 1, attemptsPerStream: 1 });
+  assert.deepEqual(m.firstPassByStartingModel["DeepSeek Flash"], { reviewedStreams: 1, firstPass: 0, attempts: 2, firstPassAcceptance: 0, attemptsPerStream: 2 });
+  assert.deepEqual(computeIntelligence({}).firstPassByStartingModel, {});
+});

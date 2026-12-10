@@ -143,3 +143,19 @@ test("SEOS_V2_OPENCODE_FALLBACK moves every OpenCode Go row while Go is spent", 
     else process.env.SEOS_V2_OPENCODE_FALLBACK = prev;
   }
 });
+
+test("A/B split: a stable share of Flash-first streams starts on Composer, only when enabled", async () => {
+  const { abBucket, abStartingIntent } = await import("../src/scheduler.mjs");
+  const flash = { role: "Daily implementation", label: "DeepSeek Flash", provider: "OpenCode Go" };
+  const on = { SEOS_V2_AB_COMPOSER_SHARE: "0.5", SEOS_V2_CURSOR_LIVE: "1" };
+  assert.equal(abBucket("ws_1"), abBucket("ws_1"));
+  const ids = Array.from({ length: 200 }, (_, i) => `ws_${i}`);
+  const composer = ids.filter((id) => abStartingIntent({ id }, flash, on).label === "Composer").length;
+  assert.ok(composer > 70 && composer < 130, `about half: ${composer}`);
+  const arm = abStartingIntent({ id: "ws_7" }, flash, on);
+  assert.equal(abStartingIntent({ id: "ws_7" }, flash, on).abArm, arm.abArm, "retries stay in their arm");
+  assert.equal(abStartingIntent({ id: "ws_7" }, flash, { SEOS_V2_AB_COMPOSER_SHARE: "0.5" }), flash, "Cursor off: no split");
+  assert.equal(abStartingIntent({ id: "ws_7" }, flash, {}), flash, "share unset: no split");
+  const sonnet = { role: "Complex implementation", label: "Sonnet 5.5", provider: "Claude Pro" };
+  assert.equal(abStartingIntent({ id: "ws_7" }, sonnet, on), sonnet, "only Flash-first streams");
+});

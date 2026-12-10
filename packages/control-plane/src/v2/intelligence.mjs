@@ -40,7 +40,7 @@ export const REASON_LABELS = Object.freeze({
  * @param {{ workstreams: Array<{id,role,state}>, attempts: Array<{workstream_id}>,
  *   events: Array<{workstream_id,type,payload,sequence}>, usage: Array<object> }} rows
  */
-export function computeIntelligence({ workstreams = [], attempts = [], events = [], usage = [], revertScanned = false, fixScanned = false }) {
+export function computeIntelligence({ workstreams = [], attempts = [], events = [], usage = [], revertScanned = false, fixScanned = false, startingModels = {} }) {
   const impl = workstreams.filter((w) => String(w.role || "").toLowerCase() !== "reviewer");
   const implIds = new Set(impl.map((w) => w.id));
   const ordered = [...events].sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
@@ -60,6 +60,21 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
   const reviewed = [...reviews.values()];
   const firstPass = reviewed.filter((v) => v[0]?.accepted === true).length;
   const accepted = impl.filter((w) => reviews.get(w.id)?.at(-1)?.accepted === true);
+
+  // A/B: first-pass acceptance and attempts by the model a stream started on (its first launch).
+  const byStartingModel = {};
+  for (const [id, v] of reviews) {
+    const label = startingModels[id];
+    if (!label) continue;
+    const m = (byStartingModel[label] ||= { reviewedStreams: 0, firstPass: 0, attempts: 0 });
+    m.reviewedStreams += 1;
+    if (v[0]?.accepted === true) m.firstPass += 1;
+    m.attempts += attemptsBy.get(id) || 0;
+  }
+  for (const m of Object.values(byStartingModel)) {
+    m.firstPassAcceptance = pct(m.firstPass, m.reviewedStreams);
+    m.attemptsPerStream = m.reviewedStreams ? m.attempts / m.reviewedStreams : null;
+  }
 
   // Repeated blockers: a blocking finding id raised again in a later rejected review of the same stream.
   let blocking = 0;
@@ -145,6 +160,7 @@ export function computeIntelligence({ workstreams = [], attempts = [], events = 
     acceptedStreams: accepted.length,
     firstPassAcceptance: pct(firstPass, reviewed.length),
     reviewedStreams: reviewed.length,
+    firstPassByStartingModel: byStartingModel,
     attemptsPerStream: counts.length ? counts.reduce((a, b) => a + b, 0) / counts.length : null,
     repeatedBlockerRate: structured ? pct(repeated, blocking) : null, // needs structured findings with stable ids
     verification: { ...gate, compliance: pct(gate.passed, gated) },
