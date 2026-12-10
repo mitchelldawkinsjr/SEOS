@@ -338,3 +338,36 @@ test("post-merge fixes: a fix touching a merged PR's files within 14 days marks 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a malformed rejection of the PR head still counts as a rejection; malformed approvals never pass", () => {
+  const head = "1efb52c1f878f7553ec15ed12450a45be34fd3b4";
+  const review = (over) => ({
+    schema_version: 1,
+    reviewed_commit: head,
+    verdict: "changes_requested",
+    coverage_complete: true,
+    summary: "Server half missing.",
+    // Reviewer-invented criterion ids fail the AC-### schema (seen in production, WS38 review K).
+    criteria: [{ id: "AC-001", status: "failed", evidence: "no route" }, { id: "AC-WS38-unauth", status: "not_verified", evidence: "n/a" }],
+    findings: [{ id: "F-001", severity: "P1", blocking: true, criterion: "AC-001", path: "apps/api/src", problem: "No accept route", expected: "Add POST /v1/client/invitations/accept" }],
+    non_blocking_suggestions: [],
+    ...over,
+  });
+  const read = (body, headSha = head) => {
+    const dir = mkdtempSync(join(tmpdir(), "seos-review-"));
+    mkdirSync(join(dir, ".seos"));
+    writeFileSync(join(dir, ".seos", "review.json"), JSON.stringify(body));
+    try { return readReviewVerdict(dir, { headSha }); } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+
+  const rejected = read(review());
+  assert.equal(rejected.verdict, "request_changes");
+  assert.equal(rejected.findings[0].issue, "No accept route");
+  assert.equal(rejected.findings[0].blocking, true);
+  assert.ok(rejected.malformed.some((e) => e.includes("AC-WS38-unauth")));
+  assert.equal(rejected.structured, undefined, "never carries a structured approval record");
+
+  assert.ok(read(review({ verdict: "approve" })).invalid, "malformed approval stays invalid");
+  assert.ok(read(review(), "0000000000000000000000000000000000000000").invalid, "rejection of another commit stays invalid");
+  assert.ok(read(review({ reviewed_commit: "not-a-sha" })).invalid);
+});

@@ -297,7 +297,30 @@ function structuredVerdict(input, { headSha, criteria }) {
       : input.findings,
   };
   const errors = validateReviewResult(raw, { headSha, criteria });
-  if (errors.length) return { invalid: errors };
+  if (errors.length) {
+    // A malformed review never approves, but a malformed rejection of this exact head is still a
+    // rejection: dropping it re-runs the reviewer in a loop while the defect it found stays unfixed.
+    const commit = String(raw.reviewed_commit || "");
+    const sameHead = /^[0-9a-f]{7,40}$/i.test(commit) && (!headSha || String(headSha).startsWith(commit) || commit.startsWith(String(headSha)));
+    // Only a rejection with something to fix: an empty one would spend the repair round on nothing.
+    const findingsIn = Array.isArray(raw.findings) ? raw.findings : [];
+    const actionable = (raw.criteria || []).some((c) => c?.status === "failed") ||
+      findingsIn.some((f) => f?.blocking === true && String(f?.problem || f?.issue || "").trim());
+    if (raw.verdict !== "changes_requested" || !sameHead || !actionable) return { invalid: errors };
+    return {
+      verdict: "request_changes",
+      summary: String(raw.summary || "").slice(0, 4000),
+      findings: (Array.isArray(raw.findings) ? raw.findings : []).slice(0, 50).map((f) => ({
+        path: f?.path ? String(f.path) : null,
+        line: Number.isFinite(Number(f?.line)) ? Number(f.line) : null,
+        severity: f?.severity ? String(f.severity) : null,
+        blocking: f?.blocking === true,
+        issue: String(f?.problem || f?.issue || "").slice(0, 1000),
+        fix: f?.expected || f?.fix ? String(f.expected || f.fix).slice(0, 1000) : null,
+      })),
+      malformed: errors.slice(0, 10),
+    };
+  }
   const findings = (raw.findings || []).slice(0, 50).map((f) => ({
     id: f.id,
     path: f.path ? String(f.path) : null,
