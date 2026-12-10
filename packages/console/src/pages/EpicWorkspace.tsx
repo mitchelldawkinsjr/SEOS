@@ -26,12 +26,15 @@ function currentWorkstreams(
   );
 }
 
+const TIMELINE_LIMIT = 50;
+
 export function EpicWorkspacePage() {
   const { id = "" } = useParams();
   const epicId = decodeURIComponent(id);
 
   const epic = useResource(() => api.getEpic(epicId), [epicId]);
   const timeline = useResource(() => api.getEpicTimeline(epicId), [epicId]);
+  const [showAllEvents, setShowAllEvents] = useState(false);
   const workstreams = useResource(() => api.getWorkstreams(epicId), [epicId]);
   const scheduler = useResource(() => api.getSchedulerStatus(), []);
 
@@ -287,7 +290,7 @@ export function EpicWorkspacePage() {
                   {plan.summary ? (
                     <div className="span-2">
                       <dt>Summary</dt>
-                      <dd>{plan.summary}</dd>
+                      <dd className="kv-scroll">{plan.summary}</dd>
                     </div>
                   ) : null}
                 </dl>
@@ -613,8 +616,19 @@ export function EpicWorkspacePage() {
           emptyMessage="No timeline events yet."
         >
           {(data) => {
-            const events = listField<TimelineEvent>(data, ["events", "items"]);
+            const all = listField<TimelineEvent>(data, ["events", "items"]);
+            // Long-running epics log thousands of events: show the newest by default.
+            const events = showAllEvents ? all : all.slice(-TIMELINE_LIMIT);
             return (
+              <>
+              {all.length > TIMELINE_LIMIT ? (
+                <p className="muted">
+                  {showAllEvents ? `All ${all.length} events.` : `Latest ${TIMELINE_LIMIT} of ${all.length} events.`}{" "}
+                  <button type="button" className="btn btn-secondary" onClick={() => setShowAllEvents((v) => !v)}>
+                    {showAllEvents ? "Show latest only" : `Show all ${all.length}`}
+                  </button>
+                </p>
+              ) : null}
               <ol className="timeline">
                 {events.map((ev) => (
                   <li key={ev.id}>
@@ -646,6 +660,7 @@ export function EpicWorkspacePage() {
                   </li>
                 ))}
               </ol>
+              </>
             );
           }}
         </DataState>
