@@ -29,6 +29,7 @@ COPY packages/adapter-cezar/package.json ./packages/adapter-cezar/
 COPY packages/adapter-opencode/package.json ./packages/adapter-opencode/
 COPY packages/adapter-claude/package.json ./packages/adapter-claude/
 COPY packages/adapter-codex/package.json ./packages/adapter-codex/
+COPY packages/adapter-cursor/package.json ./packages/adapter-cursor/
 COPY packages/github-adapter/package.json ./packages/github-adapter/
 COPY packages/economics/package.json ./packages/economics/
 COPY packages/context-intelligence/package.json ./packages/context-intelligence/
@@ -48,6 +49,7 @@ RUN npm install --omit=dev \
   --workspace=@seos/adapter-opencode \
   --workspace=@seos/adapter-claude \
   --workspace=@seos/adapter-codex \
+  --workspace=@seos/adapter-cursor \
   --workspace=@seos/adapter-cezar \
   --workspace=@seos/validation \
   --workspace=@seos/github-adapter \
@@ -61,6 +63,7 @@ COPY packages/adapter-mock ./packages/adapter-mock
 COPY packages/adapter-opencode ./packages/adapter-opencode
 COPY packages/adapter-claude ./packages/adapter-claude
 COPY packages/adapter-codex ./packages/adapter-codex
+COPY packages/adapter-cursor ./packages/adapter-cursor
 COPY packages/adapter-cezar ./packages/adapter-cezar
 COPY packages/github-adapter ./packages/github-adapter
 COPY packages/validation ./packages/validation
