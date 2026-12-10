@@ -189,3 +189,10 @@ test("SEOS_V2_CODEX_FALLBACK moves every ChatGPT Plus row while ChatGPT is spent
     }
   }
 });
+
+test("launch intent records the model a fallback stood in for", () => {
+  const fell = buildLaunchIntent(storeStub(), ws, { ...daily, fallbackFrom: "Composer" });
+  assert.equal(fell.label, "GLM 5.3");
+  assert.equal(fell.fallbackFrom, "Composer");
+  assert.equal("fallbackFrom" in buildLaunchIntent(storeStub(), ws, daily), false);
+});
