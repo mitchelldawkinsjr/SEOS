@@ -114,6 +114,25 @@ Each reviewer stream reviews its implementer's PR (plan `reviewsKey`):
 3. **approve** → PR marked ready for review (out of draft), implementer `awaiting_merge` (board: Review until you merge).
 4. **request_changes** → implementer `changes_requested`: the scheduler re-runs it on the same branch with open blockers, their verification steps and missing acceptance evidence in its prompt. The first rejected review moves Flash work to the GLM escalation row and work already on the higher tier to the stronger row. The reviewer checks the new head. `SEOS_V2_MAX_REPAIRS` allows one automatic repair by default, after which a further rejection moves the stream to `waiting_human`.
 
+### Steward agent (optional)
+
+By default only a human can resume a parked stream, grant a fixup after the repair limit, or change a stream's scope. To let one named agent (for example an external watcher) unstick streams, set:
+
+```bash
+SEOS_V2_STEWARD_ACTORS=agent:steward   # comma-separated; each name must start with "agent"
+SEOS_V2_STEWARD_MAX_FIXUPS=1           # steward fixup grants per stream (default 1)
+```
+
+A steward can:
+
+- **Resume** a `waiting_human` stream (`POST /v1/workstreams/:id/resume`), except one the owner paused (`paused`), one whose escalation ran out (`escalation_exhausted`), or one parked by the repair limit (that goes through allow-fixup).
+- **Allow a fixup** after the repair limit (`POST /v1/workstreams/:id/allow-fixup`), up to `SEOS_V2_STEWARD_MAX_FIXUPS` per stream; after that the owner decides.
+- **Widen scope** (`POST /v1/workstreams/:id/scope` with `{ "globs": [...], "reason": "...", "actor": "agent:steward" }`). Add-only, repo-relative globs, refused while the stream is leased or running, and refused (`E03`) when another stream holds the glob's scope lock. A steward must give a reason.
+- **Rerun** a stream (`POST /v1/workstreams/:id/rerun`), as any agent already could.
+
+Every steward action is logged on the stream's events with `steward: true`, the actor and the reason. Approving plans, merging, pausing, cancelling, auto-merge and the model matrix stay owner-only. The actor is declared in the request body under the control-plane token, the same trust model as `owner`, so keep the token on trusted hosts.
+
+
 Re-run a completed reviewer: `POST /v1/workstreams/:id/rerun`.
 
 ### Board swimlanes (automatic)
