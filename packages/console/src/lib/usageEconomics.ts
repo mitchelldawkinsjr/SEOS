@@ -19,7 +19,7 @@ const API_EQUIVALENT_RATES: RateRow[] = [
   { match: /gpt-5|gpt-4/i, inPerM: 1.25, outPerM: 10, cachePerM: 0.125, label: "GPT-5 list" },
   { match: /glm[-_.]?5\.3[-_.]?flash|glm[-_.]?flash/i, inPerM: 0.15, outPerM: 0.5, cachePerM: 0.03, label: "GLM Flash list" },
   { match: /glm/i, inPerM: 1.4, outPerM: 4.4, cachePerM: 0.26, label: "GLM-5.3 list" },
-  { match: /deepseek[-_.]?flash|deepseek[-_.]?v4[-_.]?flash/i, inPerM: 0.3, outPerM: 1.2, cachePerM: 0.006, label: "DeepSeek Flash list" },
+  { match: /deepseek[-_.]?(v[0-9.]+[-_.]?)?flash/i, inPerM: 0.3, outPerM: 1.2, cachePerM: 0.006, label: "DeepSeek Flash list" },
   { match: /deepseek/i, inPerM: 0.27, outPerM: 1.1, cachePerM: 0.07, label: "DeepSeek V3 list" },
   { match: /opencode-go|opencode\//i, inPerM: 0.15, outPerM: 0.5, cachePerM: 0.03, label: "OpenCode Go proxy" },
 ];

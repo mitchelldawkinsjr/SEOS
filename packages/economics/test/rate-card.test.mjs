@@ -10,6 +10,10 @@ test("rate card matches matrix models to posted list labels", () => {
   assert.equal(matchRateCard("gpt-6.2-astra")?.label, "GPT-6.2 Astra list");
   assert.equal(matchRateCard("gpt-5.3-codex")?.label, "Codex list");
   assert.equal(matchRateCard("deepseek-flash")?.label, "DeepSeek Flash list");
+  // Versioned ids as OpenCode Go reports them must not fall through to the V3 row.
+  assert.equal(matchRateCard("deepseek-v4.1-flash")?.label, "DeepSeek Flash list");
+  assert.equal(matchRateCard("opencode-go/deepseek-v4.1-flash")?.label, "DeepSeek Flash list");
+  assert.equal(matchRateCard("deepseek-v3")?.label, "DeepSeek V3 list");
 });
 
 test("estimateApiEquivalentMicros uses posted $/MTok list rates", () => {
