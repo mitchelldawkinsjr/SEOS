@@ -148,6 +148,35 @@ test("readReviewVerdict rejects missing or unknown verdicts", () => {
   }
 });
 
+test("structured verdict accepts request_changes and never blocks on P2/P3", () => {
+  const dir = mkdtempSync(join(tmpdir(), "seos-verdict-"));
+  const sha = "a".repeat(40);
+  const finding = (id, severity) => ({
+    id, severity, blocking: true, basis: "defect", path: "f.txt", line: 1,
+    problem: "p", expected: "e", verification: "v", status: "open",
+  });
+  const write = (obj) => writeFileSync(join(dir, ".seos", "review.json"), JSON.stringify({
+    schema_version: 1, reviewed_commit: sha, coverage_complete: true, summary: "s",
+    criteria: [{ id: "AC-001", status: "passed", evidence: "npm test ok" }], ...obj,
+  }));
+  try {
+    mkdirSync(join(dir, ".seos"));
+    // A real P1 blocker with the legacy spelling still requests changes (not an invalid review).
+    write({ verdict: "request_changes", findings: [finding("F-001", "P1"), finding("F-002", "P3")] });
+    let v = readReviewVerdict(dir, { headSha: sha, criteria: ["AC-001"] });
+    assert.equal(v.invalid, undefined);
+    assert.equal(v.verdict, "request_changes");
+    assert.deepEqual(v.findings.map((f) => [f.id, f.blocking]), [["F-001", true], ["F-002", false]]);
+    // Only P2/P3 "blockers" with every criterion passed: demoted, so the review approves.
+    write({ verdict: "changes_requested", findings: [finding("F-001", "P2")] });
+    v = readReviewVerdict(dir, { headSha: sha, criteria: ["AC-001"] });
+    assert.equal(v.verdict, "approve");
+    assert.equal(v.findings[0].blocking, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("reviewer with no PR to review finishes as a skip without a run", async () => {
   const { dir, repo } = tempRepo();
   try {
