@@ -19,7 +19,7 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
   const order = topologicalOrder(workstreams, dependencies);
   // A wide layer (e.g. 32 parallel streams) wraps into side-by-side columns instead of one tall stack.
   const layers = layerColumns(order, dependencies);
-  const columns = layers.flatMap((layer) => chunk(layer, MAX_ROWS));
+  const columns = layers.flatMap((layer) => chunk(flowOrder(layer, dependencies), MAX_ROWS));
   const captions = new Map<number, number>();
   layers.reduce((c, layer) => {
     if (layer.length > 1) captions.set(c, layer.length);
@@ -138,6 +138,19 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
 }
 
 const MAX_ROWS = 8;
+
+/**
+ * In a layer that wraps, keep the flow lines short: streams fed by the previous layer go first
+ * (left-most column, next to their incoming lines), streams that feed the next layer go last
+ * (right-most column, next to their outgoing lines). Stable within each group (key order).
+ */
+export function flowOrder(layer: Workstream[], deps: EpicDependency[]): Workstream[] {
+  if (layer.length <= MAX_ROWS) return layer;
+  const hasIn = new Set(deps.map((d) => d.to));
+  const hasOut = new Set(deps.map((d) => d.from));
+  const rank = (w: Workstream) => (hasOut.has(w.id) ? 2 : hasIn.has(w.id) ? 0 : 1);
+  return [...layer].sort((a, b) => rank(a) - rank(b));
+}
 
 /** Split a layer into columns of at most `size` nodes. */
 export function chunk<T>(items: T[], size: number): T[][] {
