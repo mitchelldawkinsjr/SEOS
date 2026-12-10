@@ -20,7 +20,14 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
   }
 
   const order = topologicalOrder(workstreams, dependencies);
-  const columns = layerColumns(order, dependencies);
+  // A wide layer (e.g. 32 parallel streams) wraps into side-by-side columns instead of one tall stack.
+  const layers = layerColumns(order, dependencies);
+  const columns = layers.flatMap((layer) => chunk(layer, MAX_ROWS));
+  const captions = new Map<number, number>();
+  layers.reduce((c, layer) => {
+    if (layer.length > 1) captions.set(c, layer.length);
+    return c + Math.ceil(layer.length / MAX_ROWS);
+  }, 0);
   const maxRows = Math.max(...columns.map((c) => c.length));
   const nodeW = 112;
   const nodeH = 56;
@@ -60,7 +67,8 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
 
   return (
     <div className="dag-wrap" role="img" aria-label="Workstream dependency map">
-      <svg className="dag-svg" viewBox={`0 0 ${width} ${height}`} width="100%">
+      {/* Natural size: shrinks to fit narrow screens, never scales up past it. */}
+      <svg className="dag-svg" viewBox={`0 0 ${width} ${height}`} width={width}>
         {edges.map((e) => {
           const x1 = e.from.x + nodeW / 2 - 8;
           const x2 = e.to.x - nodeW / 2 + 8;
@@ -87,19 +95,17 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
             <path d="M0,0 L6,3 L0,6 Z" className="dag-arrowhead" />
           </marker>
         </defs>
-        {columns.map((col, c) =>
-          col.length > 1 ? (
-            <text
-              key={`cap-${c}`}
-              className="dag-caption"
-              x={padX + c * (nodeW + gap) + nodeW / 2}
-              y={16}
-              textAnchor="middle"
-            >
-              {col.length} parallel
-            </text>
-          ) : null,
-        )}
+        {[...captions].map(([c, n]) => (
+          <text
+            key={`cap-${c}`}
+            className="dag-caption"
+            x={padX + c * (nodeW + gap) + nodeW / 2}
+            y={16}
+            textAnchor="middle"
+          >
+            {n} parallel
+          </text>
+        ))}
         {order.map((w) => {
           const p = positions.get(w.id)!;
           const status = String(w.status || "").toLowerCase();
@@ -152,6 +158,15 @@ export function WorkstreamDag({ workstreams, dependencies = [] }: Props) {
       </ul>
     </div>
   );
+}
+
+const MAX_ROWS = 8;
+
+/** Split a layer into columns of at most `size` nodes. */
+export function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
 }
 
 /** Group topologically ordered streams into columns by longest dependency path from a root. */

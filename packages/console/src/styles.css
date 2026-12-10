@@ -704,14 +704,25 @@ code {
   line-height: 16px;
 }
 
+.kv > div {
+  min-width: 0; /* let grid cells shrink so long values wrap instead of spilling into neighbours */
+}
+
 .kv dd {
   margin: var(--gutter-xs) 0 0;
   font-family: var(--font-mono);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .kv .span-2 {
   grid-column: 1 / -1;
+}
+
+.kv .kv-scroll {
+  max-height: 240px;
+  overflow-y: auto;
+  white-space: pre-wrap;
 }
 
 .data-table {
@@ -956,7 +967,8 @@ code {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: var(--gutter-xs);
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--gutter-xs) var(--gutter-lg);
 }
 
 .dag-legend li {
