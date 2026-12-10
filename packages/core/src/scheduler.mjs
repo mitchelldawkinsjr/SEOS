@@ -74,9 +74,17 @@ export function createScheduler({
         // Keep cooling while a peer can run; otherwise allow retry.
         return readyPeers.length === 0;
       });
+      // Unstick before new work: a ready stream with defects on record gets a slot first.
+      const firstIds = new Set(
+        eligible
+          .filter((w) => ["ready", "queued"].includes(w.state || w.status))
+          .filter((w) => escalationFor(store.workstreamHistory?.(w.id) || [], w.role).level > 0)
+          .map((w) => w.id)
+      );
       const ranked = rankReadyWorkstreams(eligible, {
         maxConcurrent: store.policy?.maxConcurrentWorkstreams || maxConcurrent,
         routeSignals: { ...routeSignals, ...(tickSignals || {}) },
+        firstIds,
       });
 
       const deferred = [];

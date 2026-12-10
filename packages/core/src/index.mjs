@@ -25,6 +25,8 @@ export function rankReadyWorkstreams(
     maxConcurrent = 3,
     routeSignals = {},
     evaluate = chooseSessionRoute,
+    /** Stuck streams (defects on record): repaired before new work takes a slot. */
+    firstIds = new Set(),
   } = {}
 ) {
   const candidates = selectReadyWorkstreams(workstreams, { maxConcurrent: Infinity });
@@ -57,8 +59,10 @@ export function rankReadyWorkstreams(
     }
   }
 
-  // Prefer retain/warm over cold switches, then workstream key (F before H), then id.
+  // Stuck repairs first, then retain/warm over cold switches, then workstream key (F before H), then id.
   admit.sort((a, b) => {
+    const stuck = Number(firstIds.has(b.workstream.id)) - Number(firstIds.has(a.workstream.id));
+    if (stuck !== 0) return stuck;
     const score = (d) =>
       d?.decision === "retain_current" ? 0 : d?.forecast === "warm_probable" ? 1 : 2;
     const diff = score(a.decision) - score(b.decision);

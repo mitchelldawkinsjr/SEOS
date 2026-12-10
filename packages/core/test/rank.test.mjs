@@ -46,3 +46,16 @@ test("selectReadyWorkstreams still respects concurrency slots", () => {
   ];
   assert.equal(selectReadyWorkstreams(list, { maxConcurrent: 2 }).length, 1);
 });
+
+test("stuck repairs take the free slot before new work", () => {
+  const workstreams = [
+    { id: "ws_a", key: "A", state: "ready" },
+    { id: "ws_z", key: "Z", state: "ready" },
+    { id: "ws_r1", state: "running" },
+    { id: "ws_r2", state: "running" },
+  ];
+  const evaluate = () => ({ decision: "retain_current" });
+  assert.deepEqual(rankReadyWorkstreams(workstreams, { maxConcurrent: 3, evaluate }).admit.map((x) => x.workstream.id), ["ws_a"]);
+  const ranked = rankReadyWorkstreams(workstreams, { maxConcurrent: 3, evaluate, firstIds: new Set(["ws_z"]) });
+  assert.deepEqual(ranked.admit.map((x) => x.workstream.id), ["ws_z"]);
+});
