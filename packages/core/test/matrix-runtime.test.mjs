@@ -33,6 +33,10 @@ describe("matrix harness pick", () => {
     const p = pickHarness({ role: "Implementation and review", policy });
     assert.equal(p.harness, "claude");
   });
+  it("routes Composer / Cursor intents to the cursor harness", () => {
+    assert.deepEqual(pickHarness({ role: "Daily implementation", label: "Composer", policy }), { harness: "cursor", label: "Composer", provider: "Cursor Pro+" });
+    assert.equal(pickHarness({ role: "Daily implementation", provider: "Cursor Pro+", label: "Composer Fast", policy }).label, "Composer Fast");
+  });
   it("routes Daily implementation to opencode", () => {
     const p = pickHarness({ role: "Daily implementation", policy });
     assert.equal(p.harness, "opencode");

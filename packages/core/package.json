@@ -13,6 +13,7 @@
     "@seos/adapter-cezar": "*",
     "@seos/adapter-claude": "*",
     "@seos/adapter-codex": "*",
+    "@seos/adapter-cursor": "*",
     "@seos/adapter-mock": "*",
     "@seos/adapter-opencode": "*",
     "@seos/context-intelligence": "*",
