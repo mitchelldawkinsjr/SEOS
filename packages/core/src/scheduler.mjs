@@ -659,7 +659,7 @@ export function escalationFor(history = [], role = "", env = process.env) {
 }
 
 /**
- * One step up for implementers: DeepSeek Flash → GLM 5.3 → the complex model (Sonnet 5.5, or the
+ * One step up for implementers: DeepSeek Flash → Composer → the complex model (Sonnet 5.5, or the
  * SEOS_V2_REVIEWER_FALLBACK stand-in while Claude is exhausted). Other roles unchanged.
  */
 export function escalateIntent(intent, matrix = {}) {
@@ -669,7 +669,7 @@ export function escalateIntent(intent, matrix = {}) {
   const startsFlash = intent.label === "DeepSeek Flash" || intent.fallbackFrom === "DeepSeek Flash";
   const first = !intent.escalationStage && eligible && startsFlash && intent.risk !== "critical";
   if (first) {
-    return { ...opencodeFallback(applyModelMatrix({ role: "Daily implementation", label: "GLM 5.3", provider: "OpenCode Go" }, matrix, "Escalation step 1")), escalated: true, escalationStage: 1 };
+    return { ...opencodeFallback(cursorFallback(applyModelMatrix({ role: "Daily implementation", label: "Composer", provider: "Cursor Pro+" }, matrix, "Escalation step 1"))), escalated: true, escalationStage: 1 };
   }
   if (intent.escalationStage === 1 || (!intent.escalationStage && eligible)) {
     const defaultStrong = reviewerMatrixIntent();
@@ -739,12 +739,21 @@ export function opencodeFallback(intent) {
   return intent;
 }
 
+/**
+ * Composer runs only where SEOS_V2_CURSOR_LIVE=1 (set it on the control plane and the Mac
+ * workers). Until then, Composer rows keep their previous model, GLM 5.3 via OpenCode Go.
+ */
+export function cursorFallback(intent) {
+  if (intent?.provider !== "Cursor Pro+" || process.env.SEOS_V2_CURSOR_LIVE === "1") return intent;
+  return { ...intent, label: "GLM 5.3", provider: "OpenCode Go", fallbackFrom: intent.label };
+}
+
 export function mapRoleToMatrixIntent(role = "", opts = {}) {
   const base = matrixIntentForRole(role, opts);
   // The existing emergency reviewer fallback takes precedence over saved routing.
   const selected = base.role === "Complex reviewer" && process.env.SEOS_V2_REVIEWER_FALLBACK
     ? base : applyModelMatrix(base, opts.matrix, base.highRisk ? "Complex verification author" : base.role);
-  return enforceRiskFloor(opencodeFallback(selected), opts.risk);
+  return enforceRiskFloor(opencodeFallback(cursorFallback(selected)), opts.risk);
 }
 
 // Classification is deliberately conservative and deterministic. Only implementation
@@ -763,7 +772,7 @@ export function enforceRiskFloor(intent, risk = "routine") {
     return { ...intent, label: "GPT-6.2 Sol", provider: "ChatGPT Plus", risk, riskFloorApplied: true };
   }
   if (risk === "complex" && intent.provider === "OpenCode Go" && intent.label === "DeepSeek Flash") {
-    return { ...intent, label: "GLM 5.3", risk, riskFloorApplied: true };
+    return { ...opencodeFallback(cursorFallback({ ...intent, label: "Composer", provider: "Cursor Pro+" })), risk, riskFloorApplied: true };
   }
   return risk === "routine" ? intent : { ...intent, risk };
 }
@@ -810,10 +819,12 @@ function matrixIntentForRole(role = "", { tier = null } = {}) {
   if (r.includes("learning") || r.includes("analyst")) {
     return { role: "Learning analyst", label: "GPT-6.2 Sol", provider: "ChatGPT Plus" };
   }
-  // Explicitly higher-risk verification may start at GLM; otherwise start cheap and escalate on defects.
+  // Explicitly higher-risk verification may start at Composer; otherwise start cheap and escalate on defects.
   if (r.includes("verification")) {
     const highRisk = tier === "complex" || tier === "daily";
-    return { role: "Verification author", label: highRisk ? "GLM 5.3" : "DeepSeek Flash", provider: "OpenCode Go", highRisk };
+    return highRisk
+      ? { role: "Verification author", label: "Composer", provider: "Cursor Pro+", highRisk }
+      : { role: "Verification author", label: "DeepSeek Flash", provider: "OpenCode Go", highRisk };
   }
   if (r.includes("coord") || r.includes("test") || r.includes("doc") || r.includes("research")) {
     return { role: "Coordinator", label: "DeepSeek Flash", provider: "OpenCode Go" };
@@ -822,7 +833,7 @@ function matrixIntentForRole(role = "", { tier = null } = {}) {
     return tier === "complex" ? reviewerMatrixIntent() : routineReviewerIntent();
   }
   if (tier === "complex" || r === "higher-risk implementation") {
-    return { role: "Higher-risk implementation", label: "GLM 5.3", provider: "OpenCode Go" };
+    return { role: "Higher-risk implementation", label: "Composer", provider: "Cursor Pro+" };
   }
   if (tier === "daily" || r === "daily implementation") {
     return { role: "Daily implementation", label: "DeepSeek Flash", provider: "OpenCode Go" };

@@ -25,6 +25,25 @@ test("P5: the first rejected review steps up; the budget parks and an owner resu
   assert.deepEqual([resumed.level, resumed.parks], [0, 1]);
 });
 
+test("with Cursor live, Composer replaces GLM: Flash → Composer → Sonnet, and for higher-risk starts", () => {
+  const prev = process.env.SEOS_V2_CURSOR_LIVE;
+  try {
+    process.env.SEOS_V2_CURSOR_LIVE = "1";
+    const step1 = escalateIntent(mapRoleToMatrixIntent("implementer", { tier: "routine" }));
+    assert.deepEqual([step1.label, step1.provider, step1.escalationStage], ["Composer", "Cursor Pro+", 1]);
+    assert.equal(escalateIntent(step1).label, "Sonnet 5.5");
+    assert.equal(mapRoleToMatrixIntent("implementer", { tier: "complex" }).label, "Composer");
+    assert.equal(mapRoleToMatrixIntent("verification author", { tier: "complex" }).label, "Composer");
+    assert.equal(mapRoleToMatrixIntent("implementer", { tier: "routine", risk: "complex" }).label, "Composer");
+    delete process.env.SEOS_V2_CURSOR_LIVE; // not enabled here: Composer rows keep GLM
+    const off = escalateIntent(mapRoleToMatrixIntent("implementer", { tier: "routine" }));
+    assert.deepEqual([off.label, off.provider, off.fallbackFrom], ["GLM 5.3", "OpenCode Go", "Composer"]);
+  } finally {
+    if (prev === undefined) delete process.env.SEOS_V2_CURSOR_LIVE;
+    else process.env.SEOS_V2_CURSOR_LIVE = prev;
+  }
+});
+
 test("P5: escalation path DeepSeek Flash → GLM 5.3 → Sonnet 5.5; reviewers unchanged", () => {
   const routine = mapRoleToMatrixIntent("implementer", { tier: "routine" });
   const daily = escalateIntent(routine);

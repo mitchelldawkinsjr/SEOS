@@ -1,11 +1,11 @@
 import { loadOwnerBudgetPolicy, loadCapabilityRegistry } from "@seos/economics";
 
 // Routing settings only: the owner budget and capability admission remain separate.
-const PROVIDERS = { opencode: "OpenCode Go", claude: "Claude Pro", codex: "ChatGPT Plus" };
+const PROVIDERS = { opencode: "OpenCode Go", claude: "Claude Pro", codex: "ChatGPT Plus", cursor: "Cursor Pro+" };
 const EXTRA_ROWS = [
-  { role: "Complex verification author", preferredModel: "GLM 5.3", provider: "OpenCode Go", notes: "Explicit daily/complex verification." },
-  { role: "Escalation step 1", preferredModel: "GLM 5.3", provider: "OpenCode Go", notes: "First rejected review or second failed implementation run on a Flash-first stream." },
-  { role: "Escalation step 2", preferredModel: "Sonnet 5.5", provider: "Claude Pro", notes: "Next step after GLM, or first repair for a critical stream with a stronger starting model." },
+  { role: "Complex verification author", preferredModel: "Composer", provider: "Cursor Pro+", notes: "Explicit daily/complex verification." },
+  { role: "Escalation step 1", preferredModel: "Composer", provider: "Cursor Pro+", notes: "First rejected review or second failed implementation run on a Flash-first stream." },
+  { role: "Escalation step 2", preferredModel: "Sonnet 5.5", provider: "Claude Pro", notes: "Next step after Composer, or first repair for a critical stream with a stronger starting model." },
 ];
 
 function catalog() {
