@@ -526,10 +526,10 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
         ? `Epic objective (excerpt):\n${objective}`
         : null,
     ctx.deliverable === "runtime"
-      ? "This requirement names something that must run. If the change only adds docs, contracts, fixtures or offline checks and no working code in scope, the verdict is request_changes."
+      ? "This requirement names something that must run. If the change only adds docs, contracts, fixtures or offline checks and no working code in scope, the verdict is changes_requested."
       : null,
     ctx.acceptance?.length
-      ? `This stream owns acceptance criteria ${ctx.acceptance.join(", ")}: request_changes unless the PR shows evidence (commands run, output) for each.`
+      ? `This stream owns acceptance criteria ${ctx.acceptance.join(", ")}: changes_requested unless the PR shows evidence (commands run, output) for each.`
       : null,
     "",
     t.verification
@@ -541,11 +541,14 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
           .map((a) => `- ${a.feature || a.name || a.path}: https://github.com/${epic.repo}/blob/${t.verification.proofRef.commit}/proof/${a.path}`)
           .join("\n")}\nThen read the diff for defects, scope and policy.`
       : null,
-    "Review the change: run `git diff origin/main...HEAD`, read the changed files, and run the relevant tests/checks if the repo has them.",
+    t.verification?.status === "passed"
+      ? "Review the change: run `git diff origin/main...HEAD` and read the changed files. The pre-review gate already ran the repo checks at that commit: do not re-run the test suite; run a command only to confirm a specific suspected defect."
+      : "Review the change: run `git diff origin/main...HEAD`, read the changed files, and run the relevant tests/checks if the repo has them.",
+    "Look for what is expensive to find later: bugs, security and data-loss risks, and engineering decisions that will be costly to change (data model or schema, API contracts, migrations, new dependencies, architecture boundaries). Do not spend the review on style or small refactors.",
     "Check correctness, scope (no files outside the approved scope), tests, and security. Do not edit, commit or push repository files.",
     "Separate reproduced code defects from environment limits. Use matching-head CI for checks the local sandbox cannot run. If evidence for a required criterion is still missing, record it as not_verified with the reason.",
     t.priorReview?.findings?.length && t.priorReview.accepted === false
-      ? `TARGETED RE-REVIEW: your previous review requested changes. Check each prior finding first and keep its id (status verified if fixed, reopened if not), then trace changed entry points through their downstream authorization, provider, and data boundaries, including unchanged helpers they now reach. Report new blocking regressions introduced by the fix.\nPrior findings:\n${t.priorReview.findings
+      ? `TARGETED RE-REVIEW: your previous review requested changes. Check each prior finding first and keep its id (status verified if fixed, reopened if not), then trace changed entry points through their downstream authorization, provider, and data boundaries, including unchanged helpers they now reach. Only a new P0/P1 regression introduced by the fix may block; put new P2/P3 observations in non_blocking_suggestions.\nPrior findings:\n${t.priorReview.findings
           .slice(0, 30)
           .map((f) => `- ${f.id || "?"} [${f.severity || "?"}] ${f.path || ""}: ${f.issue || ""}`)
           .join("\n")}`
@@ -562,7 +565,7 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
       non_blocking_suggestions: ["optional improvements; these never block"],
     }),
     "For each blocking finding, add check_hint: the deterministic check (a banned pattern or import, a deprecated path, a verify command, a type, a test) that would have caught it, so the fix goes into code instead of instructions. Use prose only when it truly needs judgment.",
-    "Blocking findings must trace to an acceptance criterion or a real defect/security/policy issue; style and optional improvements go in non_blocking_suggestions. Approve only if every listed criterion passed and no blocking finding is open.",
+    "Only P0/P1 findings may block: a failed acceptance criterion, a real defect, a security/data-loss/policy issue, or an engineering decision that is expensive to reverse. At most 5 blocking findings, most severe first. P2/P3 findings are never blocking (SEOS demotes them); style and optional improvements go in non_blocking_suggestions. Approve only if every listed criterion passed and no blocking finding is open.",
   ]
     .filter((l) => l !== null)
     .join("\n");

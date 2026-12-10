@@ -287,7 +287,15 @@ export function readReviewVerdict(worktree, { headSha = null, criteria = [] } = 
   }
 }
 
-function structuredVerdict(raw, { headSha, criteria }) {
+function structuredVerdict(input, { headSha, criteria }) {
+  // Reviewers write the legacy verdict spelling; and only P0/P1 may block, so P2/P3 blockers are demoted.
+  const raw = {
+    ...input,
+    verdict: input.verdict === "request_changes" ? "changes_requested" : input.verdict,
+    findings: Array.isArray(input.findings)
+      ? input.findings.map((f) => (f?.blocking === true && ["P2", "P3"].includes(f.severity) ? { ...f, blocking: false } : f))
+      : input.findings,
+  };
   const errors = validateReviewResult(raw, { headSha, criteria });
   if (errors.length) return { invalid: errors };
   const findings = (raw.findings || []).slice(0, 50).map((f) => ({
@@ -435,6 +443,9 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       ok: false,
       code: started.code || "launch_failed",
       message: started.message || started.code || "launch failed",
+      // A failed run can still have spent provider quota: report it so it is accounted.
+      usage: started.usage || null,
+      model: started.model || null,
       ...where,
     };
   }
@@ -456,6 +467,10 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
         message: v?.invalid
           ? `reviewer wrote an invalid structured review (not an approval): ${v.invalid.slice(0, 5).join("; ")}`
           : "reviewer did not write a valid .seos/review.json",
+        runRef: started.runRef,
+        sessionRef: started.sessionRef || null,
+        usage: started.usage || null,
+        model: started.model || null,
         ...where,
       };
     }
