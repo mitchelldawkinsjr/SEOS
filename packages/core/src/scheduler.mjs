@@ -439,6 +439,8 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
     role: ws.role || matrixIntent.role,
     label: matrixIntent.label,
     provider: matrixIntent.provider,
+    // e.g. Composer when Cursor is off: shows why a stream ran on its fallback model.
+    ...(matrixIntent.fallbackFrom ? { fallbackFrom: matrixIntent.fallbackFrom } : {}),
     scopeGlobs: ws.scopeGlobs,
     title,
     githubIssueRef: hubRef,
