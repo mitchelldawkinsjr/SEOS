@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createCodexAdapter, resolveCodexModel } from "../src/index.mjs";
+import { createCodexAdapter, resolveCodexModel, codexLimitHit } from "../src/index.mjs";
 
 describe("adapter-codex", () => {
   it("resolves GPT-6.2 Sol / Astra / Codex labels", () => {
@@ -93,4 +93,50 @@ it("extractCodexUsage sums turn.completed usage (real codex exec --json shape)",
   assert.equal(u.output, 25);
   assert.equal(u.reasoningSubset, 7);
   assert.equal(extractCodexUsage('{"type":"turn.started"}'), null);
+});
+
+describe("adapter-codex usage limit", () => {
+  const registry = { routes: [{ routeId: "chatgpt-plus/gpt-6.2", modelId: "gpt-6.2", enabled: true }] };
+  const launch = (runner, prompt = "review") =>
+    createCodexAdapter({
+      live: true,
+      registry,
+      runner: async (bin, args, opts) => (args[0] === "--version" ? { stdout: "codex 1.0" } : runner(bin, args, opts)),
+    }).start({ prompt, label: "GPT-6.2", cwd: "/tmp/wt" }, "lim");
+
+  it("maps a non-zero exit with a usage-limit error to rate_limited", async () => {
+    const r = await launch(async () => {
+      const e = new Error("Command failed: codex exec ... review");
+      e.stdout = '{"type":"error","message":"You\'ve hit your usage limit. Try again at 9:14 PM."}\n';
+      e.stderr = "";
+      throw e;
+    });
+    assert.equal(r.code, "rate_limited");
+    assert.match(r.message, /usage limit/);
+  });
+
+  it("maps a zero exit whose only outcome is a usage-limit error event to rate_limited", async () => {
+    const r = await launch(async () => ({ stdout: '{"session_id":"s"}\n{"type":"turn.failed","error":{"message":"usage_limit_reached"}}\n' }));
+    assert.equal(r.code, "rate_limited");
+  });
+
+  it("never matches the prompt or agent output", async () => {
+    const r = await launch(async () => {
+      const e = new Error("Command failed: codex exec ... fix the usage limit handler");
+      e.stdout = '{"type":"agent_message","message":"added a usage limit check"}\n';
+      e.stderr = "segfault";
+      throw e;
+    }, "fix the usage limit handler");
+    assert.equal(r.code, "launch_failed");
+    const ok = await launch(async () => ({ stdout: '{"session_id":"s"}\n{"type":"agent_message","message":"rate limit reached is handled"}\n' }));
+    assert.equal(ok.ok, true);
+    assert.equal(codexLimitHit("", ""), null);
+  });
+
+  it("keeps a completed turn even if Codex logged a retried limit error first", async () => {
+    const r = await launch(async () => ({
+      stdout: '{"session_id":"s"}\n{"type":"error","message":"429 rate limit reached, retrying"}\n{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\n',
+    }));
+    assert.equal(r.ok, true);
+  });
 });
