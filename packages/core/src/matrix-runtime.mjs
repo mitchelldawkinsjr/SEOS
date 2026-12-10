@@ -16,6 +16,9 @@ function pickHarness({ role, label, provider, policy }) {
   if (prov.includes("metered") || lab.toLowerCase().includes("best available")) {
     return { harness: "metered", label: lab, provider: "Metered API reserve" };
   }
+  if (prov.includes("cursor") || lab.includes("Composer")) {
+    return { harness: "cursor", label: lab.includes("Fast") ? "Composer Fast" : "Composer", provider: "Cursor Pro+" };
+  }
   if (
     prov.includes("claude") ||
     lab === "Sonnet 5.5" ||
@@ -64,6 +67,7 @@ export async function createMatrixRuntimeAdapter({
   liveOpenCode = process.env.SEOS_V2_OPENCODE_LIVE === "1",
   liveClaude = process.env.SEOS_V2_CLAUDE_LIVE === "1",
   liveCodex = process.env.SEOS_V2_CODEX_LIVE === "1",
+  liveCursor = process.env.SEOS_V2_CURSOR_LIVE === "1",
   policy = null,
   /** Optional CLI runners for live stdout tee (Mac worker → Runtime stream). */
   runners = null,
@@ -72,6 +76,7 @@ export async function createMatrixRuntimeAdapter({
   const { createOpenCodeAdapter } = await import("@seos/adapter-opencode");
   const { createClaudeAdapter } = await import("@seos/adapter-claude");
   const { createCodexAdapter } = await import("@seos/adapter-codex");
+  const { createCursorAdapter } = await import("@seos/adapter-cursor");
 
   const opencode = createOpenCodeAdapter({
     live: liveOpenCode,
@@ -86,7 +91,10 @@ export async function createMatrixRuntimeAdapter({
     ...(runners?.codex ? { runner: runners.codex } : {}),
   });
 
+  const cursor = createCursorAdapter({ live: liveCursor });
+
   function adapterFor(harness) {
+    if (harness === "cursor") return cursor;
     if (harness === "claude") return claude;
     if (harness === "codex") return codex;
     return opencode;
@@ -94,13 +102,14 @@ export async function createMatrixRuntimeAdapter({
 
   return {
     name: "matrix",
-    adapters: { opencode, claude, codex },
+    adapters: { opencode, claude, codex, cursor },
 
     async capabilities() {
-      const [oc, cl, cx] = await Promise.all([
+      const [oc, cl, cx, cu] = await Promise.all([
         opencode.capabilities(),
         claude.capabilities(),
         codex.capabilities(),
+        cursor.capabilities(),
       ]);
       return {
         matrix: true,
@@ -108,7 +117,8 @@ export async function createMatrixRuntimeAdapter({
         opencode: oc,
         claude: cl,
         codex: cx,
-        liveAuthorized: Boolean(oc.liveAuthorized || cl.liveAuthorized || cx.liveAuthorized),
+        cursor: cu,
+        liveAuthorized: Boolean(oc.liveAuthorized || cl.liveAuthorized || cx.liveAuthorized || cu.liveAuthorized),
         paidRoutesAuthorized: false,
         bedrockRoutesAuthorized: false,
       };
@@ -142,7 +152,7 @@ export async function createMatrixRuntimeAdapter({
     },
 
     async lookup(correlationId) {
-      for (const a of [opencode, claude, codex]) {
+      for (const a of [opencode, claude, codex, cursor]) {
         if (typeof a.lookup === "function") {
           const hit = await a.lookup(correlationId);
           if (hit?.ok) return hit;
