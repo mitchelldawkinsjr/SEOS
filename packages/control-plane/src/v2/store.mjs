@@ -1159,15 +1159,30 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       });
     },
 
-    resumeWorkstream(workstreamId, { actor = "owner" } = {}) {
+    resumeWorkstream(workstreamId, { actor = "owner", reason = null } = {}) {
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
-        if (isAgentActor(actor)) {
-          throw Object.assign(new Error("unauthorized resume"), { status: 403, code: "E08" });
-        }
+        const { steward } = assertHumanOrSteward(actor, "resume", "unauthorized resume");
         if (ws.state !== WorkstreamState.waiting_human) {
           throw Object.assign(new Error(`cannot resume from ${ws.state}`), { status: 409 });
+        }
+        if (steward) {
+          // An owner's explicit pause, or exhausted escalation, is a human judgement call.
+          // A repair-limit park goes through allowFixup, which caps steward grants.
+          const park = latestParkReason(db, ws.id);
+          if (park.type === "review_verdict") {
+            throw Object.assign(
+              new Error(`${ws.key} is waiting on a rejected review; use allow-fixup instead of resume`),
+              { status: 403, code: "E08" }
+            );
+          }
+          if (STEWARD_RESUME_REFUSED.has(park.code)) {
+            throw Object.assign(
+              new Error(`${ws.key} was parked for the owner (${park.code}); a steward cannot resume it`),
+              { status: 403, code: "E08" }
+            );
+          }
         }
         const ts = now();
         const next = hasUnmetDependencies(db, ws.id)
@@ -1181,7 +1196,11 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           epicId: ws.epic_id,
           workstreamId: ws.id,
           type: "unblocked",
-          payload: { summary: `Resumed by ${actor}`, actor },
+          payload: {
+            summary: `Resumed by ${actor}${reason ? `: ${String(reason).slice(0, 500)}` : ""}`,
+            actor,
+            ...(steward ? { steward: true } : {}),
+          },
         });
         return {
           workstream: serializeWorkstream(
@@ -2412,12 +2431,25 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      * in waiting_human: the implementer re-runs with the latest findings and its
      * reviewer reviews again. Each grant buys exactly one more attempt.
      */
-    allowFixup(workstreamId, { actor = "owner" } = {}) {
+    allowFixup(workstreamId, { actor = "owner", reason = null } = {}) {
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
-        if (isAgentActor(actor)) {
-          throw Object.assign(new Error("only a human can grant a fixup"), { status: 403, code: "E08" });
+        const { steward } = assertHumanOrSteward(actor, "allow_fixup", "only a human can grant a fixup");
+        if (steward) {
+          const used = db
+            .prepare(
+              `SELECT COUNT(*) AS n FROM events WHERE workstream_id = ? AND type = 'fixup_granted'
+               AND json_extract(payload_json, '$.steward') = 1`
+            )
+            .get(ws.id).n;
+          const max = stewardMaxFixups();
+          if (used >= max) {
+            throw Object.assign(
+              new Error(`${ws.key}: steward fixup budget used (${used}/${max}); the owner decides the next one`),
+              { status: 403, code: "E08" }
+            );
+          }
         }
         const verdict = this.latestReviewVerdict(ws.id);
         if (ws.state !== WorkstreamState.waiting_human || verdict?.accepted !== false) {
@@ -2442,14 +2474,18 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           epicId: ws.epic_id,
           workstreamId: ws.id,
           type: "fixup_granted",
-          payload: { summary: `${ws.key}: ${actor} allowed one more fixup`, actor },
+          payload: {
+            summary: `${ws.key}: ${actor} allowed one more fixup${reason ? `: ${String(reason).slice(0, 500)}` : ""}`,
+            actor,
+            ...(steward ? { steward: true } : {}),
+          },
         });
         return serializeWorkstream(db.prepare("SELECT * FROM workstreams WHERE id = ?").get(ws.id));
       });
     },
 
     /** Operator re-run: a completed reviewer (e.g. to re-review) or a failed stream. */
-    rerunWorkstream(workstreamId, { actor = "operator" } = {}) {
+    rerunWorkstream(workstreamId, { actor = "operator", reason = null } = {}) {
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
@@ -2471,9 +2507,85 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           epicId: ws.epic_id,
           workstreamId: ws.id,
           type: "progress",
-          payload: { summary: `${ws.key} re-run requested by ${actor}`, actor },
+          payload: {
+            summary: `${ws.key} re-run requested by ${actor}${reason ? `: ${String(reason).slice(0, 500)}` : ""}`,
+            actor,
+            ...(isStewardActor(actor) ? { steward: true } : {}),
+          },
         });
         return this.getWorkstream(ws.id);
+      });
+    },
+
+    /**
+     * Add scope globs to a stream that is not running (e.g. a reviewer said the fix
+     * needs files outside the approved scope). Add-only: nothing is ever removed.
+     * Owner or a configured steward. Refused while leased/running and for finished
+     * streams, and when a new glob is held by another stream's scope lock.
+     */
+    widenScope(workstreamId, { globs = [], actor = "owner", reason = null } = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        const { steward } = assertHumanOrSteward(actor, "widen_scope", "only a human can widen scope");
+        const widenable = [
+          WorkstreamState.waiting_human,
+          WorkstreamState.changes_requested,
+          WorkstreamState.ready,
+          WorkstreamState.blocked_dependency,
+          WorkstreamState.failed,
+        ];
+        if (!widenable.includes(ws.state)) {
+          throw Object.assign(new Error(`cannot widen scope of ${ws.key} in state ${ws.state}`), { status: 409 });
+        }
+        if (steward && !reason) {
+          throw Object.assign(new Error("a steward must give a reason to widen scope"), { status: 400 });
+        }
+        const requested = normalizeScope(Array.isArray(globs) ? globs : [globs]);
+        if (!requested.length) throw Object.assign(new Error("globs required"), { status: 400 });
+        for (const g of requested) {
+          if (!isSafeScopeGlob(g)) {
+            throw Object.assign(new Error(`invalid scope glob: ${g}`), { status: 400 });
+          }
+        }
+        const current = normalizeScope(parseJson(ws.scope_globs, []));
+        const added = requested.filter((g) => !current.includes(g));
+        if (!added.length) {
+          return { workstream: this.getWorkstream(ws.id), added: [] };
+        }
+        for (const g of added) {
+          const held = db
+            .prepare(
+              `SELECT workstream_id FROM scope_locks
+               WHERE resource_key = ? AND workstream_id <> ?
+                 AND repo_id IS (SELECT repo_id FROM epics WHERE id = ?)`
+            )
+            .get(g, ws.id, ws.epic_id);
+          if (held) {
+            throw Object.assign(new Error(`scope locked: ${g}`), { status: 409, code: "E03" });
+          }
+        }
+        const next = [...current, ...added];
+        db.prepare("UPDATE workstreams SET scope_globs = ?, updated_at = ? WHERE id = ?").run(
+          JSON.stringify(next),
+          now(),
+          ws.id
+        );
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "progress",
+          payload: {
+            summary: `${ws.key} scope widened by ${actor}: +${added.join(", ")}${reason ? ` (${String(reason).slice(0, 500)})` : ""}`,
+            code: "scope_widened",
+            actor,
+            added,
+            scopeGlobs: next,
+            ...(steward ? { steward: true } : {}),
+          },
+        });
+        return { workstream: this.getWorkstream(ws.id), added };
       });
     },
 
@@ -3183,6 +3295,64 @@ function seedIfEmpty(db, orgId, orgName, policy) {
 function isAgentActor(actor = "") {
   const a = String(actor || "").toLowerCase();
   return a.startsWith("agent") || a.includes("agent:");
+}
+
+/**
+ * Steward: a named agent identity the owner allows to unstick streams. Configured with
+ * SEOS_V2_STEWARD_ACTORS (comma-separated, each must be an agent name such as
+ * `agent:steward`). Empty by default, so nothing changes until the owner opts in.
+ * A steward may only resume, grant a fixup and widen scope; approvals, merges,
+ * pausing, cancelling, routing and auto-merge stay human-only.
+ */
+const STEWARD_ACTIONS = new Set(["resume", "allow_fixup", "widen_scope"]);
+const STEWARD_RESUME_REFUSED = new Set(["paused", "escalation_exhausted"]);
+
+function stewardActors() {
+  return String(process.env.SEOS_V2_STEWARD_ACTORS || "")
+    .split(",")
+    .map((a) => a.trim().toLowerCase())
+    .filter((a) => a && isAgentActor(a));
+}
+
+function isStewardActor(actor = "") {
+  const a = String(actor || "").trim().toLowerCase();
+  return Boolean(a) && stewardActors().includes(a);
+}
+
+function stewardMaxFixups() {
+  const n = Number(process.env.SEOS_V2_STEWARD_MAX_FIXUPS);
+  return Number.isInteger(n) && n >= 0 ? n : 1;
+}
+
+/** Humans pass; a configured steward passes for steward actions; other agents get E08. */
+function assertHumanOrSteward(actor, action, message) {
+  if (!isAgentActor(actor)) return { steward: false };
+  if (STEWARD_ACTIONS.has(action) && isStewardActor(actor)) return { steward: true };
+  throw Object.assign(new Error(message), { status: 403, code: "E08" });
+}
+
+/** Why a waiting_human stream is parked: its newest blocker or rejected review. */
+function latestParkReason(db, workstreamId) {
+  const row = db
+    .prepare(
+      `SELECT type, json_extract(payload_json, '$.code') AS code FROM events
+       WHERE workstream_id = ?
+         AND (type = 'blocker'
+              OR (type = 'review_verdict' AND json_extract(payload_json, '$.repairDisposition') = 'owner_action_required'))
+       ORDER BY created_at DESC, sequence DESC LIMIT 1`
+    )
+    .get(workstreamId);
+  return { type: row?.type || null, code: row?.code || null };
+}
+
+/** Repo-relative globs only: no absolute paths, parent segments or bare wildcards. */
+function isSafeScopeGlob(glob) {
+  const g = String(glob || "").trim();
+  if (!g || g.length > 200) return false;
+  if (g.startsWith("/") || g.startsWith("~") || /^[a-z]:/i.test(g) || g.includes("\\")) return false;
+  if (g.split("/").some((part) => part === ".." || part === ".")) return false;
+  if (/^[*/]+$/.test(g)) return false;
+  return true;
 }
 
 function insertLesson(

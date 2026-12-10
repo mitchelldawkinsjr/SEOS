@@ -355,6 +355,12 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         });
       }
 
+      const scopeMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/scope$/);
+      if (req.method === "POST" && scopeMatch) {
+        const body = await readBody(req);
+        return send(res, 200, store.widenScope(decodeURIComponent(scopeMatch[1]), body));
+      }
+
       const resumeMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/resume$/);
       if (req.method === "POST" && resumeMatch) {
         const body = await readBody(req);
