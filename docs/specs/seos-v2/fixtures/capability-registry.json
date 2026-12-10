@@ -175,7 +175,7 @@
       "paid": false,
       "verificationStatus": "live_ok",
       "funding": "ChatGPT Plus",
-      "notes": "Legacy alias → gpt-6.2-sol. Prefer chatgpt-plus/gpt-6.2-sol."
+      "notes": "Legacy alias \u2192 gpt-6.2-sol. Prefer chatgpt-plus/gpt-6.2-sol."
     },
     {
       "routeId": "chatgpt-plus/codex",
@@ -189,6 +189,18 @@
       "verificationStatus": "live_ok",
       "funding": "ChatGPT Plus",
       "notes": "Alias to ChatGPT Plus Codex CLI path (gpt-6.2-sol)."
+    },
+    {
+      "routeId": "cursor/composer-2.5",
+      "harness": "cursor",
+      "provider": "cursor-pro-plus",
+      "modelId": "composer-2.5",
+      "label": "Composer",
+      "enabled": true,
+      "liveProbeAuthorized": true,
+      "paid": false,
+      "verificationStatus": "live_ok",
+      "notes": "Live smoke OK 2026-12-10 via @cursor/sdk local agent (Cursor Pro+ included usage)."
     }
   ],
   "policy": {

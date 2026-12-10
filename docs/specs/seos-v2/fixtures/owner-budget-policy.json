@@ -103,8 +103,8 @@
     },
     {
       "role": "Higher-risk implementation",
-      "preferredModel": "GLM 5.3",
-      "provider": "OpenCode Go",
+      "preferredModel": "Composer",
+      "provider": "Cursor Pro+",
       "notes": "Explicit complex-tier implementation, not the default."
     },
     {
@@ -135,7 +135,7 @@
       "role": "Verification author",
       "preferredModel": "DeepSeek Flash",
       "provider": "OpenCode Go",
-      "notes": "Flash-first tests and acceptance authoring; explicitly daily/complex verification starts at GLM 5.3. Escalates on defects; existing independent reviews and deterministic checks remain unchanged."
+      "notes": "Flash-first tests and acceptance authoring; explicitly daily/complex verification starts at Composer. Escalates on defects; existing independent reviews and deterministic checks remain unchanged."
     },
     {
       "role": "Verification runner",
