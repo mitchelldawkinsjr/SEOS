@@ -11,6 +11,9 @@ export function resolveGithubToken(env = process.env, exec = execFileSync) {
   }
 }
 
+/** owner/name as GitHub allows it; "." and ".." segments are refused (they would walk the API path). */
+export const isRepoName = (s) => /^[\w-][\w.-]*\/[\w.-]+$/.test(s || "") && !/\/\.{1,2}$/.test(s);
+
 function nextLink(headers) {
   const m = /<([^>]+)>;\s*rel="next"/.exec(headers.get("link") || "");
   return m ? m[1] : null;

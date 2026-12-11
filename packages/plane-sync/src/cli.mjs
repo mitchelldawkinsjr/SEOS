@@ -1,5 +1,5 @@
 import { createPlaneClient } from "./plane.mjs";
-import { createGithubSource, resolveGithubToken } from "./github.mjs";
+import { createGithubSource, resolveGithubToken, isRepoName } from "./github.mjs";
 import { importRepo, withRepoLock, SOURCE } from "./import.mjs";
 import { reconcile } from "./reconcile.mjs";
 import { githubRemote, readManifest, initManifest, localSpec, MANIFEST } from "./local.mjs";
@@ -122,7 +122,7 @@ export async function runPlaneCli(argv, { env = process.env, out = console.log, 
     };
 
     if (cmd === "import") {
-      if (!opts.repo || !/^[\w.-]+\/[\w.-]+$/.test(opts.repo)) return fail("import needs --repo <owner/name>", 2);
+      if (!isRepoName(opts.repo)) return fail("import needs --repo <owner/name>", 2);
       return await importGithub(opts.repo);
     }
 
