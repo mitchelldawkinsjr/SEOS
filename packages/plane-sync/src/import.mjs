@@ -6,7 +6,7 @@ import { reconcile } from "./reconcile.mjs";
 
 export const SOURCE = "github";
 
-// Open issues carrying these SEOS labels (packages/cli LABELS) are in progress; others are Todo.
+// Open issues carrying these SEOS labels (packages/cli LABELS) are in progress; others get the default open state.
 // shortcut: fixed map, make it configurable when a repo uses other workflow labels.
 export const OPEN_STATE_LABELS = { "agent-working": "started", "pr-opened": "started" };
 
