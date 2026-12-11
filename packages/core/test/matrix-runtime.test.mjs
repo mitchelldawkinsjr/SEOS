@@ -108,3 +108,19 @@ describe("mapRoleToMatrixIntent", () => {
     }
   });
 });
+
+it("matrix settings report whether Composer rows run on Cursor or their GLM fallback", async () => {
+  const { modelMatrixSettings } = await import("../src/model-matrix.mjs");
+  const prev = process.env.SEOS_V2_CURSOR_LIVE;
+  try {
+    delete process.env.SEOS_V2_CURSOR_LIVE;
+    const off = modelMatrixSettings();
+    assert.equal(off.cursorLive, false);
+    assert.equal(off.cursorFallbackLabel, "GLM 5.3");
+    process.env.SEOS_V2_CURSOR_LIVE = "1";
+    assert.equal(modelMatrixSettings().cursorLive, true);
+  } finally {
+    if (prev === undefined) delete process.env.SEOS_V2_CURSOR_LIVE;
+    else process.env.SEOS_V2_CURSOR_LIVE = prev;
+  }
+});

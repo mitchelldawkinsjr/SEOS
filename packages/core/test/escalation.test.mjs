@@ -34,7 +34,7 @@ test("with Cursor live, Composer replaces GLM: Flash → Composer → Sonnet, an
     assert.equal(escalateIntent(step1).label, "Sonnet 5.5");
     assert.equal(mapRoleToMatrixIntent("implementer", { tier: "complex" }).label, "Composer");
     assert.equal(mapRoleToMatrixIntent("verification author", { tier: "complex" }).label, "Composer");
-    assert.equal(mapRoleToMatrixIntent("implementer", { tier: "routine", risk: "complex" }).label, "Composer");
+    assert.equal(mapRoleToMatrixIntent("implementer", { tier: "routine", risk: "complex" }).label, "DeepSeek Flash", "inferred complex risk starts cheap");
     delete process.env.SEOS_V2_CURSOR_LIVE; // not enabled here: Composer rows keep GLM
     const off = escalateIntent(mapRoleToMatrixIntent("implementer", { tier: "routine" }));
     assert.deepEqual([off.label, off.provider, off.fallbackFrom], ["GLM 5.3", "OpenCode Go", "Composer"]);

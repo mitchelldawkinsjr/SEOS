@@ -823,7 +823,7 @@ export function classifyWorkstreamRisk(ws = {}, ctx = {}) {
   const subject = [ws.title, requirement, ...(ws.scopeGlobs || [])].filter(Boolean).join(" ");
   // Critical only when the stream itself is about a sensitive area (its name or owned paths).
   if (CRITICAL_RISK.test(named)) return "critical";
-  // Sensitive words only in the description: start on Composer rather than DeepSeek Flash.
+  // Sensitive words only in the description: complex, not critical (no Sol floor).
   if (CRITICAL_RISK.test(subject)) return "complex";
   if (ctx.tier === "complex" || ["runtime", "scaffold"].includes(ctx.deliverable) || COMPLEX_RISK.test(subject)) return "complex";
   return "routine";
@@ -833,9 +833,7 @@ export function enforceRiskFloor(intent, risk = "routine") {
   if (risk === "critical" && intent.provider === "OpenCode Go") {
     return { ...codexFallback({ ...intent, label: "GPT-6.2 Sol", provider: "ChatGPT Plus" }), risk, riskFloorApplied: true };
   }
-  if (risk === "complex" && intent.provider === "OpenCode Go" && intent.label === "DeepSeek Flash") {
-    return { ...withFallbacks(cursorFallback({ ...intent, label: "Composer", provider: "Cursor Pro+" })), risk, riskFloorApplied: true };
-  }
+  // Complex (non-critical) work starts on DeepSeek Flash: it is cheap and codes well; a rejected review escalates it.
   return risk === "routine" ? intent : { ...intent, risk };
 }
 
