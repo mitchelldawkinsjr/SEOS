@@ -18,6 +18,9 @@ function pickState(states, group) {
   return (inGroup.find((s) => s.is_default) || inGroup.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0))[0])?.id;
 }
 
+// Plane caps names at 255 and trims whitespace; compare and send the same form or reruns never settle.
+const planeName = (s) => String(s).slice(0, 255).trim();
+
 const ids = (v) => (v || []).map((x) => (typeof x === "string" ? x : x.id)).sort();
 
 export async function reconcile({ plane, spec, apply = false, identifierOverride, log = () => {} }) {
@@ -99,8 +102,8 @@ export async function reconcile({ plane, spec, apply = false, identifierOverride
   if (planeModules) {
     for (const m of spec.modules) {
       const existing = planeModules.find((p) => mine(p, m.key));
-      const body = { name: m.name, status: m.status, external_source: source, external_id: String(m.key), ...(m.target_date ? { target_date: m.target_date } : {}) };
-      const same = existing && existing.name === m.name && existing.status === m.status && (existing.target_date || null) === (m.target_date || null);
+      const body = { name: planeName(m.name), status: m.status, external_source: source, external_id: String(m.key), ...(m.target_date ? { target_date: m.target_date } : {}) };
+      const same = existing && existing.name === body.name && existing.status === m.status && (existing.target_date || null) === (m.target_date || null);
       const got = await tally("module", m.name, existing, body, same, (b) => plane.upsertModule(pid, b));
       if (got?.id) moduleId.set(String(m.key), got.id);
     }
@@ -118,7 +121,7 @@ export async function reconcile({ plane, spec, apply = false, identifierOverride
     const unmanaged = ids(existing?.label_ids ?? existing?.labels).filter((id) => !managedLabelIds.has(id));
     const labelIds = [...unmanaged, ...it.labelKeys.map((k) => labelId.get(String(k))).filter(Boolean)].sort();
     const body = {
-      name: it.name.slice(0, 255),
+      name: planeName(it.name),
       external_source: source,
       external_id: String(it.key),
       label_ids: labelIds,
@@ -145,7 +148,7 @@ export async function reconcile({ plane, spec, apply = false, identifierOverride
     }
     const existing = existingByKey.get(String(it.key));
     const same = existing && existing.parent_id === parent;
-    const body = { name: it.name.slice(0, 255), external_source: source, external_id: String(it.key), parent_id: parent };
+    const body = { name: planeName(it.name), external_source: source, external_id: String(it.key), parent_id: parent };
     await tally("parent link", it.label, { ...existing, id }, body, same, (b) => plane.upsertWorkItem(pid, b));
   }
 
