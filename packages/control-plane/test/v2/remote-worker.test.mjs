@@ -407,8 +407,21 @@ test("repeated launch failures park the workstream instead of retrying forever",
     await scheduler.tick({ holder: "test" });
     assert.equal(store.claimRemoteLaunch("mac-1"), null, "no relaunch once parked");
 
-    // Resume starts a fresh streak only after a success; a 4th failure re-parks immediately.
+    // An owner resume starts a fresh streak: two more failures retry, the third re-parks.
     store.resumeWorkstream(parked.id, { actor: "owner" });
+    assert.equal((await fail()).state, "ready");
+    assert.equal((await fail()).state, "ready");
+    assert.equal((await fail()).state, "waiting_human");
+
+    // A steward resume does not reset the streak: the next failure re-parks.
+    const prev = process.env.SEOS_V2_STEWARD_ACTORS;
+    process.env.SEOS_V2_STEWARD_ACTORS = "agent:steward";
+    try {
+      store.resumeWorkstream(parked.id, { actor: "agent:steward", reason: "test" });
+    } finally {
+      if (prev === undefined) delete process.env.SEOS_V2_STEWARD_ACTORS;
+      else process.env.SEOS_V2_STEWARD_ACTORS = prev;
+    }
     assert.equal((await fail()).state, "waiting_human");
   } finally {
     cleanup();

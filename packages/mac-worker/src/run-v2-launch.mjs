@@ -287,11 +287,28 @@ export function readReviewVerdict(worktree, { headSha = null, criteria = [] } = 
   }
 }
 
+const STATUS_SPELLING = { pass: "passed", ok: "passed", fail: "failed", not_verified: "not_verified", unverified: "not_verified" };
+
+/**
+ * Reviewers write "pass"/"PASS"/"not verified": map them to the contract spelling. A result for an id
+ * that is not a contract criterion is dropped unless it failed, so a failure is never hidden.
+ */
+function reviewCriteria(list, contractIds) {
+  const known = new Set(contractIds);
+  return list
+    .map((c) => {
+      const st = String(c?.status ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+      return c && typeof c === "object" ? { ...c, status: STATUS_SPELLING[st] || st } : c;
+    })
+    .filter((c) => !c || typeof c !== "object" || /^AC-\d{3,}$/.test(String(c.id)) || known.has(c.id) || c.status === "failed");
+}
+
 function structuredVerdict(input, { headSha, criteria }) {
   // Reviewers write the legacy verdict spelling; and only P0/P1 may block, so P2/P3 blockers are demoted.
   const raw = {
     ...input,
     verdict: input.verdict === "request_changes" ? "changes_requested" : input.verdict,
+    criteria: Array.isArray(input.criteria) ? reviewCriteria(input.criteria, criteria) : input.criteria,
     findings: Array.isArray(input.findings)
       ? input.findings.map((f) => (f?.blocking === true && ["P2", "P3"].includes(f.severity) ? { ...f, blocking: false } : f))
       : input.findings,

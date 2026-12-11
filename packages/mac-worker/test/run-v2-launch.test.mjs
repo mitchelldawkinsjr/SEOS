@@ -177,6 +177,31 @@ test("structured verdict accepts request_changes and never blocks on P2/P3", () 
   }
 });
 
+test("structured verdict reads reviewer spellings of criterion results and never hides a failure", () => {
+  const dir = mkdtempSync(join(tmpdir(), "seos-verdict-"));
+  const sha = "b".repeat(40);
+  const write = (criteria, verdict = "approve") => writeFileSync(join(dir, ".seos", "review.json"), JSON.stringify({
+    schema_version: 1, reviewed_commit: sha, coverage_complete: true, summary: "s", verdict, findings: [], criteria,
+  }));
+  try {
+    mkdirSync(join(dir, ".seos"));
+    // What parked Family Hub review H: "pass", plus made-up ids beside the contract's own.
+    write([{ id: "AC-001", status: "pass" }, { id: "AC-WS3", status: "passed" }, { id: "AC-WIRING", status: "not verified" }]);
+    let v = readReviewVerdict(dir, { headSha: sha, criteria: ["AC-001"] });
+    assert.equal(v.invalid, undefined);
+    assert.equal(v.verdict, "approve");
+    // A made-up id that failed is kept, so the review stays invalid and never approves.
+    write([{ id: "AC-001", status: "PASS" }, { id: "AC-WIRING", status: "fail" }]);
+    v = readReviewVerdict(dir, { headSha: sha, criteria: ["AC-001"] });
+    assert.ok(v.invalid);
+    // A contract criterion spelled "fail" is a failure, not a pass.
+    write([{ id: "AC-001", status: "fail" }]);
+    assert.ok(readReviewVerdict(dir, { headSha: sha, criteria: ["AC-001"] }).invalid);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("reviewer with no PR to review finishes as a skip without a run", async () => {
   const { dir, repo } = tempRepo();
   try {
@@ -364,7 +389,8 @@ test("a malformed rejection of the PR head still counts as a rejection; malforme
   assert.equal(rejected.verdict, "request_changes");
   assert.equal(rejected.findings[0].issue, "No accept route");
   assert.equal(rejected.findings[0].blocking, true);
-  assert.ok(rejected.malformed.some((e) => e.includes("AC-WS38-unauth")));
+  // The made-up id that did not fail is dropped; the review's other defect is still reported.
+  assert.ok(rejected.malformed.length && !rejected.malformed.some((e) => e.includes("AC-WS38-unauth")));
   assert.equal(rejected.structured, undefined, "never carries a structured approval record");
 
   assert.ok(read(review({ verdict: "approve" })).invalid, "malformed approval stays invalid");
