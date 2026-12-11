@@ -227,6 +227,8 @@ export type ModelMatrix = {
   overrides: Record<string, string>;
   options: { label: string; provider: string }[];
   rows: { role: string; label: string; provider: string; defaultLabel: string; editable: boolean; notes: string }[];
+  cursorLive?: boolean;
+  cursorFallbackLabel?: string;
 };
 
 export const api = {

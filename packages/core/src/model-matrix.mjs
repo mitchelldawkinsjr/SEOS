@@ -33,7 +33,8 @@ export function modelMatrixSettings({ overrides = {}, revision = 0, updatedAt = 
       notes: row.notes || "",
     };
   });
-  return { rows, options, overrides, revision, updatedAt };
+  // Composer rows run GLM 5.3 unless Cursor is live (see cursorFallback in scheduler.mjs).
+  return { rows, options, overrides, revision, updatedAt, cursorLive: process.env.SEOS_V2_CURSOR_LIVE === "1", cursorFallbackLabel: "GLM 5.3" };
 }
 
 export function validateModelMatrixOverrides(overrides) {

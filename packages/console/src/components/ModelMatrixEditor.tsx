@@ -70,10 +70,11 @@ function MatrixForm({ matrix, refresh }: { matrix: ModelMatrix; refresh: () => P
         <tbody>{matrix.rows.map((row) => {
           const label = draft[row.role] || row.defaultLabel;
           const provider = matrix.options.find((option) => option.label === label)?.provider || row.provider;
+          const fallback = provider === "Cursor Pro+" && matrix.cursorLive === false ? matrix.cursorFallbackLabel : undefined;
           return <tr key={row.role}>
             <td>{row.role}{row.notes && <p className="muted">{row.notes}</p>}</td>
-            <td>{row.editable ? <select aria-label={row.role + " model"} value={label} disabled={busy} onChange={(event) => select(row.role, event.target.value, row.defaultLabel)}>{matrix.options.map((option) => <option key={option.label} value={option.label}>{option.label}</option>)}</select> : <span className="mono">{row.label}</span>}</td>
-            <td>{provider}</td>
+            <td>{row.editable ? <select aria-label={row.role + " model"} value={label} disabled={busy} onChange={(event) => select(row.role, event.target.value, row.defaultLabel)}>{matrix.options.map((option) => <option key={option.label} value={option.label}>{option.label}</option>)}</select> : <span className="mono">{row.label}</span>}{fallback && <p className="muted" role="note">Cursor off: runs {fallback} (OpenCode Go)</p>}</td>
+            <td>{fallback ? "OpenCode Go" : provider}</td>
             <td><span className={"pill " + (row.editable ? "live" : row.label === "No LLM" ? "live" : "off")}>{row.editable ? "Configurable" : row.label === "No LLM" ? "No LLM" : "OFF"}</span></td>
           </tr>;
         })}</tbody>
