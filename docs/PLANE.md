@@ -83,3 +83,38 @@ point the server anywhere else. `SEOS_V2_PLANE_SYNC=0` is a kill switch for the 
 - Pausing, turning the schedule off or removing env never deletes anything in Plane.
 
 Uses the Plane v2 upsert API. If the plan does not include it, Plane answers `402` and doctor/import report it.
+
+## Plane Cloud Free: capability findings (workspace `360ws`, 2026-12-11)
+
+| Capability | Result |
+|---|---|
+| v2 auth (`X-Api-Key`), list projects / states / labels / work items / modules | works (200), offset pagination |
+| `projects/upsert` (private, `network: 0`), `labels/upsert`, `work-items/upsert` | works: pilot import created 56 records, rerun 56 unchanged |
+| `modules/upsert`, module work-item membership, `parent_id` via upsert | not yet exercised live (pilot repo has no milestones or sub-issues) |
+| rate limit | 60 requests/min per key (docs); 429 + `Retry-After` handled |
+
+If an endpoint is gated on a plan, Plane returns `402`; the import records it per item and continues with the rest.
+
+## Rollout runbook
+
+Each step that writes to live Plane, deploys, or turns on the schedule needs the owner's go-ahead.
+
+1. **Credentials.** Create the Plane API key (Plane → Profile → API tokens). Put it in the local shell (`~/.zshrc`)
+   and/or the VPS `.env` next to `docker-compose.v2.yml`, never in a GitHub issue or chat.
+2. **CLI pilot (done for `dawkins-family-hub`).** `seos plane doctor` → `import --repo … ` (dry run) → check private
+   target and fields → `--apply` → rerun dry run expecting 0 changes.
+3. **Deploy.** Merge #46 → #47 → #48 → this PR, rebuild the control-plane image (`Dockerfile.v2`), set the `PLANE_*`
+   env, restart. Migration 008 applies itself on start. Nothing syncs yet: no repos are enrolled and the schedule is off.
+4. **Verify in the console.** Settings → Integrations → Plane → Test connection. Enroll `dawkins-family-hub`
+   (preview first); press Sync now and expect `ok · =56`.
+5. **Enroll the rest** after discovering real names (`seos plane discover --owner mitchelldawkinsjr`), e.g.
+   launch-and-own, little-sprouts, dawkins-social-studio, dawkins-demo-engine: preview → confirm → enroll → Import.
+6. **Schedule.** Turn it on (default every 15 min) once step 4–5 look right. Watch the run history for a day.
+
+**Pause / rollback exercise** (do once after step 4): Pause the repo → Sync now is still allowed by hand, the schedule
+skips it → Resume. Then Turn schedule off → no scheduled runs appear → back on. Emergency stop without the console:
+set `SEOS_V2_PLANE_SYNC=0` and restart. None of these delete anything in Plane; imported projects stay until someone
+removes them in Plane by hand. To remove the feature entirely, unset `PLANE_API_KEY` (page shows "not configured").
+
+Not in V1 (P1/P2, separate approval): GitHub Projects V2 boards and custom fields, PR/review links, webhook-triggered
+sync, any write-back to GitHub, other providers.
