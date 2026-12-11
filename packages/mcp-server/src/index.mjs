@@ -1,0 +1,31 @@
+export { createControlPlaneClient, ControlPlaneError } from "./client.mjs";
+export { buildTools, ToolError } from "./tools.mjs";
+export { createMcpHandler, serveStdio, createHttpServer, SUPPORTED_PROTOCOL_VERSIONS } from "./server.mjs";
+export * from "./analysis.mjs";
+
+import { createControlPlaneClient } from "./client.mjs";
+import { buildTools } from "./tools.mjs";
+import { createMcpHandler } from "./server.mjs";
+
+/** Read settings from the environment. Tokens only ever come from here, never from tool input. */
+export function configFromEnv(env = process.env) {
+  return {
+    controlPlaneUrl: env.SEOS_CONTROL_PLANE_URL || "",
+    controlPlaneToken: env.SEOS_CONTROL_PLANE_TOKEN || "",
+    actor: env.SEOS_MCP_ACTOR || "agent:steward",
+    enableActions: env.SEOS_MCP_ENABLE_ACTIONS === "1",
+    httpToken: env.SEOS_MCP_HTTP_TOKEN || "",
+    httpHost: env.SEOS_MCP_HTTP_HOST || "127.0.0.1",
+    httpPort: Number(env.SEOS_MCP_HTTP_PORT || 8788),
+  };
+}
+
+export function createSeosMcp(config, { fetchImpl } = {}) {
+  const client = createControlPlaneClient({
+    baseUrl: config.controlPlaneUrl,
+    token: config.controlPlaneToken,
+    ...(fetchImpl ? { fetchImpl } : {}),
+  });
+  const tools = buildTools({ client, actor: config.actor, enableActions: config.enableActions });
+  return { client, tools, handler: createMcpHandler({ tools }) };
+}
