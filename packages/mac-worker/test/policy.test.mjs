@@ -191,6 +191,26 @@ test("runtime streams: contract + fixture + offline check is rejected; code in t
   }
 });
 
+test("a stream scoped to an acceptance test must add the runtime code that test proves", async () => {
+  const { runtimeChange } = await import("../src/policy.mjs");
+  const r = repo({ "README.md": "x\n" });
+  const scope = [
+    "apps/client/src/ws38-client/**",
+    "apps/api/src/ws38-client/**",
+    "apps/api/test/m0/invitations.acceptance.test.ts",
+  ];
+  try {
+    r.change({ "apps/client/src/ws38-client/acceptInvitation.ts": "export const accept = () => fetch('/v1/client/invitations/accept');\n" });
+    const bad = runtimeChange(r.dir, "main", { scopeGlobs: scope });
+    assert.equal(bad.class, "defect");
+    assert.match(bad.tail, /apps\/api\/src/);
+    r.change({ "apps/api/src/ws38-client/accept.ts": "export const accept = () => true;\n" });
+    assert.equal(runtimeChange(r.dir, "main", { scopeGlobs: scope }).class, "passed");
+  } finally {
+    r.done();
+  }
+});
+
 test("runtime streams without a repo rule use their own scope; tests alone do not count", async () => {
   const { runtimeChange } = await import("../src/policy.mjs");
   const r = repo({ "README.md": "x\n" });

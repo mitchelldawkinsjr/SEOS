@@ -91,6 +91,40 @@ test("reviewer reviews the PR, requests a fixup, then approves", async () => {
   }
 });
 
+test("a review that needs a scope change waits for the owner and does not spend a repair", async () => {
+  const { store, key, runNext, cleanup } = setup();
+  try {
+    await runNext(() => ({ prRef: PR, branch: "seos/F-x" }));
+    await runNext(() => ({
+      review: {
+        verdict: "request_changes",
+        summary: "The owner or planner must widen the scope. Rework inside the current client-only scope cannot close this.",
+        findings: [{ id: "F-001", severity: "P1", issue: "server route missing", fix: "scope expansion or a dedicated server workstream" }],
+        headSha: "a",
+      },
+    }));
+    assert.equal(key("F").state, "waiting_human");
+    assert.equal(key("J").state, "blocked_dependency");
+    const verdict = store.latestReviewVerdict(key("F").id);
+    assert.equal(verdict.scopeGap, true);
+    assert.equal(verdict.repairDisposition, "owner_action_required");
+    assert.equal(verdict.repairsUsed, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("an attempt that reports a scope gap parks for the owner", async () => {
+  const { key, runNext, cleanup } = setup();
+  try {
+    await runNext(() => ({ prRef: PR, branch: "seos/F-x", scopeGap: { paths: ["apps/api/src/invites/accept.ts"], reason: "server half is outside scope" } }));
+    assert.equal(key("F").state, "waiting_human");
+    assert.equal(key("J").state, "blocked_dependency");
+  } finally {
+    cleanup();
+  }
+});
+
 test("second rejection hits the repair limit and waits for a human", async () => {
   const { store, key, runNext, cleanup } = setup();
   try {

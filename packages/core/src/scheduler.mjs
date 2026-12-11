@@ -175,6 +175,11 @@ export function createScheduler({
           for (let step = 0; step < esc.level; step++) matrixIntent = enforceRiskFloor(escalateIntent(matrixIntent, matrix), risk);
           store.escalate?.(ws.id, { level: esc.level, reason: esc.reason, label: matrixIntent.label, nonce: esc.parks });
         }
+        const claudeUntil = Number(store.claudeLimitedUntil?.() || 0);
+        if (claudeUntil > Date.now()) {
+          if (matrixIntent.provider === "ChatGPT Plus") matrixIntent = codexFallback(matrixIntent, { claudeLimited: true });
+          matrixIntent = claudeLimitFallback(matrixIntent, claudeUntil);
+        }
         const intent = buildLaunchIntent(store, ws, matrixIntent);
 
         try {
@@ -383,6 +388,9 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
               ? "This requirement names something that must run: build the working code in your scope and show it running (commands and output). A contract, fixture or offline check alone does not complete it."
               : "Keep to the requirement; do not build adjacent features."
           }`,
+      isReviewer
+        ? null
+        : "If the requirement needs a file outside the scope globs, do not edit that file. Write .seos/scope-gap.json as {\"paths\":[\"needed/path\"],\"reason\":\"why\"} and stop.",
       "When done, summarize what changed in 3–6 bullets: features/behavior, files touched, tests added/updated, and coverage notes if any.",
     ]
       .filter(Boolean)
@@ -556,6 +564,7 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
       : "Review the change: run `git diff origin/main...HEAD`, read the changed files, and run the relevant tests/checks if the repo has them.",
     "Look for what is expensive to find later: bugs, security and data-loss risks, and engineering decisions that will be costly to change (data model or schema, API contracts, migrations, new dependencies, architecture boundaries). Do not spend the review on style or small refactors.",
     "Check correctness, scope (no files outside the approved scope), tests, and security. Do not edit, commit or push repository files.",
+    "If a blocker can be fixed only by editing files outside the approved scope, say that the owner must widen the scope, and name the paths.",
     "Separate reproduced code defects from environment limits. Use matching-head CI for checks the local sandbox cannot run. If evidence for a required criterion is still missing, record it as not_verified with the reason.",
     t.priorReview?.findings?.length && t.priorReview.accepted === false
       ? `TARGETED RE-REVIEW: your previous review requested changes. Check each prior finding first and keep its id (status verified if fixed, reopened if not), then trace changed entry points through their downstream authorization, provider, and data boundaries, including unchanged helpers they now reach. Only a new P0/P1 regression introduced by the fix may block; put new P2/P3 observations in non_blocking_suggestions.\nPrior findings:\n${t.priorReview.findings
@@ -755,9 +764,11 @@ export function opencodeFallback(intent) {
  *   - `opencode` | `glm` → GLM 5.3 via OpenCode Go
  * Every ChatGPT Plus row (Sol, Astra, and stand-ins routed to Sol) moves there; unset restores the matrix.
  */
-export function codexFallback(intent) {
+export function codexFallback(intent, { claudeLimited = false } = {}) {
   if (intent?.provider !== "ChatGPT Plus") return intent;
   const fb = String(process.env.SEOS_V2_CODEX_FALLBACK || "").toLowerCase().trim();
+  // Claude is the spent provider: do not move Sol onto it while the 5-hour window is closed.
+  if (claudeLimited && (fb === "claude" || fb === "sonnet")) return intent;
   const from = intent.fallbackFrom || intent.label;
   if (fb === "claude" || fb === "sonnet") return { ...intent, label: "Sonnet 5.5", provider: "Claude Pro", fallbackFrom: from };
   if (fb === "opencode" || fb === "glm") return { ...intent, label: "GLM 5.3", provider: "OpenCode Go", fallbackFrom: from };
@@ -767,6 +778,12 @@ export function codexFallback(intent) {
 /** OpenCode Go first, then ChatGPT Plus, so an OpenCode stand-in on Sol still moves off a spent ChatGPT. */
 function withFallbacks(intent) {
   return codexFallback(opencodeFallback(intent));
+}
+
+/** While Claude's 5-hour window is closed, every Claude Pro launch runs on GPT-6.2 Sol. */
+export function claudeLimitFallback(intent, until = 0, now = Date.now()) {
+  if (intent?.provider !== "Claude Pro" || !(Number(until) > now)) return intent;
+  return { ...intent, label: "GPT-6.2 Sol", provider: "ChatGPT Plus", fallbackFrom: intent.fallbackFrom || intent.label };
 }
 
 /** Stable [0, 1) bucket per stream (FNV-1a), so every attempt of a stream stays in one A/B arm. */

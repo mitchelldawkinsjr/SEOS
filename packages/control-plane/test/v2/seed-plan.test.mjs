@@ -269,6 +269,30 @@ test("Acceptance lines become blocking criteria in the plan digest", () => {
   assert.notEqual(planDigest(plan), planDigest(changed), "changing a criterion changes what the owner approves");
 });
 
+test("a client-named bullet that needs server behavior owns both slices and the named acceptance file", () => {
+  const plan = seedPlanFromEpic(
+    {
+      repo: "o/r",
+      objective: `Scope: apps/api/**, apps/client/**, migrations/**
+
+### M0 — Client foundation
+- [ ] WS38 — Client invitations. Accept behind requireClientAccess, reject replay, bind access_sub. Target specs: \`apps/api/test/m0/invitations.acceptance.test.ts\`.
+- [ ] WS29 — Client-facing dashboard and library.
+`,
+    },
+    { milestone: "M0", includeReviewers: true }
+  );
+  const invites = plan.workstreams.find((w) => w.title.startsWith("WS38"));
+  assert.ok(invites.scopeGlobs.includes("apps/client/src/ws38-client/**"));
+  assert.ok(invites.scopeGlobs.includes("apps/api/src/ws38-client/**"));
+  assert.ok(invites.scopeGlobs.includes("apps/api/test/ws38-client/**"));
+  assert.ok(invites.scopeGlobs.includes("apps/api/test/m0/invitations.acceptance.test.ts"));
+  const dash = plan.workstreams.find((w) => w.title.startsWith("WS29"));
+  assert.deepEqual(dash.scopeGlobs, ["apps/client/src/ws29-client/**", "apps/client/test/ws29-client/**"]);
+  const review = plan.workstreams.find((w) => w.reviewsKey === invites.key);
+  assert.deepEqual(review.scopeGlobs, invites.scopeGlobs);
+});
+
 test("table rows become streams and declared WS dependencies become merged edges", () => {
   const objective = `Scope: onboarding/**
 

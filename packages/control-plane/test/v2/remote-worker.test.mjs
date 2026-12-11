@@ -363,6 +363,45 @@ test("reviewer takes no scope locks; overlapping implementer is reported scope_l
   }
 });
 
+test("a Claude 5-hour limit retries the stream on GPT-6.2 Sol", async () => {
+  const { store, cleanup } = tempStore();
+  const prevReviewer = process.env.SEOS_V2_REVIEWER_FALLBACK;
+  const prevCodex = process.env.SEOS_V2_CODEX_FALLBACK;
+  delete process.env.SEOS_V2_REVIEWER_FALLBACK;
+  process.env.SEOS_V2_CODEX_FALLBACK = "claude";
+  try {
+    const epic = store.createEpic({ title: "Claude limit", objective: "review" });
+    store.proposePlan(epic.id, {
+      objective: "review",
+      workstreams: [{ key: "K", role: "reviewer", tier: "complex", scopeGlobs: ["src/**"] }],
+      dependencies: [],
+    });
+    store.approvePlan(epic.id, { actor: "owner" });
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const first = store.claimRemoteLaunch("mac-1");
+    assert.equal(first.intent.provider, "Claude Pro");
+    store.completeRemoteLaunch(
+      first.id,
+      { ok: false, code: "rate_limited", message: "You've hit your 5-hour limit · resets 12:50am" },
+      { workerId: "mac-1" }
+    );
+    assert.equal(store.getWorkstream(first.workstreamId).state, "ready");
+    await scheduler.tick({ holder: "test" });
+    const second = store.claimRemoteLaunch("mac-1");
+    assert.equal(second.intent.label, "GPT-6.2 Sol");
+    assert.equal(second.intent.provider, "ChatGPT Plus");
+    assert.equal(second.intent.fallbackFrom, "Sonnet 5.5");
+  } finally {
+    if (prevReviewer === undefined) delete process.env.SEOS_V2_REVIEWER_FALLBACK;
+    else process.env.SEOS_V2_REVIEWER_FALLBACK = prevReviewer;
+    if (prevCodex === undefined) delete process.env.SEOS_V2_CODEX_FALLBACK;
+    else process.env.SEOS_V2_CODEX_FALLBACK = prevCodex;
+    cleanup();
+  }
+});
+
 test("rate_limited remote failure parks workstream waiting_quota", async () => {
   const { store, cleanup } = tempStore();
   try {

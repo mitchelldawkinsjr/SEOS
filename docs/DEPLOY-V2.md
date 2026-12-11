@@ -16,7 +16,7 @@
 
 ## Provider allowance spent
 
-A spent subscription parks the workstream (`rate_limited` → waiting for the owner) instead of retrying. That holds for Claude Pro and, since this change, OpenCode Go (weekly/5-hour/usage caps, 429, no credits).
+A spent subscription parks the workstream (`rate_limited` → waiting for the owner) instead of retrying. That holds for OpenCode Go (weekly/5-hour/usage caps, 429, no credits) and for ChatGPT Plus. A Claude Pro 5-hour limit retries the stream on GPT-6.2 Sol and keeps later Claude Pro launches on Sol until the window ends.
 
 To keep work moving while a provider is spent, set a stand-in in the VPS `.env` and restart, then resume the parked workstreams. The deploy script keeps these values across redeploys.
 

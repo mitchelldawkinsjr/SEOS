@@ -20,7 +20,7 @@ export function repeatReason(ev) {
   if (code === "rate_limited" || code === "E09") return "allowance";
   if (code === "no_changes") return "no_change";
   if (code === "unresolved_conflicts") return "integration";
-  if (code === "E_NO_RUNTIME_SCOPE") return "specification";
+  if (code === "E_NO_RUNTIME_SCOPE" || code === "scope_gap") return "specification";
   if (code === "escalation_exhausted") return null; // a consequence of the defects already counted
   return "launch_or_provider";
 }

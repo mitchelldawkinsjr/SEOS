@@ -205,6 +205,19 @@ export function runtimeChange(worktree, base = "main", { scopeGlobs = [], bans =
     return { ...entry("environment", `cannot diff against ${base}: ${String(err.message || err).slice(0, 300)}`), exitCode: null };
   }
   const code = added.filter((a) => a.text.trim() && !NOT_RUNTIME.test(a.path) && anyMatch(paths, a.path));
+  // A stream scoped to enable an acceptance test must also add the runtime code that test proves.
+  const acceptanceRoots = [...new Set(
+    scopeGlobs
+      .filter((g) => /\.acceptance\.test\.[cm]?[jt]sx?$/.test(g))
+      .map((g) => String(g).split("/").slice(0, 2).join("/"))
+      .filter((r) => r.includes("/"))
+  )];
+  const missing = acceptanceRoots.filter(
+    (root) => !added.some((a) => a.text.trim() && !NOT_RUNTIME.test(a.path) && a.path.startsWith(`${root}/`) && anyMatch(scopeGlobs, a.path))
+  );
+  if (missing.length) {
+    return entry("defect", `Acceptance tests need runtime code under ${missing.map((r) => `${r}/src`).join(", ")}.\nChanged: ${[...new Set(added.map((a) => a.path))].slice(0, 15).join(", ") || "nothing"}`);
+  }
   if (code.length) return entry("passed", `${code.length} added lines of runtime code in ${new Set(code.map((a) => a.path)).size} files`);
   const touched = [...new Set(added.map((a) => a.path))].slice(0, 15);
   return entry(
