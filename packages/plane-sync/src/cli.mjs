@@ -1,6 +1,9 @@
 import { createPlaneClient } from "./plane.mjs";
 import { createGithubSource, resolveGithubToken } from "./github.mjs";
 import { importRepo, withRepoLock, SOURCE } from "./import.mjs";
+import { reconcile } from "./reconcile.mjs";
+import { githubRemote, readManifest, initManifest, localSpec, MANIFEST } from "./local.mjs";
+import { resolve } from "node:path";
 
 const HELP = `seos plane <command>
 
@@ -9,6 +12,11 @@ const HELP = `seos plane <command>
   import --repo <owner/name>   preview an import (default: --dry-run)
          [--apply] [--include-bodies] [--identifier KEY]
   status                       list Plane projects imported from GitHub
+  local init --path <dir> --name <name> [--identifier KEY]
+                               write .seos/plane.json (commit it; no credentials inside)
+  local import --path <dir> [--apply]
+                               import the manifest's tasks; a GitHub-backed checkout
+                               imports its GitHub repo instead (same Plane project)
 
 Env: PLANE_API_KEY, PLANE_WORKSPACE_SLUG, PLANE_API_BASE_URL (default https://api.plane.so),
      GITHUB_TOKEN or GH_TOKEN (else the local \`gh auth token\`).
@@ -19,7 +27,7 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) opts._.push(a);
-    else if (["--owner", "--repo", "--identifier"].includes(a)) opts[a.slice(2)] = argv[++i];
+    else if (["--owner", "--repo", "--identifier", "--path", "--name"].includes(a)) opts[a.slice(2)] = argv[++i];
     else opts[a.slice(2).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = true;
   }
   return opts;
@@ -92,21 +100,7 @@ export async function runPlaneCli(argv, { env = process.env, out = console.log, 
       return 0;
     }
 
-    if (cmd === "import") {
-      if (!opts.repo || !/^[\w.-]+\/[\w.-]+$/.test(opts.repo)) return fail("import needs --repo <owner/name>", 2);
-      const apply = Boolean(opts.apply) && !opts.dryRun;
-      const p = plane();
-      const result = await withRepoLock(p.workspace, opts.repo, () =>
-        importRepo({
-          github: github(),
-          plane: p,
-          repo: opts.repo,
-          apply,
-          includeBodies: Boolean(opts.includeBodies),
-          identifier: opts.identifier,
-          log: say,
-        })
-      );
+    const report = (result, apply) => {
       const c = result.counts;
       say(`${apply ? "Applied" : "Dry run (no writes)"}: ${result.repo} → Plane project ${result.identifier} (private)`);
       if (result.private) say("Note: this is a private repo; issue titles and label names will be copied to Plane.");
@@ -117,6 +111,43 @@ export async function runPlaneCli(argv, { env = process.env, out = console.log, 
       if (result.url) say(result.url);
       if (!apply) say("Run again with --apply to write.");
       return c.failed ? 1 : 0;
+    };
+    const apply = Boolean(opts.apply) && !opts.dryRun;
+    const importGithub = async (repo) => {
+      const p = plane();
+      const result = await withRepoLock(p.workspace, repo, () =>
+        importRepo({ github: github(), plane: p, repo, apply, includeBodies: Boolean(opts.includeBodies), identifier: opts.identifier, log: say })
+      );
+      return report(result, apply);
+    };
+
+    if (cmd === "import") {
+      if (!opts.repo || !/^[\w.-]+\/[\w.-]+$/.test(opts.repo)) return fail("import needs --repo <owner/name>", 2);
+      return await importGithub(opts.repo);
+    }
+
+    if (cmd === "local") {
+      const sub = opts._[1];
+      if (!opts.path || !["init", "import"].includes(sub)) return fail("usage: seos plane local <init|import> --path <dir>", 2);
+      const dir = resolve(opts.path);
+      if (sub === "init") {
+        if (!opts.name) return fail("local init needs --name", 2);
+        const identifier = opts.identifier || opts.name.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
+        initManifest(dir, { name: opts.name, identifier });
+        say(`wrote ${MANIFEST}; add your tasks, commit it, then: seos plane local import --path ${opts.path}`);
+        return 0;
+      }
+      const remote = githubRemote(dir);
+      if (remote) {
+        say(`GitHub-backed checkout: importing ${remote} by its GitHub identity (${MANIFEST} is not used).`);
+        return await importGithub(remote);
+      }
+      const manifest = readManifest(dir);
+      const p = plane();
+      const result = await withRepoLock(p.workspace, `local:${manifest.project_id}`, () =>
+        reconcile({ plane: p, spec: localSpec(manifest), apply, log: say })
+      );
+      return report({ ...result, repo: `${manifest.name} (local manifest)` }, apply);
     }
 
     if (cmd === "status") {
@@ -129,6 +160,7 @@ export async function runPlaneCli(argv, { env = process.env, out = console.log, 
 
     return fail(`unknown command: ${cmd}\n\n${HELP}`, 2);
   } catch (e) {
+    if (e.message.includes(MANIFEST) || e.message.includes("ambiguous GitHub remotes")) e.config = true;
     const auth = e.status === 401 || e.status === 403;
     return fail(`error: ${e.message}`, e.config || auth ? 2 : 1);
   }

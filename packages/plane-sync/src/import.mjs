@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { openSync, writeSync, closeSync, readFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { reconcile } from "./reconcile.mjs";
 
 export const SOURCE = "github";
 
@@ -27,11 +28,6 @@ export function stateGroupFor(issue) {
   return "unstarted";
 }
 
-function pickState(states, group) {
-  const inGroup = states.filter((s) => s.group === group);
-  return (inGroup.find((s) => s.is_default) || inGroup.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0))[0])?.id;
-}
-
 const escapeHtml = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -42,123 +38,56 @@ export function describeIssue(issue, includeBodies) {
   return html;
 }
 
-const ids = (v) => (v || []).map((x) => (typeof x === "string" ? x : x.id)).sort();
-const isMine = (r, extId) => r.external_source === SOURCE && String(r.external_id) === String(extId);
+const milestoneStatus = (m) => (m.state === "closed" ? "completed" : "planned");
+
+/** GitHub repo → canonical spec for reconcile(). Pure; exported for tests. */
+export function githubSpec({ repo, labels, milestones, issues, includeBodies }) {
+  const warnings = [];
+  const byUrl = new Map(issues.map((i) => [i.url, i]));
+  const items = issues.map((issue) => {
+    let parentKey = null;
+    if (issue.parent_issue_url) {
+      const parent = byUrl.get(issue.parent_issue_url);
+      if (parent) parentKey = parent.id;
+      else warnings.push(`#${issue.number}: parent is in another repo (${issue.parent_issue_url}); link not set`);
+    }
+    return {
+      key: issue.id,
+      label: `#${issue.number}`,
+      name: issue.title,
+      stateGroup: stateGroupFor(issue),
+      labelKeys: (issue.labels || []).map((l) => l.id).filter(Boolean),
+      moduleKey: issue.milestone?.id ?? null,
+      parentKey,
+      description_html: describeIssue(issue, includeBodies),
+    };
+  });
+  return {
+    warnings,
+    spec: {
+      source: SOURCE,
+      project: { key: repo.id, name: repo.name, identifier: deriveIdentifier(repo.name), description: `Imported from ${repo.html_url}` },
+      labels: labels.map((l) => ({ key: l.id, name: l.name, color: `#${l.color}` })),
+      modules: milestones.map((m) => ({ key: m.id, name: m.title, status: milestoneStatus(m), target_date: m.due_on?.slice(0, 10) || null })),
+      items,
+    },
+  };
+}
 
 /**
- * Import one GitHub repo into Plane. Without `apply` nothing is written. GitHub owns
- * names, state and GitHub labels; other Plane labels and the description (after create) are kept.
+ * Import one GitHub repo into Plane: project, labels, milestones → modules, issues (PRs dropped),
+ * native sub-issues → parents. Without `apply` nothing is written. Never writes to GitHub.
  */
 export async function importRepo({ github, plane, repo: fullName, apply = false, includeBodies = false, identifier, log = () => {} }) {
-  const counts = { created: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0 };
-  const warnings = [];
-  const errors = [];
-  const [repo, ghLabels, issues] = await Promise.all([
+  const [repo, labels, milestones, issues] = await Promise.all([
     github.getRepo(fullName),
     github.listLabels(fullName),
+    github.listMilestones(fullName),
     github.listIssues(fullName),
   ]);
-
-  const tally = async (kind, key, existing, desired, same, write) => {
-    if (existing && same) return counts.unchanged++, existing;
-    const action = existing ? "update" : "create";
-    if (!apply) {
-      counts[action === "create" ? "created" : "updated"]++;
-      log(`would ${action} ${kind} ${key}`);
-      return existing;
-    }
-    try {
-      const { data, outcome } = await write(desired);
-      counts[outcome === "created" ? "created" : "updated"]++;
-      return data;
-    } catch (err) {
-      counts.failed++;
-      errors.push(`${kind} ${key}: ${err.message}`);
-      return existing;
-    }
-  };
-
-  // Project: matched only by external id, never by name.
-  const projects = await plane.listProjects();
-  let project = projects.find((p) => isMine(p, repo.id));
-  const ident = project?.identifier || identifier || deriveIdentifier(repo.name);
-  const clash = !project && projects.find((p) => p.identifier?.toUpperCase() === ident.toUpperCase());
-  if (clash) throw new Error(`identifier ${ident} is already used by Plane project "${clash.name}"; pass --identifier`);
-  const projectBody = {
-    name: repo.name,
-    identifier: ident,
-    external_source: SOURCE,
-    external_id: String(repo.id),
-    ...(project ? {} : { network: 0, description: `Imported from ${repo.html_url}` }),
-  };
-  project = await tally("project", repo.full_name, project, projectBody, project?.name === repo.name, (b) =>
-    plane.upsertProject(b)
-  );
-  if (!project) {
-    counts.skipped += ghLabels.length + issues.length;
-    log(`dry run: project does not exist yet, so ${ghLabels.length} labels and ${issues.length} issues would be created`);
-    return { counts, warnings, errors, repo: repo.full_name, identifier: ident, private: repo.private };
-  }
-
-  const pid = project.id;
-  const [states, planeLabels, items] = await Promise.all([
-    plane.listStates(pid),
-    plane.listLabels(pid),
-    plane.listWorkItems(pid),
-  ]);
-
-  const labelIdByGh = new Map();
-  for (const l of ghLabels) {
-    const existing = planeLabels.find((p) => isMine(p, l.id));
-    const body = { name: l.name, color: `#${l.color}`, external_source: SOURCE, external_id: String(l.id) };
-    const same = existing && existing.name === l.name && existing.color?.toLowerCase() === body.color.toLowerCase();
-    const got = await tally("label", l.name, existing, body, same, (b) => plane.upsertLabel(pid, b));
-    if (got?.id) labelIdByGh.set(l.id, got.id);
-  }
-  const managedLabelIds = new Set([
-    ...labelIdByGh.values(),
-    ...planeLabels.filter((p) => p.external_source === SOURCE).map((p) => p.id),
-  ]);
-
-  for (const issue of issues) {
-    const key = `#${issue.number}`;
-    const group = stateGroupFor(issue);
-    let stateId = pickState(states, group);
-    if (!stateId && group === "cancelled") stateId = pickState(states, "completed");
-    if (!stateId) {
-      warnings.push(`${key}: no "${group}" state in project; left on the project default`);
-    }
-    const existing = items.find((w) => isMine(w, issue.id));
-    const unmanaged = ids(existing?.label_ids ?? existing?.labels).filter((id) => !managedLabelIds.has(id));
-    const labelIds = [
-      ...unmanaged,
-      ...issue.labels.map((l) => labelIdByGh.get(l.id)).filter(Boolean),
-    ].sort();
-    const body = {
-      name: issue.title.slice(0, 255),
-      external_source: SOURCE,
-      external_id: String(issue.id),
-      label_ids: labelIds,
-      ...(stateId ? { state_id: stateId } : {}),
-      ...(existing ? {} : { description_html: describeIssue(issue, includeBodies) }),
-    };
-    const same =
-      existing &&
-      existing.name === body.name &&
-      (!stateId || (existing.state_id ?? existing.state) === stateId) &&
-      ids(existing.label_ids ?? existing.labels).join() === labelIds.join();
-    await tally("issue", key, existing, body, same, (b) => plane.upsertWorkItem(pid, b));
-  }
-
-  return {
-    counts,
-    warnings,
-    errors,
-    repo: repo.full_name,
-    identifier: project.identifier,
-    private: repo.private,
-    url: plane.projectUrl(pid),
-  };
+  const { spec, warnings } = githubSpec({ repo, labels, milestones, issues, includeBodies });
+  const r = await reconcile({ plane, spec, apply, identifierOverride: identifier, log });
+  return { ...r, warnings: [...warnings, ...r.warnings], repo: repo.full_name, private: repo.private };
 }
 
 /**

@@ -46,6 +46,7 @@ export function createGithubSource({ token, apiBase = "https://api.github.com", 
         (r) => r.owner?.login?.toLowerCase() === owner.toLowerCase()
       ),
     listLabels: (fullName) => listAll(`/repos/${fullName}/labels`),
+    listMilestones: (fullName) => listAll(`/repos/${fullName}/milestones?state=all`),
     // REST issue lists include PRs; those are dropped here.
     listIssues: async (fullName) =>
       (await listAll(`/repos/${fullName}/issues?state=all`)).filter((i) => !i.pull_request),
