@@ -237,3 +237,16 @@ test("M1 local: manifest validate, init, import twice is stable, GitHub-backed c
   writeFileSync(path, "{nope");
   assert.equal(await runPlaneCli(["local", "import", "--path", dir], io), 2);
 });
+
+test("a title cut at 255 that ends on a space settles: rerun writes nothing", async () => {
+  const { p, g, plane, github } = setup();
+  g.issues[0].title = `${"x".repeat(254)} ${"y".repeat(100)}`; // char 255 is a space
+  g.milestones[0].title = "  v1  ";
+  g.issues[0].milestone = g.milestones[0];
+  await importRepo({ github, plane, repo: "me/family-hub", apply: true });
+  assert.equal(p.db.items.find((i) => i.external_id === "101").name, "x".repeat(254));
+  const before = p.writes.length;
+  const r = await importRepo({ github, plane, repo: "me/family-hub", apply: true });
+  assert.equal(p.writes.length, before);
+  assert.equal(r.counts.updated, 0);
+});

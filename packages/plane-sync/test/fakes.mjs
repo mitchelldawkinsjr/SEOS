@@ -26,6 +26,7 @@ export function fakePlane({ failOnce429 = false } = {}) {
     let m;
     const upsert = (table, body, extra) => {
       writes.push({ path, body });
+      if (typeof body.name === "string") body = { ...body, name: body.name.trim() }; // Plane trims names
       const hit = table.find((r) => r.external_source === body.external_source && r.external_id === body.external_id);
       if (hit) return Object.assign(hit, body), json(hit, 200, { "x-plane-upsert": "updated" });
       const row = { id: `id${++n}`, ...extra, ...body };
