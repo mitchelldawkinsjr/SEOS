@@ -1,4 +1,4 @@
-# Plane import (M0 + M1, preview)
+# Plane integration (preview)
 
 One-way, read-only copy of a GitHub repo's issues into a [Plane](https://plane.so) project.
 GitHub stays the source of truth. Nothing is written to GitHub, nothing is ever deleted in Plane.
@@ -67,5 +67,19 @@ Exit codes: `0` ok/no changes · `1` some items failed (rerun is safe) · `2` co
 States: `backlog`, `todo`, `in_progress`, `done`, `cancelled`. Nothing is inferred from code or commits; only the manifest is read.
 A checkout with a GitHub remote is imported by its GitHub identity instead (same Plane project as `import --repo`); two different GitHub remotes are refused.
 
+## Command Center (Settings → Integrations → Plane, `/integrations/plane`)
+
+Server env (never entered in the browser): `PLANE_API_KEY`, `PLANE_WORKSPACE_SLUG`, optional `PLANE_API_BASE_URL`
+(https only), and `GITHUB_TOKEN` (read access is enough). Because the host comes only from env, the browser cannot
+point the server anywhere else. `SEOS_V2_PLANE_SYNC=0` is a kill switch for the schedule.
+
+- **Test connection** checks GitHub and Plane auth.
+- **Add a repository**: discover by owner (forks/archived hidden), preview (no writes, shows counts and the private
+  target), tick the export confirmation, enroll. Enrolling does not import; press **Import**.
+- **Sync now / Retry / Pause / Pause all**: runs go to a ledger (`plane_runs`) with counts, warnings and errors.
+  One running sync per repo, across manual and scheduled runs (unique index); a restart marks a stuck run `interrupted`.
+- **Schedule**: off by default. When on, every N minutes (default 15, 5–1440) each enrolled, unpaused repo is
+  fully reconciled (it rereads everything and writes only differences, so no separate daily full pass is needed).
+- Pausing, turning the schedule off or removing env never deletes anything in Plane.
+
 Uses the Plane v2 upsert API. If the plan does not include it, Plane answers `402` and doctor/import report it.
-Not yet: Command Center UI and scheduled sync (M2).

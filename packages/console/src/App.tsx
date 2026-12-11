@@ -9,6 +9,7 @@ import { InboxPage } from "./pages/Inbox";
 import { OnboardingPage } from "./pages/Onboarding";
 import { PortfolioPage } from "./pages/Portfolio";
 import { RuntimePage } from "./pages/Runtime";
+import { PlaneIntegrationPage } from "./pages/PlaneIntegration";
 
 export function App() {
   return (
@@ -23,6 +24,7 @@ export function App() {
           <Route path="context" element={<ContextPage />} />
           <Route path="inbox" element={<InboxPage />} />
           <Route path="approvals" element={<ApprovalsPage />} />
+          <Route path="integrations/plane" element={<PlaneIntegrationPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

@@ -25,6 +25,7 @@
     "@seos/economics": "*",
     "@seos/execution-contracts": "*",
     "@seos/github-adapter": "*",
+    "@seos/plane-sync": "*",
     "@seos/validation": "*",
     "better-sqlite3": "^11.10.0"
   },

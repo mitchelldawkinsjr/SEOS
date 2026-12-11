@@ -162,6 +162,48 @@ export type MilestonesResponse = {
   } | null;
 };
 
+export type PlaneCounts = { created: number; updated: number; unchanged: number; skipped: number; failed: number };
+export type PlaneRun = {
+  id: number;
+  repo: string;
+  trigger: "manual" | "scheduled";
+  status: "running" | "ok" | "partial" | "failed" | "interrupted";
+  startedAt: string;
+  finishedAt: string | null;
+  counts: PlaneCounts | null;
+  warnings: string[];
+  errors: string[];
+  url: string | null;
+};
+export type PlaneStatus = {
+  configured: boolean;
+  baseUrl: string;
+  workspace: string | null;
+  schedule: { enabled: boolean; intervalMin: number; lastTickAt: string | null };
+  repos: {
+    repo: string;
+    includeBodies: boolean;
+    identifier: string | null;
+    paused: boolean;
+    enrolledAt: string;
+    lastRun: PlaneRun | null;
+    lastSuccessAt: string | null;
+    url: string | null;
+  }[];
+  runs: PlaneRun[];
+};
+export type PlaneDiscovered = { repo: string; private: boolean; fork: boolean; archived: boolean; openIssuesAndPrs: number; enrolled: boolean };
+export type PlanePreview = {
+  counts: PlaneCounts;
+  warnings: string[];
+  errors: string[];
+  actions: string[];
+  repo: string;
+  identifier: string;
+  private: boolean;
+  targetVisibility: "private";
+};
+
 async function request<T>(
   path: string,
   init: RequestInit = {},
@@ -230,6 +272,24 @@ export type ModelMatrix = {
 };
 
 export const api = {
+  getPlane: () => request<PlaneStatus>("/v1/integrations/plane"),
+  testPlane: () =>
+    request<{ ok: boolean; github: string; workspace: string; projects: number }>("/v1/integrations/plane/test", { method: "POST", body: "{}" }),
+  discoverPlane: (owner: string) =>
+    request<{ repos: PlaneDiscovered[] }>(`/v1/integrations/plane/discover?owner=${encodeURIComponent(owner)}`),
+  previewPlane: (repo: string, includeBodies: boolean, identifier?: string) =>
+    request<PlanePreview>("/v1/integrations/plane/preview", { method: "POST", body: JSON.stringify({ repo, includeBodies, identifier }) }),
+  enrollPlane: (repo: string, includeBodies: boolean, identifier?: string) =>
+    request<PlaneStatus>("/v1/integrations/plane/repos", {
+      method: "POST",
+      body: JSON.stringify({ repo, includeBodies, identifier, confirmExport: true, actor: "owner" }),
+    }),
+  syncPlane: (repo: string) =>
+    request<{ runId: number; status: PlaneStatus }>("/v1/integrations/plane/sync", { method: "POST", body: JSON.stringify({ repo }) }),
+  pausePlane: (target: { repo: string } | { all: true }, paused: boolean) =>
+    request<PlaneStatus>("/v1/integrations/plane/pause", { method: "POST", body: JSON.stringify({ ...target, paused }) }),
+  setPlaneSchedule: (enabled: boolean, intervalMin: number) =>
+    request<PlaneStatus>("/v1/integrations/plane/schedule", { method: "POST", body: JSON.stringify({ enabled, intervalMin }) }),
   getModelMatrix: () => request<ModelMatrix>("/v1/settings/model-matrix"),
   setModelMatrix: (revision: number, overrides: Record<string, string>) =>
     request<ModelMatrix>("/v1/settings/model-matrix", {
