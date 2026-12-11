@@ -212,7 +212,7 @@ export function createOpenCodeAdapter({
         timeoutMs: Number(intent?.timeoutMs || process.env.SEOS_OPENCODE_TIMEOUT_MS || 600_000),
       });
 
-      if (!result.ok) {
+      if (!result.ok && !(!result.timedOut && finishedDespiteRefusal(result.stdout))) {
         return {
           ok: false,
           code: !result.timedOut && OPENCODE_LIMIT.test(String(result.error || "")) ? "rate_limited" : result.code || (result.timedOut ? "timeout" : "launch_failed"),
@@ -355,6 +355,28 @@ function extractUsage(stdout = "") {
     provenance: "opencode-step_finish",
     confidence: "reported",
   };
+}
+
+const REFUSED_INPUT = /request for input this run cannot answer/i;
+
+/**
+ * OpenCode exits non-zero when it cancels a permission request no one can answer (web search in an
+ * unattended run), even after the agent finished. True when the last step stopped normally and every
+ * error event is such a refusal; the worker's verification gate still checks the work.
+ */
+export function finishedDespiteRefusal(stdout) {
+  let finished = false;
+  for (const line of String(stdout || "").split("\n")) {
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (e?.type === "step_finish") finished = e.part?.reason === "stop";
+    else if (e?.type === "error" && !REFUSED_INPUT.test(JSON.stringify(e))) return false;
+  }
+  return finished;
 }
 
 /** OpenCode Go allowance spent (weekly/5-hour/monthly cap, 429, no credits): park, don't retry. */

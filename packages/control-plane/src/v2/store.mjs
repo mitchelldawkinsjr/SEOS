@@ -1905,9 +1905,12 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const prior = db
           .prepare(
             `SELECT state FROM remote_launches WHERE workstream_id = ? AND state IN ('done','failed')
+               AND created_at > COALESCE((SELECT MAX(created_at) FROM events WHERE workstream_id = ? AND type = 'unblocked'
+                 AND json_extract(payload_json, '$.actor') IS NOT NULL AND json_extract(payload_json, '$.steward') IS NULL), '')
              ORDER BY created_at DESC LIMIT ?`
           )
-          .all(ws.id, maxFailures - 1);
+          // An owner resume starts a fresh streak; a steward resume does not, so an agent cannot loop launches.
+          .all(ws.id, ws.id, maxFailures - 1);
         const firstOk = prior.findIndex((r) => r.state !== "failed");
         const streak = 1 + (firstOk === -1 ? prior.length : firstOk);
         const parked = streak >= maxFailures;

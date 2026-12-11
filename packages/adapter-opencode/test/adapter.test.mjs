@@ -119,6 +119,20 @@ describe("adapter-opencode", () => {
     assert.equal(res.usage.inputTotal, 12);
   });
 
+  it("a finished run is not failed by a refused permission request; other errors still fail", async () => {
+    const finish = JSON.stringify({ type: "step_finish", part: { reason: "stop", tokens: { input: 1, output: 1 } } });
+    const refused = JSON.stringify({ type: "error", error: { name: "UnknownError", data: { message: "Cancelled a request for input this run cannot answer: Web Search" } } });
+    const other = JSON.stringify({ type: "error", error: { data: { message: "provider exploded" } } });
+    const midway = JSON.stringify({ type: "step_finish", part: { reason: "tool-calls", tokens: { input: 1, output: 1 } } });
+    const run = (stdout, timedOut = false) =>
+      createOpenCodeAdapter({ live: true, runner: async () => ({ ok: false, code: "launch_failed", error: "exit 1", timedOut, stdout }) })
+        .start({ prompt: "hi", model: "opencode/big-pickle" }, `c_${Math.random()}`);
+    assert.equal((await run([finish, refused].join("\n"))).ok, true);
+    assert.equal((await run([finish, refused, other].join("\n"))).ok, false, "another error still fails");
+    assert.equal((await run([midway, refused].join("\n"))).ok, false, "stopped mid-task still fails");
+    assert.equal((await run([finish, refused].join("\n"), true)).ok, false, "a timeout still fails");
+  });
+
   it("sums usage across every step of a run", async () => {
     const step = (input, read, output, cost) =>
       JSON.stringify({ type: "step_finish", part: { cost, tokens: { input, output, reasoning: 1, cache: { read, write: 5 } } } });
