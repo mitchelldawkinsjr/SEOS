@@ -1,0 +1,20 @@
+{
+  "name": "@seos/mcp-server",
+  "version": "0.1.0",
+  "description": "MCP server for the SEOS v2 control plane: read work streams and, with confirmation, steer them as the steward",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": { ".": "./src/index.mjs" },
+  "bin": { "seos-mcp": "./bin/seos-mcp.mjs" },
+  "scripts": {
+    "start": "node bin/seos-mcp.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": { "node": ">=20" },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mitchelldawkinsjr/SEOS.git",
+    "directory": "packages/mcp-server"
+  }
+}

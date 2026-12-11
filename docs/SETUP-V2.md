@@ -135,6 +135,10 @@ Every steward action is logged on the stream's events with `steward: true`, the 
 
 Re-run a completed reviewer: `POST /v1/workstreams/:id/rerun`.
 
+### MCP server (optional)
+
+`packages/mcp-server` exposes the control plane to Claude clients as MCP tools: read-only by default (overview, stuck streams, streams needing another review), plus resume, allow-fixup, rerun and widen-scope with `SEOS_MCP_ENABLE_ACTIONS=1`. Actions preview first, need a reason, and act as `SEOS_MCP_ACTOR` (default `agent:steward`), so they work only when that name is in `SEOS_V2_STEWARD_ACTORS`. Setup: [packages/mcp-server/README.md](../packages/mcp-server/README.md).
+
 ### Board swimlanes (automatic)
 
 Every 60s (`SEOS_V2_BOARD_SYNC_MS`; off with `SEOS_V2_BOARD_SYNC=0`) the plane moves each workstream's child issue, and the epic hub issue, on the project's **Status** field:
