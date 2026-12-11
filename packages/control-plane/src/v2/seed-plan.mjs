@@ -56,15 +56,40 @@ function deliverableFor(bullet, milestoneTitle, roots) {
   return DOC_BULLET.test(bullet) || DOC_MILESTONE.test(milestoneTitle) ? "docs" : "runtime";
 }
 
-/** Runtime roots this bullet points at (by name), else the epic's first (primary) root; the owner can widen it in the draft. */
+/** File paths a bullet names, e.g. apps/api/test/m0/invitations.acceptance.test.ts. */
+function namedFiles(bullet) {
+  return [...String(bullet).matchAll(/\b((?:apps|packages|services|tests)\/[\w./-]+\.[\w]+)/g)].map((m) => m[1]);
+}
+
+/** Runtime roots this bullet points at (by name, named path, or server behavior), else the epic's first (primary) root. */
 function runtimeRootsFor(bullet, roots) {
-  const words = new Set(String(bullet).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+  const text = String(bullet);
+  const words = new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
   const alias = { migrations: ["schema", "migration", "migrations", "database", "d1"], api: ["api", "endpoint", "endpoints", "ingestion"] };
-  const hit = roots.filter((r) => {
-    const base = r.split("/").pop().toLowerCase();
-    return words.has(base) || (alias[base] || []).some((w) => words.has(w));
-  });
-  return hit.length ? hit : roots.slice(0, 1);
+  const hit = new Set(
+    roots.filter((r) => {
+      const base = r.split("/").pop().toLowerCase();
+      return words.has(base) || (alias[base] || []).some((w) => words.has(w));
+    })
+  );
+  for (const path of namedFiles(text)) {
+    const root = roots.find((r) => r.includes("/") && (path === r || path.startsWith(`${r}/`)));
+    if (root) hit.add(root);
+  }
+  // Server behavior is not always named "api". A folder name such as "client" must not hide it.
+  if (/\b(routes?|middleware|jwt|tokens?|replay|requireClientAccess|access_sub)\b/i.test(text)) {
+    for (const r of roots) if (r.includes("/") && r.split("/").pop().toLowerCase() === "api") hit.add(r);
+  }
+  const ordered = roots.filter((r) => hit.has(r));
+  return ordered.length ? ordered : roots.slice(0, 1);
+}
+
+function globCovers(glob, path) {
+  if (String(glob).endsWith("/**")) {
+    const prefix = glob.slice(0, -3);
+    return path === prefix || path.startsWith(`${prefix}/`);
+  }
+  return glob === path;
 }
 
 /**
@@ -332,7 +357,10 @@ export function seedPlanFromEpic(epic = {}, opts = {}) {
         const after = new Set(rt.filter((g) => holder.has(g)).map((g) => holder.get(g)));
         for (const from of after) dependencies.push({ from, to: implKeys[i], condition: "merged" });
         for (const g of rt) holder.set(g, implKeys[i]);
-        const area = rt.length ? (rt.some((g) => g.includes("/src/")) ? rt : [...rt, `tests/${slug}/**`]) : areaScopes(slug, repo);
+        const sliced = rt.length ? (rt.some((g) => g.includes("/src/")) ? rt : [...rt, `tests/${slug}/**`]) : areaScopes(slug, repo);
+        // A stream told to enable a named test file must be allowed to edit that file.
+        const named = namedFiles(b).filter((p) => !sliced.some((g) => globCovers(g, p)));
+        const area = [...sliced, ...named];
         return {
           key: implKeys[i],
           title: truncate(b, 96),

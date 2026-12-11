@@ -93,6 +93,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return row?.value ?? null;
     },
 
+    claudeLimitedUntil() {
+      return Number(this.getMeta("claude_limited_until") || 0);
+    },
+
     setMeta(key, value) {
       db.prepare(
         `INSERT INTO meta(key, value) VALUES(?, ?)
@@ -909,6 +913,38 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         .get(epicId);
       const plan = parseJson(row?.plan_json, {});
       return plan?.seed || null;
+    },
+
+    /** The attempt reported that its requirement needs files outside the approved scope. */
+    parkScopeGap(workstreamId, gap = {}) {
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        const ts = now();
+        db.prepare(
+          `UPDATE attempts SET state = ?, updated_at = ? WHERE workstream_id = ? AND state != ?`
+        ).run(AttemptState.terminal, ts, ws.id, AttemptState.terminal);
+        db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
+        db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
+        db.prepare("UPDATE workstreams SET state = ?, agent_id = NULL, updated_at = ? WHERE id = ?").run(
+          WorkstreamState.waiting_human,
+          ts,
+          ws.id
+        );
+        const paths = Array.isArray(gap.paths) ? gap.paths.slice(0, 20).map(String) : [];
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "blocker",
+          payload: {
+            summary: `${ws.key} needs a scope change before it can finish: ${String(gap.reason || "requirement needs files outside the approved scope").slice(0, 500)}${paths.length ? ` (${paths.join(", ")})` : ""}`,
+            code: "scope_gap",
+            paths,
+          },
+        });
+        return { parked: true, code: "scope_gap" };
+      });
     },
 
     /**
@@ -1753,6 +1789,24 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return { accepted: true };
     },
 
+    /** Streams parked on a Claude limit can run again on Sol. */
+    releaseClaudeQuotaParks(exceptId = null) {
+      const rows = db.prepare("SELECT id FROM workstreams WHERE org_id = ? AND state = ?").all(orgId, WorkstreamState.waiting_quota);
+      for (const row of rows) {
+        if (row.id === exceptId) continue;
+        const ev = db
+          .prepare(
+            `SELECT payload_json FROM events WHERE workstream_id = ? AND type = 'blocker'
+             ORDER BY created_at DESC, sequence DESC LIMIT 1`
+          )
+          .get(row.id);
+        const summary = String(parseJson(ev?.payload_json, {})?.summary || "");
+        if (!/5-hour limit|you've hit your\b.{0,40}\blimit\b/i.test(summary)) continue;
+        const next = hasUnmetDependencies(db, row.id) ? WorkstreamState.blocked_dependency : WorkstreamState.ready;
+        db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(next, now(), row.id);
+      }
+    },
+
     /** E09: park on unknown/exhausted quota; never paid overflow by default. */
     parkForQuota(workstreamId, { reason = "quota", paidAllowed = false } = {}) {
       return withTransaction(db, () => {
@@ -2372,20 +2426,24 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
               .prepare(
                 `SELECT COUNT(*) AS n FROM events WHERE workstream_id = ? AND type = 'review_verdict'
                  AND json_extract(payload_json, '$.accepted') = 0
-                 AND COALESCE(json_extract(payload_json, '$.kind'), 'review') <> 'conflict'`
+                 AND COALESCE(json_extract(payload_json, '$.kind'), 'review') <> 'conflict'
+                 AND COALESCE(json_extract(payload_json, '$.scopeGap'), 0) = 0`
               )
               .get(target.id).n;
+        const scopeGap = !accepted && !conflict && reviewRequiresScopeChange(summary, findings);
         const next = accepted
           ? WorkstreamState.awaiting_merge
-          : priorRejections < maxRepairs
-            ? WorkstreamState.changes_requested
-            : WorkstreamState.waiting_human;
+          : scopeGap
+            ? WorkstreamState.waiting_human
+            : priorRejections < maxRepairs
+              ? WorkstreamState.changes_requested
+              : WorkstreamState.waiting_human;
         db.prepare(`UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`).run(
           next,
           ts,
           target.id
         );
-        if (next === WorkstreamState.changes_requested && reviewerWorkstreamId) {
+        if ((next === WorkstreamState.changes_requested || scopeGap) && reviewerWorkstreamId) {
           db.prepare(
             `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ? AND state = ?`
           ).run(WorkstreamState.blocked_dependency, ts, reviewerWorkstreamId, WorkstreamState.completed);
@@ -2400,6 +2458,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
               ? `${target.key} review approved — awaiting human merge`
               : conflict
                 ? `${target.key} PR conflicts with base — merge fixup scheduled`
+                : scopeGap
+                ? `${target.key} review needs a scope change — waiting for the owner`
                 : next === WorkstreamState.waiting_human
                 ? `${target.key} changes requested again — repair limit reached, needs a human`
                 : `${target.key} changes requested — fixup scheduled`,
@@ -2413,7 +2473,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             prRef,
             published,
             reviewerWorkstreamId,
-            ...(accepted || conflict ? {} : {
+            ...(scopeGap ? { scopeGap: true, repairDisposition: "owner_action_required" } : {}),
+            ...(accepted || conflict || scopeGap ? {} : {
               repairLimit: maxRepairs,
               repairsUsed: Math.min(maxRepairs, priorRejections + 1),
               repairDisposition: next === WorkstreamState.waiting_human ? "owner_action_required" : "scheduled",
@@ -3049,13 +3110,21 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           }
         }
         // Claude Pro / subscription caps: do not bounce ready→retry until the owner resumes.
+        // A Claude 5-hour limit instead sends later Claude launches to Sol and retries this stream.
         if (String(result.code || "") === "rate_limited") {
-          try {
-            this.parkForQuota(row.workstream_id, {
-              reason: result.message || "subscription rate limit",
-            });
-          } catch {
-            /* already parked / terminal — keep the failed launch recorded */
+          const intent = parseJson(row.intent_json, {});
+          const claudeHit = intent.provider === "Claude Pro" || /sonnet|opus|claude/i.test(String(intent.label || ""));
+          if (claudeHit) {
+            this.setMeta("claude_limited_until", String(Date.now() + 5 * 60 * 60 * 1000));
+            this.releaseClaudeQuotaParks(row.workstream_id);
+          } else {
+            try {
+              this.parkForQuota(row.workstream_id, {
+                reason: result.message || "subscription rate limit",
+              });
+            } catch {
+              /* already parked / terminal — keep the failed launch recorded */
+            }
           }
         }
       } else if (!result?.runRef) {
@@ -3103,7 +3172,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             workerId: workerId || row.claimed_by || null,
           },
         });
-        if (terminal) {
+        if (terminal && result.scopeGap && String(parseJson(row.intent_json, {})?.role || "").toLowerCase() !== "reviewer") {
+          bind = { ...bind, finished: this.parkScopeGap(row.workstream_id, result.scopeGap) };
+        } else if (terminal) {
           bind = {
             ...bind,
             finished: this.finishTerminalAttempt(row.workstream_id, {
@@ -3507,6 +3578,14 @@ function serializeWorkstreamDetailed(db, w) {
 function repoMatches(repo, repos) {
   if (!Array.isArray(repos) || !repo) return true;
   return repos.includes(repo) || repos.includes(`*/${String(repo).split("/").pop()}`);
+}
+
+/** A review that says the fix sits outside the approved scope cannot be repaired in scope. */
+export function reviewRequiresScopeChange(summary, findings = []) {
+  const text = [summary, ...(Array.isArray(findings) ? findings : []).flatMap((f) => [f?.issue, f?.fix, f?.problem, f?.expected])]
+    .filter(Boolean)
+    .join("\n");
+  return /\bscope\b/i.test(text) && /widen|scope expansion|outside .{0,40}scope|cannot close/i.test(text);
 }
 
 function normalizeScope(globs) {

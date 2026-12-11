@@ -153,6 +153,29 @@ export function branchHasWork(worktree, base = "main") {
   return n === null ? true : Number(n) > 0;
 }
 
+/** A requirement the agent could not deliver inside its scope. Null when the attempt stayed in scope. */
+export function readScopeGap(worktree, base = "main") {
+  if (!worktree) return null;
+  const file = join(worktree, ".seos", "scope-gap.json");
+  if (existsSync(file)) {
+    try {
+      const raw = JSON.parse(readFileSync(file, "utf8"));
+      return {
+        paths: (Array.isArray(raw?.paths) ? raw.paths : []).slice(0, 20).map((p) => String(p).slice(0, 200)),
+        reason: String(raw?.reason || "requirement needs files outside the approved scope").slice(0, 500),
+      };
+    } catch {
+      return { paths: [], reason: "requirement needs files outside the approved scope" };
+    }
+  }
+  const ref = tryGit(worktree, ["rev-parse", "--verify", "--quiet", `origin/${base}`]) ? `origin/${base}` : base;
+  const log = tryGit(worktree, ["log", `${ref}..HEAD`, "--format=%B"]) || "";
+  if (/outside[\s\S]{0,80}scope/i.test(log)) {
+    return { paths: [], reason: log.replace(/\s+/g, " ").trim().slice(0, 500) };
+  }
+  return null;
+}
+
 /** Commit whatever the agent left (no push), so verification evidence names a real commit. Never commits conflict markers. */
 export function commitLocal(worktree, message) {
   if (leftoverConflicts(worktree).length) return false;
@@ -574,8 +597,10 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       };
     }
   }
+  const scopeGap = reviewer ? null : readScopeGap(intent.cwd, base);
   return {
     ok: true,
+    ...(scopeGap ? { scopeGap } : {}),
     ...(review ? { review } : {}),
     ...(verification ? { verification } : {}),
     runRef: started.runRef,
