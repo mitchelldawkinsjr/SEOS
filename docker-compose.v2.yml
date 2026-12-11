@@ -70,6 +70,11 @@ services:
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       GH_TOKEN: ${GH_TOKEN:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      # Plane integration (one-way GitHub → Plane). Unset = page shows "not configured".
+      PLANE_API_KEY: ${PLANE_API_KEY:-}
+      PLANE_WORKSPACE_SLUG: ${PLANE_WORKSPACE_SLUG:-}
+      PLANE_API_BASE_URL: ${PLANE_API_BASE_URL:-https://api.plane.so}
+      SEOS_V2_PLANE_SYNC: ${SEOS_V2_PLANE_SYNC:-1}
       SEOS_SLACK_WEBHOOK_URL: ${SEOS_SLACK_WEBHOOK_URL:-}
       SEOS_V2_SLACK_EVENTS: ${SEOS_V2_SLACK_EVENTS:-}
       SEOS_V2_CONSOLE_URL: ${SEOS_V2_CONSOLE_URL:-}
