@@ -355,6 +355,10 @@ server.listen(PORT, () => {
   if (v2.enabled && v2.backups) {
     v2.backups.start();
   }
+  // Ticks every minute but only syncs when the operator has switched the schedule on.
+  if (v2.enabled && v2.planeSync) {
+    v2.planeSync.start();
+  }
 });
 
 export { store, v2 };

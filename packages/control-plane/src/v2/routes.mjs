@@ -9,6 +9,7 @@ import {
 import { createAutoScheduler } from "./auto-scheduler.mjs";
 import { createBoardSync } from "./board-sync.mjs";
 import { createNotifier } from "./notify.mjs";
+import { createPlaneIntegration } from "./plane-sync.mjs";
 import { provisionHubAfterApprove } from "./github-hub.mjs";
 import { listMilestoneIds, milestoneStatus, needsPlanSeed, seedPlanFromEpic } from "./seed-plan.mjs";
 import { createV2Store } from "./store.mjs";
@@ -50,6 +51,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
   });
 
   const notifier = createNotifier({ store, boardSync });
+  const planeSync = createPlaneIntegration({ store });
 
   // Daily DB snapshot into the data volume. shortcut: same disk as the live DB;
   // copy SEOS_V2_BACKUP_DIR off the VPS for disaster recovery.
@@ -76,6 +78,9 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
 
   async function handle(req, res, { pathname, send, readBody, rawBody } = {}) {
     try {
+      if (pathname.startsWith("/v1/integrations/plane")) {
+        return await planeSync.handle(req, res, { pathname, send, readBody });
+      }
       if (req.method === "GET" && pathname === "/v1/capabilities") {
         return send(res, 200, store.getCapabilities());
       }
@@ -1017,6 +1022,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
     boardSync,
     notifier,
     backups,
+    planeSync,
   };
 }
 

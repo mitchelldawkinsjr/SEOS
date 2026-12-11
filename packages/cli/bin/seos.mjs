@@ -107,6 +107,7 @@ function printHelp() {
 
 Usage:
  npx @mitchdawkinsjr/seos init [options]
+ npx @mitchdawkinsjr/seos plane <doctor|discover|import|status>   (seos plane --help)
 
 Options:
   -y, --yes              Non-interactive defaults
@@ -256,6 +257,10 @@ async function createLabels(repo) {
 }
 
 async function main() {
+  if (process.argv[2] === "plane") {
+    const { runPlaneCli } = await import(join(REPO_ROOT, "packages", "plane-sync", "src", "cli.mjs"));
+    process.exit(await runPlaneCli(process.argv.slice(3)));
+  }
   const opts = parseArgs(process.argv);
   if (!process.argv.includes("init")) {
     printHelp();

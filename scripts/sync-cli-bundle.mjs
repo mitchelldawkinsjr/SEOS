@@ -49,5 +49,8 @@ for (const legacy of ["ai-spec.base.md", "ai-implement.base.md"]) {
   await rm(join(ASSETS, "context", legacy), { force: true });
 }
 
+// `seos plane` loads the Plane importer from the bundle.
+await cp(join(ROOT, "packages", "plane-sync", "src"), join(ASSETS, "packages", "plane-sync", "src"), { recursive: true });
+
 const listed = await readdir(ASSETS, { recursive: true });
 console.log(`Bundled ${listed.length} entries into packages/cli/assets/`);

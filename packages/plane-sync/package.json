@@ -1,0 +1,9 @@
+{
+  "name": "@seos/plane-sync",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": { ".": "./src/index.mjs" },
+  "engines": { "node": ">=20" },
+  "license": "MIT"
+}
