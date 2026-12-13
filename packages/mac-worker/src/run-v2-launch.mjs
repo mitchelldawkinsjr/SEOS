@@ -315,6 +315,50 @@ export function prepareReviewWorktree(repoCwd, name, targetBranch, env = process
 }
 
 /**
+ * PR check results for exactly `headSha`, as a prompt line, or null when they cannot be read
+ * or the PR head moved. Waits for pending checks (SEOS_REVIEW_CI_WAIT_MS, default 15 min).
+ */
+export async function matchingHeadCi(prRef, headSha, { cwd, env = process.env, gh, sleep } = {}) {
+  if (!prRef || !headSha) return null;
+  const read =
+    gh ||
+    (() =>
+      JSON.parse(
+        execFileSync("gh", ["pr", "view", String(prRef), "--json", "headRefOid,statusCheckRollup"], {
+          cwd,
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+          timeout: 30_000,
+        })
+      ));
+  const wait = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const deadline = Date.now() + Number(env.SEOS_REVIEW_CI_WAIT_MS ?? 15 * 60_000);
+  for (;;) {
+    let pr;
+    try {
+      pr = read();
+    } catch {
+      return null;
+    }
+    if (pr?.headRefOid !== headSha) return null;
+    const checks = (pr.statusCheckRollup || []).map((c) => ({
+      name: c.name || c.context || "check",
+      result: c.conclusion || (c.status && c.status !== "COMPLETED" ? c.status : null) || c.state || "UNKNOWN",
+    }));
+    if (!checks.length) return null;
+    const pending = checks.some((c) => ["QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED", "EXPECTED"].includes(c.result));
+    if (!pending || Date.now() >= deadline) {
+      return [
+        `Matching-head CI, read from GitHub by the SEOS worker for ${headSha} (the commit you are reviewing): ${checks.map((c) => `${c.name}=${c.result}`).join(", ")}.`,
+        "Treat these results as the CI evidence for checks this sandbox cannot run (install, lint, typecheck, test, build). Do not withhold approval only because you cannot run gh or install dependencies.",
+      ].join("\n");
+    }
+    await wait(30_000);
+  }
+}
+
+/**
  * Reviewer verdict file written by the agent; null when missing or malformed.
  * schema_version 1 (P3 structured review) is validated against the PR head and the stream's
  * acceptance criteria; an invalid structured result is never an approval.
@@ -463,6 +507,9 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
   try {
     if (reviewer) {
       ({ path: intent.cwd, headSha } = prepareReviewWorktree(repoCwd, branch, target.branch, env));
+      // The review sandbox cannot run gh, so the worker hands it the PR's CI for this exact head.
+      const ci = await matchingHeadCi(target.prRef, headSha, { cwd: repoCwd, env, gh: opts.gh, sleep: opts.sleep });
+      if (ci) intent.prompt = `${intent.prompt || ""}\n\n${ci}`;
     } else {
       intent.cwd = prepareWorktree(repoCwd, branch, intent.baseBranch || "main", env);
       const conflicts = syncWithBase(intent.cwd, intent.baseBranch || "main");

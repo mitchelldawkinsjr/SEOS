@@ -13,6 +13,7 @@ import {
   commitAndPushBranch,
   runV2Launch,
   prepareReviewWorktree,
+  matchingHeadCi,
   readReviewVerdict,
   syncWithBase,
   branchHasWork,
@@ -478,4 +479,31 @@ test("prepareWorktree catches a resumed branch up with origin before the run, so
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("matchingHeadCi hands the reviewer CI for the exact head, waiting out pending checks", async () => {
+  const head = "251a47c8022a2b0defd43609f1aa7a46d3bc6f6e";
+  const env = { SEOS_REVIEW_CI_WAIT_MS: "600000" };
+  const rollup = (status) => ({
+    headRefOid: head,
+    statusCheckRollup: [
+      { name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
+      { name: "test", status, conclusion: status === "COMPLETED" ? "FAILURE" : "" },
+    ],
+  });
+  const seen = [rollup("IN_PROGRESS"), rollup("COMPLETED")];
+  let slept = 0;
+  const line = await matchingHeadCi("https://github.com/a/b/pull/1", head, {
+    env,
+    gh: () => seen.shift(),
+    sleep: async () => { slept += 1; },
+  });
+  assert.equal(slept, 1);
+  assert.match(line, /lint=SUCCESS, test=FAILURE/);
+  assert.match(line, new RegExp(head));
+
+  assert.equal(await matchingHeadCi("u", head, { env, gh: () => ({ ...rollup("COMPLETED"), headRefOid: "other" }) }), null);
+  assert.equal(await matchingHeadCi("u", head, { env, gh: () => { throw new Error("no gh"); } }), null);
+  const timedOut = await matchingHeadCi("u", head, { env: { SEOS_REVIEW_CI_WAIT_MS: "0" }, gh: () => rollup("QUEUED") });
+  assert.match(timedOut, /test=QUEUED/);
 });
