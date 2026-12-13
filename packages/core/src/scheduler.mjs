@@ -567,12 +567,10 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
     "If a blocker can be fixed only by editing files outside the approved scope, say that the owner must widen the scope, and name the paths.",
     "Separate reproduced code defects from environment limits. Use matching-head CI for checks the local sandbox cannot run. If evidence for a required criterion is still missing, record it as not_verified with the reason.",
     t.priorReview?.findings?.length && t.priorReview.accepted === false
-      ? `TARGETED RE-REVIEW: your previous review requested changes. Check each prior finding first and keep its id (status verified if fixed, reopened if not), then trace changed entry points through their downstream authorization, provider, and data boundaries, including unchanged helpers they now reach. Only a new P0/P1 regression introduced by the fix may block; put new P2/P3 observations in non_blocking_suggestions.\nPrior findings:\n${t.priorReview.findings
-          .slice(0, 30)
-          .map((f) => `- ${f.id || "?"} [${f.severity || "?"}] ${f.path || ""}: ${f.issue || ""}`)
-          .join("\n")}`
+      ? `TARGETED RE-REVIEW: your previous review requested changes. Check each prior finding first and keep its id (status verified if fixed, reopened if not), then trace changed entry points through their downstream authorization, provider, and data boundaries, including unchanged helpers they now reach. Only a new P0/P1 regression introduced by the fix may block; put new P2/P3 observations in non_blocking_suggestions.\nPrior findings:\n${priorFindingLines(t.priorReview.findings.slice(0, 30))}`
       : null,
     "When done, write your verdict as JSON to .seos/review.json (create the folder), exactly this structure:",
+    'Every finding id must be "F-" followed by 3 or more digits (F-001, F-002, ...): keep the prior finding ids listed above and number new findings from the next unused number. Never use "?", null, or any other id format.',
     JSON.stringify({
       schema_version: 1,
       reviewed_commit: "<full SHA of HEAD you reviewed>",
@@ -587,6 +585,30 @@ function reviewerPrompt(ws, t, epic, objective, ctx = {}) {
     "Only P0/P1 findings may block: a failed acceptance criterion, a real defect, a security/data-loss/policy issue, or an engineering decision that is expensive to reverse. At most 5 blocking findings, most severe first. P2/P3 findings are never blocking (SEOS demotes them); style and optional improvements go in non_blocking_suggestions. Approve only if every listed criterion passed and no blocking finding is open.",
   ]
     .filter((l) => l !== null)
+    .join("\n");
+}
+
+const FINDING_ID = /^F-\d{3,}$/; // same rule as validateReviewResult in @seos/execution-contracts
+
+/** Prior findings as reviewer lines; missing/invalid/duplicate ids get the next unused F-NNN so the reviewer never copies a bad id. */
+function priorFindingLines(findings) {
+  const used = new Set(findings.map((f) => f?.id).filter((id) => FINDING_ID.test(String(id))));
+  let n = 0;
+  const nextId = () => {
+    let id;
+    do id = `F-${String(++n).padStart(3, "0")}`;
+    while (used.has(id));
+    used.add(id);
+    return id;
+  };
+  const seen = new Set();
+  return findings
+    .map((f) => {
+      const valid = FINDING_ID.test(String(f?.id)) && !seen.has(f.id);
+      const id = valid ? f.id : nextId();
+      seen.add(id);
+      return `- ${id} [${f?.severity || "unknown"}] ${f?.path || ""}: ${f?.issue || ""}`;
+    })
     .join("\n");
 }
 

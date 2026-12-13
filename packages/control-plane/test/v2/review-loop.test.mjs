@@ -177,6 +177,7 @@ test("approved PR that starts conflicting is sent back for a merge fixup, then r
 
     const f2 = await runNext(() => ({ prRef: PR, branch: "seos/F-x" }));
     assert.match(f2.intent.prompt, /merge origin\/main/);
+    assert.match(f2.intent.prompt, /- F-001 \[blocker\]/, "conflict finding carries a valid id");
     github.setPullRequestState(PR, { state: "open", merged: false, mergeable: true });
     await runNext(() => ({ review: { verdict: "approve", summary: "ok", findings: [], headSha: "b" } }));
     assert.equal(key("F").state, "awaiting_merge");
