@@ -1,4 +1,0 @@
-{
-  "paths": ["packages/control-plane/package.json"],
-  "reason": "Local required checks (npm test, npm run test:v2) fail on Node 24.21.0: the installed better-sqlite3 11.10.0 aborts in Statement::~Statement() during GC (assertion in node::RemoveEnvironmentCleanupHook). The dependency is declared on main, and PR 121 changes nothing under packages/control-plane. The known fix is the ^12.11.1 upgrade (commit e6971bb), which review finding F-001 rejected as out of scope. Either ship that upgrade as its own change and merge it before rerunning, run verification on Node 20 (the version CI uses), or widen this workstream's scope."
-}
