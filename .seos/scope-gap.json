@@ -1,4 +1,0 @@
-{
-  "paths": ["packages/control-plane/package.json"],
-  "reason": "The required checks cannot pass on this worker's Node 24.21.0: better-sqlite3 11.10.0 (declared on main) crashes in Statement::~Statement(). On Node 20.20.2 with the worker's live/fallback env vars and CONTROL_PLANE_URL unset, this branch passes npm test 239/239 and npm run test:v2 273/273. No console-scope code change fixes this, and F-001 forbids the control-plane upgrade in PR 121. Run verification on Node 20 with a clean env (the console PR can then pass as is), or ship the better-sqlite3 upgrade as its own change and merge it first."
-}
