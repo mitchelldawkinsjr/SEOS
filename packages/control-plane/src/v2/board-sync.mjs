@@ -92,6 +92,7 @@ export function createBoardSync({
         summary: "The PR now conflicts with the base branch after sibling PRs merged.",
         findings: [
           {
+            id: "F-001",
             severity: "blocker",
             issue: "merge conflict with base",
             fix: "merge origin/main into this branch, keep both sides' additions, run the checks, commit and push (no force-push)",
