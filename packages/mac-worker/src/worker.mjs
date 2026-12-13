@@ -229,8 +229,16 @@ async function pollV2() {
     // Implementer: push branch, open draft PR + bind on control plane.
     if (result.ok && (intent.role || "implementer") !== "reviewer") {
       try {
+        // A run whose commits never reach GitHub did not finish: say so, or the plane marks it
+        // done and sends the reviewer to a head without the work.
         if (!commitAndPushBranch(result.cwd, branch, `seos(${wsKey}): agent changes (${launch.id})`)) {
-          console.warn("Branch push failed for", branch);
+          result = {
+            ...result,
+            ok: false,
+            code: "push_failed",
+            message: `could not push ${branch} to origin; the commits stay on this worker's local branch`,
+          };
+          throw Object.assign(new Error("push failed"), { skipPr: true });
         }
         // Nothing committed relative to base: the agent did not land any work on our
         // branch. Agents sometimes push their own branch and open the PR themselves.

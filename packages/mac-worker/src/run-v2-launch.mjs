@@ -84,8 +84,11 @@ export function prepareWorktree(repoCwd, branch, base = "main", env = process.en
   const root = env.SEOS_WORKTREE_ROOT || join(homedir(), ".seos", "worktrees");
   const path = join(root, basename(repoCwd), branch.replace(/[^\w.-]+/g, "-"));
   if (existsSync(path)) {
-    if (tryGit(path, ["rev-parse", "--abbrev-ref", "HEAD"]) === branch) return path;
-    throw new Error(`worktree path occupied by another checkout: ${path}`);
+    if (tryGit(path, ["rev-parse", "--abbrev-ref", "HEAD"]) !== branch) {
+      throw new Error(`worktree path occupied by another checkout: ${path}`);
+    }
+    tryGit(repoCwd, ["fetch", "--quiet", "origin"]);
+    return catchUpRemoteBranch(path, branch);
   }
   tryGit(repoCwd, ["worktree", "prune"]);
   mkdirSync(dirname(path), { recursive: true });
@@ -93,6 +96,7 @@ export function prepareWorktree(repoCwd, branch, base = "main", env = process.en
   const has = (ref) => tryGit(repoCwd, ["rev-parse", "--verify", "--quiet", ref]) !== null;
   if (has(`refs/heads/${branch}`)) {
     git(repoCwd, ["worktree", "add", path, branch]);
+    return catchUpRemoteBranch(path, branch);
   } else if (has(`refs/remotes/origin/${branch}`)) {
     git(repoCwd, ["worktree", "add", "-b", branch, path, `origin/${branch}`]);
   } else {
@@ -186,6 +190,21 @@ export function readScopeGap(worktree, base = "main", before = null) {
     return { paths: [], reason: log.replace(/\s+/g, " ").trim().slice(0, 500) };
   }
   return null;
+}
+
+/**
+ * A resumed branch may have moved on GitHub (an owner merged main into it, another worker
+ * pushed a fixup). Merge origin/<branch> into the local copy first, so the run builds on
+ * GitHub's latest and its push fast-forwards. Never rebases or resets; on a conflict the
+ * merge is aborted and the run fails, leaving the local commits untouched.
+ */
+export function catchUpRemoteBranch(worktree, branch) {
+  const ref = `origin/${branch}`;
+  if (tryGit(worktree, ["rev-parse", "--verify", "--quiet", ref]) === null) return worktree;
+  if (tryGit(worktree, ["merge-base", "--is-ancestor", ref, "HEAD"]) !== null) return worktree;
+  if (tryGit(worktree, ["merge", "--no-edit", "--quiet", ref]) !== null) return worktree;
+  tryGit(worktree, ["merge", "--abort"]);
+  throw new Error(`local ${branch} has diverged from ${ref} and they do not merge cleanly; resolve by hand`);
 }
 
 /** Commit whatever the agent left (no push), so verification evidence names a real commit. Never commits conflict markers. */
