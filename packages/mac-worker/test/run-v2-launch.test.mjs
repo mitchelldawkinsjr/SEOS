@@ -427,3 +427,55 @@ test("a scope gap inherited from base or an earlier attempt never re-parks the s
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("prepareWorktree catches a resumed branch up with origin before the run, so its push fast-forwards", () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    const origin = join(dir, "origin.git");
+    git(dir, "clone", "-q", "--bare", repo, origin);
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "fetch", "-q", "origin");
+    // First run: work on seos/H, pushed, worktree cleaned up; the local branch stays behind.
+    const first = prepareWorktree(repo, "seos/H", "main", env);
+    writeFileSync(join(first, "h.txt"), "h1\n");
+    assert.equal(commitAndPushBranch(first, "seos/H", "H first"), true);
+    assert.equal(cleanupWorktree(repo, first), true);
+    // Someone else moves the branch on GitHub (e.g. merges main into it).
+    const other = join(dir, "other");
+    git(dir, "clone", "-q", "-b", "seos/H", origin, other);
+    git(other, "config", "user.email", "o@example.test");
+    git(other, "config", "user.name", "o");
+    writeFileSync(join(other, "other.txt"), "other\n");
+    git(other, "add", ".");
+    git(other, "commit", "-qm", "moved on origin");
+    git(other, "push", "-q", "origin", "seos/H");
+    const remoteHead = git(other, "rev-parse", "HEAD");
+    // Fixup run resumes the local branch: it must include origin's commit and push cleanly.
+    const again = prepareWorktree(repo, "seos/H", "main", env);
+    git(again, "merge-base", "--is-ancestor", remoteHead, "HEAD");
+    writeFileSync(join(again, "h.txt"), "h2\n");
+    assert.equal(commitAndPushBranch(again, "seos/H", "H fixup"), true);
+    assert.equal(git(origin, "rev-parse", "seos/H"), git(again, "rev-parse", "HEAD"));
+    // Reusing a leftover worktree catches up too.
+    git(other, "pull", "-q", "origin", "seos/H");
+    writeFileSync(join(other, "other2.txt"), "x\n");
+    git(other, "add", ".");
+    git(other, "commit", "-qm", "moved again");
+    git(other, "push", "-q", "origin", "seos/H");
+    assert.equal(prepareWorktree(repo, "seos/H", "main", env), again);
+    git(again, "merge-base", "--is-ancestor", git(other, "rev-parse", "HEAD"), "HEAD");
+    // A conflicting divergence fails the run and keeps the local commits.
+    writeFileSync(join(again, "h.txt"), "local\n");
+    git(again, "commit", "-qam", "local edit");
+    const local = git(again, "rev-parse", "HEAD");
+    assert.equal(cleanupWorktree(repo, again), true);
+    git(other, "pull", "-q", "origin", "seos/H");
+    writeFileSync(join(other, "h.txt"), "remote\n");
+    git(other, "commit", "-qam", "remote edit");
+    git(other, "push", "-q", "origin", "seos/H");
+    assert.throws(() => prepareWorktree(repo, "seos/H", "main", env), /diverged/);
+    assert.equal(git(repo, "rev-parse", "seos/H"), local);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
