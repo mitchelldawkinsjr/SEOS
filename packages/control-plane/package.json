@@ -27,7 +27,7 @@
     "@seos/github-adapter": "*",
     "@seos/plane-sync": "*",
     "@seos/validation": "*",
-    "better-sqlite3": "^11.10.0"
+    "better-sqlite3": "^12.11.1"
   },
   "files": [
     "src",
