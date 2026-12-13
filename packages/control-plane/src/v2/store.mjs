@@ -144,6 +144,83 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return { autoMerge: on, actor };
     },
 
+    getAutoScope() {
+      return this.getMeta("auto_scope") === "1";
+    },
+
+    /** Owner toggle: when on, sweepAutoScope approves specific scope requests. Agents cannot flip it (E08). */
+    setAutoScope(enabled, { actor = "owner" } = {}) {
+      if (isAgentActor(actor)) {
+        throw Object.assign(new Error("only a human can toggle auto-scope"), { status: 403, code: "E08" });
+      }
+      const on = Boolean(enabled);
+      this.setMeta("auto_scope", on ? "1" : "0");
+      return { autoScope: on, actor };
+    },
+
+    /**
+     * With auto-scope on, a stream parked only for a scope change gets the paths it asked
+     * for (an attempt's scope-gap paths, or paths a scope-gap review names) and goes back
+     * to work: a review park through allowFixup, an attempt park through resume. Broad,
+     * risky or unreadable requests stay parked for the owner, logged once per park.
+     */
+    sweepAutoScope({ actor = "owner-auto-scope" } = {}) {
+      if (!this.getAutoScope()) return [];
+      const out = [];
+      const parked = db
+        .prepare("SELECT id, key, epic_id, scope_globs FROM workstreams WHERE state = ?")
+        .all(WorkstreamState.waiting_human);
+      for (const ws of parked) {
+        const ev = db
+          .prepare(
+            `SELECT id, type, payload_json FROM events WHERE workstream_id = ?
+               AND (type = 'blocker'
+                    OR (type = 'review_verdict' AND json_extract(payload_json, '$.repairDisposition') = 'owner_action_required'))
+             ORDER BY created_at DESC, sequence DESC LIMIT 1`
+          )
+          .get(ws.id);
+        if (!ev) continue;
+        const p = parseJson(ev.payload_json, {});
+        const review = ev.type === "review_verdict";
+        if (!(review ? p.scopeGap : p.code === "scope_gap")) continue;
+        const tried = db
+          .prepare(
+            `SELECT 1 FROM events WHERE workstream_id = ? AND json_extract(payload_json, '$.code') = 'auto_scope_skipped'
+               AND json_extract(payload_json, '$.parkEventId') = ?`
+          )
+          .get(ws.id, ev.id);
+        if (tried) continue;
+        const current = normalizeScope(parseJson(ws.scope_globs, []));
+        const asked = review ? scopePathsFromReview(p) : Array.isArray(p.paths) ? p.paths : [];
+        const globs = normalizeScope(asked).filter((g) => isAutoScopeGlob(g) && !scopeCovers(current, g));
+        const reason = "auto-approved scope change";
+        try {
+          if (!globs.length) throw new Error("no specific, safe paths to add");
+          withTransaction(db, () => {
+            this.widenScope(ws.id, { globs, actor, reason });
+            if (review) this.allowFixup(ws.id, { actor, reason });
+            else this.resumeWorkstream(ws.id, { actor, reason });
+          });
+          out.push({ workstreamId: ws.id, key: ws.key, added: globs });
+        } catch (err) {
+          appendEvent({
+            orgId,
+            epicId: ws.epic_id,
+            workstreamId: ws.id,
+            type: "progress",
+            payload: {
+              summary: `${ws.key}: scope change left for the owner (${String(err.message).slice(0, 300)})`,
+              code: "auto_scope_skipped",
+              parkEventId: ev.id,
+              asked: normalizeScope(asked).slice(0, 20),
+            },
+          });
+          out.push({ workstreamId: ws.id, key: ws.key, skipped: err.message });
+        }
+      }
+      return out;
+    },
+
     getCapabilities() {
       const mode = process.env.SEOS_V2_MODE || "mock";
       const runtime =
@@ -157,6 +234,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         mode,
         contractVersion: "2.0.0-0",
         autoMerge,
+        autoScope: this.getAutoScope(),
         meteredEnabled: Boolean(policy.meteredEnabled),
         warmingEnabled: Boolean(policy.context?.warming?.enabled),
         adapters: {
@@ -3417,6 +3495,29 @@ function latestParkReason(db, workstreamId) {
     )
     .get(workstreamId);
   return { type: row?.type || null, code: row?.code || null };
+}
+
+/** Repo paths a scope-gap review names: "src/lib/x.ts", "src/features/**". */
+export function scopePathsFromReview(payload = {}) {
+  const findings = Array.isArray(payload.findings) ? payload.findings : [];
+  const text = [payload.reviewSummary, ...findings.flatMap((f) => [f?.issue, f?.fix, f?.problem, f?.expected])]
+    .filter(Boolean)
+    .join("\n");
+  return [...text.matchAll(/(?<![\w@./:-])((?:[\w.-]+\/)+(?:\*\*|[\w*-]+\.[A-Za-z0-9]+))(?![\w/])/g)].map((m) => m[1]);
+}
+
+/** Safe to approve without the owner: no top-level wildcard, dotfiles, CI, dependencies or vendored code. */
+export function isAutoScopeGlob(glob) {
+  const g = String(glob || "").trim();
+  if (!isSafeScopeGlob(g)) return false;
+  if (/^[^/]+\/\*\*?$/.test(g)) return false;
+  if (g.split("/").some((part) => part.startsWith(".") || part === "node_modules")) return false;
+  return !/(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|Dockerfile[^/]*)$/.test(g);
+}
+
+/** True when the scope already allows this path or glob. */
+function scopeCovers(scope, glob) {
+  return scope.some((s) => s === glob || (s.endsWith("/**") && glob.startsWith(s.slice(0, -2))));
 }
 
 /** Repo-relative globs only: no absolute paths, parent segments or bare wildcards. */

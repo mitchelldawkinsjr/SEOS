@@ -93,6 +93,16 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, store.setModelMatrix(body));
       }
 
+      if (req.method === "POST" && pathname === "/v1/settings/auto-scope") {
+        const body = await readBody(req);
+        const enabled = body.enabled ?? body.autoScope;
+        if (typeof enabled !== "boolean") {
+          return send(res, 400, { error: "enabled boolean required" });
+        }
+        const result = store.setAutoScope(enabled, { actor: body.actor || "owner" });
+        return send(res, 200, { ...result, approved: enabled ? store.sweepAutoScope() : [] });
+      }
+
       if (req.method === "POST" && pathname === "/v1/settings/auto-merge") {
         const body = await readBody(req);
         const enabled = body.enabled ?? body.autoMerge;

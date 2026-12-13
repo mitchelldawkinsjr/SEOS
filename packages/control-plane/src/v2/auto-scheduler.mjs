@@ -31,6 +31,12 @@ export function createAutoScheduler({
     inFlight = true;
     const started = Date.now();
     try {
+      try {
+        const approved = store.sweepAutoScope?.() || [];
+        for (const a of approved) log.log(`[auto-scope] ${a.key}: ${a.added ? `+${a.added.join(", ")}` : `left for owner (${a.skipped})`}`);
+      } catch (err) {
+        log.error?.(`[auto-scope] sweep failed: ${err?.message || err}`);
+      }
       const result = await scheduler.tick({ holder });
       const launched = Array.isArray(result.launched) ? result.launched.length : 0;
       const deferred = Array.isArray(result.deferred) ? result.deferred.length : 0;
