@@ -153,11 +153,22 @@ export function branchHasWork(worktree, base = "main") {
   return n === null ? true : Number(n) > 0;
 }
 
-/** A requirement the agent could not deliver inside its scope. Null when the attempt stayed in scope. */
-export function readScopeGap(worktree, base = "main") {
+/** Gap file and HEAD before the agent runs, so readScopeGap counts only what this attempt wrote. */
+export function scopeGapBaseline(worktree) {
   if (!worktree) return null;
   const file = join(worktree, ".seos", "scope-gap.json");
-  if (existsSync(file)) {
+  return { gap: existsSync(file) ? readFileSync(file, "utf8") : null, head: tryGit(worktree, ["rev-parse", "HEAD"]) };
+}
+
+/**
+ * A requirement the agent could not deliver inside its scope. Null when the attempt stayed in scope.
+ * With a baseline, a gap file or commit message that predates the attempt (inherited from base or
+ * an earlier run) is ignored, so a stale gap cannot re-park a stream after its scope was widened.
+ */
+export function readScopeGap(worktree, base = "main", before = null) {
+  if (!worktree) return null;
+  const file = join(worktree, ".seos", "scope-gap.json");
+  if (existsSync(file) && readFileSync(file, "utf8") !== before?.gap) {
     try {
       const raw = JSON.parse(readFileSync(file, "utf8"));
       return {
@@ -169,7 +180,8 @@ export function readScopeGap(worktree, base = "main") {
     }
   }
   const ref = tryGit(worktree, ["rev-parse", "--verify", "--quiet", `origin/${base}`]) ? `origin/${base}` : base;
-  const log = tryGit(worktree, ["log", `${ref}..HEAD`, "--format=%B"]) || "";
+  const since = before?.head ? [`^${before.head}`] : [];
+  const log = tryGit(worktree, ["log", "HEAD", `^${ref}`, ...since, "--format=%B"]) || "";
   if (/outside[\s\S]{0,80}scope/i.test(log)) {
     return { paths: [], reason: log.replace(/\s+/g, " ").trim().slice(0, 500) };
   }
@@ -453,6 +465,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     };
   }
   intent.branch = branch;
+  const gapBaseline = reviewer ? null : scopeGapBaseline(intent.cwd);
   // Outcome after merge (No LLM): which PRs the base branch has reverted, from the fetched history.
   const reverts = reviewer ? null : revertedPullNumbers(intent.cwd, intent.baseBranch || "main");
   const fixes = reviewer ? null : postMergeFixes(intent.cwd, intent.baseBranch || "main");
@@ -597,7 +610,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       };
     }
   }
-  const scopeGap = reviewer ? null : readScopeGap(intent.cwd, base);
+  const scopeGap = reviewer ? null : readScopeGap(intent.cwd, base, gapBaseline);
   return {
     ok: true,
     ...(scopeGap ? { scopeGap } : {}),

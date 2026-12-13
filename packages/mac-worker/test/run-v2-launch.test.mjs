@@ -17,6 +17,8 @@ import {
   syncWithBase,
   branchHasWork,
   leftoverConflicts,
+  readScopeGap,
+  scopeGapBaseline,
 } from "../src/run-v2-launch.mjs";
 
 const git = (cwd, ...args) =>
@@ -396,4 +398,32 @@ test("a malformed rejection of the PR head still counts as a rejection; malforme
   assert.ok(read(review({ verdict: "approve" })).invalid, "malformed approval stays invalid");
   assert.ok(read(review(), "0000000000000000000000000000000000000000").invalid, "rejection of another commit stays invalid");
   assert.ok(read(review({ reviewed_commit: "not-a-sha" })).invalid);
+});
+
+test("a scope gap inherited from base or an earlier attempt never re-parks the stream", () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    // Another stream's gap file merged to main, plus an old in-branch commit that says "outside scope".
+    mkdirSync(join(repo, ".seos"));
+    writeFileSync(join(repo, ".seos", "scope-gap.json"), JSON.stringify({ paths: ["x/**"], reason: "old gap" }));
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "other stream: needs files outside the approved scope");
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+    const wt = prepareWorktree(repo, "seos/AN-1", "main", env);
+    git(wt, "commit", "-q", "--allow-empty", "-m", "earlier attempt: work lies outside scope");
+    assert.ok(readScopeGap(wt, "main"), "no baseline: legacy behaviour still reads the file");
+
+    const before = scopeGapBaseline(wt);
+    git(wt, "commit", "-q", "--allow-empty", "-m", "this attempt: in-scope work");
+    assert.equal(readScopeGap(wt, "main", before), null, "stale file and old commit are ignored");
+
+    writeFileSync(join(wt, ".seos", "scope-gap.json"), JSON.stringify({ paths: ["y/**"], reason: "new gap" }));
+    assert.deepEqual(readScopeGap(wt, "main", before), { paths: ["y/**"], reason: "new gap" }, "a gap this attempt wrote counts");
+
+    rmSync(join(wt, ".seos", "scope-gap.json"));
+    git(wt, "commit", "-q", "--allow-empty", "-m", "this attempt: blocked, needs a file outside my scope");
+    assert.match(readScopeGap(wt, "main", before).reason, /outside my scope/, "a commit from this attempt counts");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
