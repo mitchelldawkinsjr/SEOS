@@ -192,10 +192,19 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         if (tried) continue;
         const current = normalizeScope(parseJson(ws.scope_globs, []));
         const asked = review ? scopePathsFromReview(p) : Array.isArray(p.paths) ? p.paths : [];
-        const globs = normalizeScope(asked).filter((g) => isAutoScopeGlob(g) && !scopeCovers(current, g));
+        const missing = normalizeScope(asked).filter((g) => !scopeCovers(current, g));
+        const globs = missing.filter((g) => isAutoScopeGlob(g));
         const reason = "auto-approved scope change";
         try {
-          if (!globs.length) throw new Error("no specific, safe paths to add");
+          if (!globs.length) {
+            // Say what the owner must decide, so the park is not mistaken for a plain repair.
+            const held = missing.slice(0, 10);
+            throw new Error(
+              held.length
+                ? `only the owner can add ${held.join(", ")}`
+                : "the request names no specific paths to add"
+            );
+          }
           withTransaction(db, () => {
             this.widenScope(ws.id, { globs, actor, reason });
             if (review) this.allowFixup(ws.id, { actor, reason });
@@ -2573,7 +2582,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      * in waiting_human: the implementer re-runs with the latest findings and its
      * reviewer reviews again. Each grant buys exactly one more attempt.
      */
-    allowFixup(workstreamId, { actor = "owner", reason = null } = {}) {
+    allowFixup(workstreamId, { actor = "owner", reason = null, inScope = false } = {}) {
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
@@ -2598,6 +2607,19 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           throw Object.assign(
             new Error(`${ws.key} is not waiting on a rejected review (state ${ws.state})`),
             { status: 409 }
+          );
+        }
+        // A scope-gap review cannot be repaired inside the current scope: a plain round only
+        // re-parks it. Widen the scope first, or say the round is meant for in-scope findings.
+        if (verdict.scopeGap && !inScope && !scopeWidenedSinceReview(db, ws.id)) {
+          const current = normalizeScope(parseJson(ws.scope_globs, []));
+          const asked = normalizeScope(scopePathsFromReview(verdict)).filter((g) => !scopeCovers(current, g));
+          throw Object.assign(
+            new Error(
+              `${ws.key}'s review needs a scope change${asked.length ? ` (${asked.slice(0, 10).join(", ")})` : ""}: ` +
+                "widen the scope first, or pass inScope: true to fix only the in-scope findings"
+            ),
+            { status: 409, code: "scope_gap" }
           );
         }
         const ts = now();
@@ -3503,7 +3525,21 @@ export function scopePathsFromReview(payload = {}) {
   const text = [payload.reviewSummary, ...findings.flatMap((f) => [f?.issue, f?.fix, f?.problem, f?.expected])]
     .filter(Boolean)
     .join("\n");
-  return [...text.matchAll(/(?<![\w@./:-])((?:[\w.-]+\/)+(?:\*\*|[\w*-]+\.[A-Za-z0-9]+))(?![\w/])/g)].map((m) => m[1]);
+  return [...text.matchAll(/(?<![\w@./:-])((?:[\w.-]+\/)+(?:\*\*|[\w*-]+\.[A-Za-z0-9]+))(?![\w/])/g)]
+    .map((m) => m[1])
+    .filter((path) => !path.startsWith(".seos/")); // SEOS's own gap note, never a scope request
+}
+
+/** True when the stream's scope was widened after its latest review verdict. */
+function scopeWidenedSinceReview(db, workstreamId) {
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM events w WHERE w.workstream_id = ? AND json_extract(w.payload_json, '$.code') = 'scope_widened'
+           AND w.sequence > (SELECT MAX(sequence) FROM events WHERE workstream_id = ? AND type = 'review_verdict')`
+      )
+      .get(workstreamId, workstreamId)
+  );
 }
 
 /** Safe to approve without the owner: no top-level wildcard, dotfiles, CI, dependencies or vendored code. */
