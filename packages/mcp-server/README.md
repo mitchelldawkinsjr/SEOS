@@ -45,6 +45,10 @@ All from the environment. Tokens never go through tool input.
 | `SEOS_MCP_ACTOR` | `agent:steward` | must match a name in `SEOS_V2_STEWARD_ACTORS` |
 | `SEOS_MCP_HTTP_TOKEN` | | required for `--http`; a separate token for MCP clients |
 | `SEOS_MCP_HTTP_HOST` / `SEOS_MCP_HTTP_PORT` | `127.0.0.1` / `8788` | `--http` listen address |
+| `SEOS_MCP_OAUTH` | off | `1` turns on OAuth sign-in for `--http` (see below) |
+| `SEOS_MCP_PUBLIC_URL` | | required with OAuth: the public `https://host` clients reach |
+| `SEOS_MCP_OAUTH_STORE` | (memory only) | JSON file for registered clients and token hashes, written mode 600 |
+| `SEOS_MCP_OAUTH_REDIRECT_HOSTS` | `claude.ai,claude.com` | hosts allowed as OAuth redirect targets (https only) |
 
 ## Add it to a client
 
@@ -62,6 +66,17 @@ claude mcp add --transport http seos https://<host>/mcp --header "Authorization:
 ```
 
 Put it behind HTTPS (for example the same reverse proxy as the control plane) before exposing it beyond localhost or Tailscale. `GET /healthz` answers without a token.
+
+### OAuth sign-in (Claude custom connectors)
+
+Claude's custom connectors sign in with OAuth rather than a fixed header. With `SEOS_MCP_OAUTH=1` and `SEOS_MCP_PUBLIC_URL=https://<host>`, the HTTP server also serves:
+
+- `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`; a 401 from `/mcp` points at the first;
+- `/register`: dynamic client registration, public clients only, redirect URIs limited to https on `SEOS_MCP_OAUTH_REDIRECT_HOSTS`;
+- `/authorize`: a sign-in page that asks for `SEOS_MCP_HTTP_TOKEN` (5 wrong tries lock it for 15 minutes), PKCE `S256` only, codes valid for 60 seconds and usable once;
+- `/token`: access tokens for 1 hour, refresh tokens for 30 days, rotated on use.
+
+Only SHA-256 hashes of tokens are kept, in `SEOS_MCP_OAUTH_STORE` if set. The static bearer token keeps working for Claude Code and Codex. In Claude, add the connector with the `https://<host>/mcp` URL, **Sign in now** and **Register automatically**. To sign every client out, delete the store file and restart.
 
 ## Tests
 
