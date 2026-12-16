@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, listField } from "../api/client";
 import type { TimelineEvent, Workstream } from "../api/types";
@@ -6,6 +6,7 @@ import { AttachLightbox } from "../components/AttachLightbox";
 import { DataState } from "../components/DataState";
 import { MoneyCell } from "../components/MoneyCell";
 import { MilestonePanel } from "../components/MilestonePanel";
+import { ScopeEditor } from "../components/ScopeEditor";
 import { WorkstreamDag } from "../components/WorkstreamDag";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
@@ -50,6 +51,8 @@ export function EpicWorkspacePage() {
   const [showAllEvents, setShowAllEvents] = useState(false);
   const workstreams = useResource(() => api.getWorkstreams(epicId), [epicId]);
   const scheduler = useResource(() => api.getSchedulerStatus(), []);
+  const scopeLocks = useResource(() => api.getScopeLocks(epicId), [epicId]);
+  const [scopeOpen, setScopeOpen] = useState<string | null>(null);
   const [attachWs, setAttachWs] = useState<Workstream | null>(null);
   const [attachLaunches, setAttachLaunches] = useState<AttachLaunch[]>([]);
 
@@ -536,8 +539,10 @@ export function EpicWorkspacePage() {
                     const holder = w.lease?.holder || w.session?.agentId || w.agentId;
                     const humanGate =
                       status === "waiting_human" || status === "changes_requested";
+                    const canScope = canCancel && String(w.role || "").toLowerCase() !== "reviewer";
                     return (
-                    <tr key={w.id} className={humanGate ? "gate-human" : undefined}>
+                    <Fragment key={w.id}>
+                    <tr className={humanGate ? "gate-human" : undefined}>
                       <td>
                         <span className="mono ws-key">{w.key || "—"}</span>
                         <span className="ws-title">{w.title || w.id}</span>
@@ -650,6 +655,17 @@ export function EpicWorkspacePage() {
                               Resume
                             </button>
                           ) : null}
+                          {canScope ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              aria-expanded={scopeOpen === w.id}
+                              aria-controls={`scope-${w.id}`}
+                              onClick={() => setScopeOpen(scopeOpen === w.id ? null : w.id)}
+                            >
+                              Scope
+                            </button>
+                          ) : null}
                           {canCancel ? (
                             <button
                               type="button"
@@ -667,6 +683,22 @@ export function EpicWorkspacePage() {
                         </div>
                       </td>
                     </tr>
+                    {scopeOpen === w.id ? (
+                      <tr className="scope-row" id={`scope-${w.id}`}>
+                        <td colSpan={6}>
+                          <ScopeEditor
+                            workstreamId={w.id}
+                            current={w.scopeGlobs || []}
+                            locks={scopeLocks.state.status === "success" ? scopeLocks.state.data.locks : []}
+                            mode={status === "waiting_human" ? "decision" : "widen"}
+                            onDone={() =>
+                              void Promise.all([workstreams.reload(), scopeLocks.reload(), timeline.reload()])
+                            }
+                          />
+                        </td>
+                      </tr>
+                    ) : null}
+                    </Fragment>
                     );
                   })}
                 </tbody>

@@ -1,7 +1,7 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { Shell } from "./components/Shell";
 import { TokenGate } from "./components/TokenGate";
-import { ApprovalsPage } from "./pages/Approvals";
+import { NeedsYouPage } from "./pages/NeedsYou";
 import { ContextPage } from "./pages/Context";
 import { EconomicsPage } from "./pages/Economics";
 import { EpicWorkspacePage } from "./pages/EpicWorkspace";
@@ -25,7 +25,8 @@ export function App() {
           <Route path="economics" element={<EconomicsPage />} />
           <Route path="context" element={<ContextPage />} />
           <Route path="inbox" element={<InboxPage />} />
-          <Route path="approvals" element={<ApprovalsPage />} />
+          <Route path="needs-you" element={<NeedsYouPage />} />
+          <Route path="approvals" element={<Navigate to="/needs-you" replace />} />
           <Route path="integrations/plane" element={<PlaneIntegrationPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

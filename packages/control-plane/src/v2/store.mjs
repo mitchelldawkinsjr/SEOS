@@ -334,6 +334,189 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return out;
     },
 
+    /**
+     * Everything waiting on the owner, one row each: plan approvals and every stream parked
+     * for a person (scope requests, rejected reviews, pauses, other blockers). A stream parked
+     * twice or more in a row for the same reason carries `repeat`.
+     */
+    listNeedsYou() {
+      const items = [];
+      for (const e of this.listEpics().filter((x) => x.state === "awaiting_approval")) {
+        items.push({ id: `plan:${e.id}`, kind: "plan", epicId: e.id, epicTitle: e.title, title: e.title, since: e.updatedAt });
+      }
+      const parked = db
+        .prepare(
+          `SELECT w.*, e.title AS epic_title FROM workstreams w JOIN epics e ON e.id = w.epic_id
+           WHERE w.state = ? AND e.org_id = ? ORDER BY w.updated_at ASC`
+        )
+        .all(WorkstreamState.waiting_human, orgId);
+      for (const ws of parked) {
+        const parks = parkHistory(db, ws.id, 10);
+        const last = parks[0];
+        const p = last?.payload || {};
+        const reviewPark = last?.type === "review_verdict";
+        const scopeAsk = reviewPark ? Boolean(p.scopeGap) : p.code === "scope_gap";
+        const kind = scopeAsk ? "scope" : reviewPark ? "review" : p.code === "paused" ? "paused" : "parked";
+        const row = {
+          id: `ws:${ws.id}`,
+          kind,
+          epicId: ws.epic_id,
+          epicTitle: ws.epic_title,
+          workstreamId: ws.id,
+          key: ws.key,
+          title: ws.title || ws.key,
+          code: last ? parkCode(last) : null,
+          summary: String((reviewPark ? p.reviewSummary || p.summary : p.summary) || "").slice(0, 600),
+          since: last?.createdAt || ws.updated_at,
+        };
+        if (scopeAsk) {
+          const current = normalizeScope(parseJson(ws.scope_globs, []));
+          const asked = normalizeScope(reviewPark ? scopePathsFromReview(p) : Array.isArray(p.paths) ? p.paths : []);
+          row.scope = {
+            current,
+            asked: asked.filter((g) => !scopeCovers(current, g)),
+            heldBecause: autoScopeSkipReason(db, ws.id, last.id),
+            locks: asked.map((g) => this.scopeLockHolder(ws.id, g)).filter(Boolean),
+          };
+        }
+        let repeat = 0;
+        for (const ev of parks) {
+          if (parkCode(ev) !== row.code) break;
+          repeat += 1;
+        }
+        if (repeat >= 2) row.repeat = { count: repeat, code: row.code };
+        items.push(row);
+      }
+      return { items, count: items.length, asOf: now() };
+    },
+
+    /** The other stream holding `glob` in the same repo, or null. */
+    scopeLockHolder(workstreamId, glob) {
+      const row = db
+        .prepare(
+          `SELECT l.resource_key, w.id, w.key, w.state, w.epic_id,
+                  EXISTS(SELECT 1 FROM leases WHERE workstream_id = w.id) AS leased
+           FROM scope_locks l JOIN workstreams w ON w.id = l.workstream_id
+           WHERE l.resource_key = ? AND l.workstream_id <> ?
+             AND l.repo_id IS (SELECT e.repo_id FROM workstreams x JOIN epics e ON e.id = x.epic_id WHERE x.id = ?)`
+        )
+        .get(glob, workstreamId, workstreamId);
+      return row ? serializeLock(row) : null;
+    },
+
+    /** Scope locks in the repo of `epicId` (every epic in that repo), or in every repo. */
+    listScopeLocks({ epicId = null } = {}) {
+      const rows = db
+        .prepare(
+          `SELECT l.resource_key, w.id, w.key, w.state, w.epic_id,
+                  EXISTS(SELECT 1 FROM leases WHERE workstream_id = w.id) AS leased
+           FROM scope_locks l JOIN workstreams w ON w.id = l.workstream_id
+           WHERE l.org_id = ? AND (? IS NULL OR l.repo_id = (SELECT repo_id FROM epics WHERE id = ?))
+           ORDER BY l.resource_key`
+        )
+        .all(orgId, epicId, epicId);
+      return { locks: rows.map(serializeLock) };
+    },
+
+    /**
+     * Owner's answer to a scope request: add the paths, then resume the stream (blocker park)
+     * or allow its fix round (review park), in one transaction, as sweepAutoScope does.
+     */
+    scopeDecision(workstreamId, { globs = [], actor = "owner", reason = null } = {}) {
+      assertOwnerOnly(actor, "decide a scope request");
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (ws.state !== WorkstreamState.waiting_human) {
+          throw Object.assign(new Error(`${ws.key} is not waiting on you (state ${ws.state})`), { status: 409 });
+        }
+        const why = reason || "owner approved the scope change";
+        const { added } = this.widenScope(ws.id, { globs, actor, reason: why });
+        const park = latestParkReason(db, ws.id);
+        if (park.type === "review_verdict") this.allowFixup(ws.id, { actor, reason: why });
+        else this.resumeWorkstream(ws.id, { actor, reason: why });
+        return { workstream: this.getWorkstream(ws.id), added };
+      });
+    },
+
+    /**
+     * Move `glob` from the stream holding it to `workstreamId`. Only while the holder is not
+     * running (no lease). The holder loses the path from its scope and its lock; the target
+     * gains it in its scope and takes the lock at its next claim.
+     */
+    transferScope(workstreamId, { glob, actor = "owner", reason = null } = {}) {
+      assertOwnerOnly(actor, "move a scope path");
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        const [g] = normalizeScope([glob]);
+        if (!g) throw Object.assign(new Error("glob required"), { status: 400 });
+        const holder = this.scopeLockHolder(ws.id, g);
+        if (!holder) throw Object.assign(new Error(`no other stream holds ${g}`), { status: 409 });
+        if (holder.running) {
+          throw Object.assign(
+            new Error(`${holder.key} is running and holds ${g}; wait for it or depend on it`),
+            { status: 409, code: "E03" }
+          );
+        }
+        const from = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(holder.workstreamId);
+        db.prepare("DELETE FROM scope_locks WHERE workstream_id = ? AND resource_key = ?").run(from.id, g);
+        const left = normalizeScope(parseJson(from.scope_globs, [])).filter((x) => x !== g);
+        db.prepare("UPDATE workstreams SET scope_globs = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(left), now(), from.id);
+        appendEvent({
+          orgId,
+          epicId: from.epic_id,
+          workstreamId: from.id,
+          type: "progress",
+          payload: {
+            summary: `${from.key}: ${actor} moved ${g} to ${ws.key}${reason ? ` (${String(reason).slice(0, 300)})` : ""}`,
+            code: "scope_transferred_out",
+            actor,
+            glob: g,
+            to: ws.id,
+            scopeGlobs: left,
+          },
+        });
+        const { added } = this.widenScope(ws.id, { globs: [g], actor, reason: reason || `moved from ${from.key}` });
+        return { workstream: this.getWorkstream(ws.id), from: this.getWorkstream(from.id), added };
+      });
+    },
+
+    /** Make `workstreamId` wait for `onWorkstreamId` (same epic) to merge. */
+    addDependency(workstreamId, { onWorkstreamId, actor = "owner", condition = "merged" } = {}) {
+      assertOwnerOnly(actor, "add a dependency");
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        const on = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(onWorkstreamId);
+        if (!ws || !on) throw Object.assign(new Error("not found"), { status: 404 });
+        if (ws.id === on.id) throw Object.assign(new Error("a stream cannot depend on itself"), { status: 400 });
+        if (ws.epic_id !== on.epic_id) {
+          throw Object.assign(new Error(`${on.key} is in another epic; wait for it to finish instead`), { status: 409 });
+        }
+        if (!["merged", "completed"].includes(condition)) {
+          throw Object.assign(new Error("condition must be merged or completed"), { status: 400 });
+        }
+        if (dependsOn(db, on.id, ws.id)) {
+          throw Object.assign(new Error(`${on.key} already waits on ${ws.key}; that would be a loop`), { status: 409 });
+        }
+        db.prepare(
+          `INSERT OR IGNORE INTO dependency_edges(id, epic_id, from_workstream_id, to_workstream_id, condition)
+           VALUES (?, ?, ?, ?, ?)`
+        ).run(newId("dep"), ws.epic_id, on.id, ws.id, condition);
+        if (ws.state === WorkstreamState.ready && hasUnmetDependencies(db, ws.id)) {
+          db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(WorkstreamState.blocked_dependency, now(), ws.id);
+        }
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "progress",
+          payload: { summary: `${ws.key} now waits for ${on.key} (${condition}), set by ${actor}`, code: "dependency_added", actor, on: on.id },
+        });
+        return { workstream: this.getWorkstream(ws.id) };
+      });
+    },
+
     getCapabilities() {
       const mode = process.env.SEOS_V2_MODE || "mock";
       const runtime =
@@ -3610,6 +3793,64 @@ function assertHumanOrSteward(actor, action, message) {
 }
 
 /** Why a waiting_human stream is parked: its newest blocker or rejected review. */
+/** Park events (blocker, or a review left for the owner), newest first. */
+function parkHistory(db, workstreamId, limit = 10) {
+  return db
+    .prepare(
+      `SELECT id, type, payload_json, created_at FROM events WHERE workstream_id = ?
+         AND (type = 'blocker'
+              OR (type = 'review_verdict' AND json_extract(payload_json, '$.repairDisposition') = 'owner_action_required'))
+       ORDER BY created_at DESC, sequence DESC LIMIT ?`
+    )
+    .all(workstreamId, limit)
+    .map((r) => ({ id: r.id, type: r.type, payload: parseJson(r.payload_json, {}), createdAt: r.created_at }));
+}
+
+/** One word for why a stream was parked, so repeats can be compared. */
+function parkCode(ev) {
+  if (ev.type === "review_verdict") return ev.payload?.scopeGap ? "scope_gap" : "review_rejected";
+  return ev.payload?.code || "blocker";
+}
+
+/** Why auto-scope left this park for the owner, if it looked at it. */
+function autoScopeSkipReason(db, workstreamId, parkEventId) {
+  const row = db
+    .prepare(
+      `SELECT payload_json FROM events WHERE workstream_id = ? AND json_extract(payload_json, '$.code') = 'auto_scope_skipped'
+         AND json_extract(payload_json, '$.parkEventId') = ? ORDER BY sequence DESC LIMIT 1`
+    )
+    .get(workstreamId, parkEventId);
+  if (!row) return null;
+  const m = String(parseJson(row.payload_json, {}).summary || "").match(/left for the owner \((.*)\)$/s);
+  return m ? m[1] : null;
+}
+
+function serializeLock(r) {
+  return {
+    glob: r.resource_key,
+    workstreamId: r.id,
+    key: r.key,
+    state: r.state,
+    epicId: r.epic_id,
+    running: Boolean(r.leased) || ["leased", "running", "validating"].includes(r.state),
+  };
+}
+
+/** True when `a` already waits (directly or through others) on `b`. */
+function dependsOn(db, a, b, seen = new Set()) {
+  if (seen.has(a)) return false;
+  seen.add(a);
+  const ups = db.prepare("SELECT from_workstream_id AS f FROM dependency_edges WHERE to_workstream_id = ?").all(a);
+  return ups.some((u) => u.f === b || dependsOn(db, u.f, b, seen));
+}
+
+/** Owner-only steps: refuse agents and stewards. */
+function assertOwnerOnly(actor, what) {
+  if (isAgentActor(actor) || isStewardActor(actor)) {
+    throw Object.assign(new Error(`only the owner can ${what}`), { status: 403, code: "E08" });
+  }
+}
+
 function latestParkReason(db, workstreamId) {
   const row = db
     .prepare(

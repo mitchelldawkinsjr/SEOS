@@ -80,6 +80,37 @@ function resolveApiToken(): string {
   return storedToken() || runtimeConfig().token || import.meta.env.VITE_API_TOKEN || "dev";
 }
 
+export interface ScopeLock {
+  glob: string;
+  workstreamId: string;
+  key: string;
+  state: string;
+  epicId: string;
+  running: boolean;
+}
+
+export interface NeedsYouItem {
+  id: string;
+  kind: "plan" | "scope" | "review" | "paused" | "parked" | "login";
+  epicId?: string;
+  epicTitle?: string;
+  workstreamId?: string;
+  workerId?: string;
+  key?: string;
+  title: string;
+  code?: string | null;
+  summary?: string;
+  since?: string;
+  scope?: { current: string[]; asked: string[]; heldBecause: string | null; locks: ScopeLock[] };
+  repeat?: { count: number; code: string | null };
+}
+
+export interface NeedsYouResponse {
+  items: NeedsYouItem[];
+  count: number;
+  asOf: string;
+}
+
 export class ApiError extends Error {
   status: number;
   body: ApiErrorBody | null;
@@ -403,6 +434,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ actor: "owner", ...body }),
     }),
+  getNeedsYou: () => request<NeedsYouResponse>("/v1/needs-you"),
+  scopeDecision: (id: string, globs: string[]) =>
+    request<{ added: string[] }>(`/v1/workstreams/${encodeURIComponent(id)}/scope-decision`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", globs }),
+    }),
+  widenScope: (id: string, globs: string[]) =>
+    request<{ added: string[] }>(`/v1/workstreams/${encodeURIComponent(id)}/scope`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", globs }),
+    }),
+  transferScope: (id: string, glob: string) =>
+    request<{ added: string[] }>(`/v1/workstreams/${encodeURIComponent(id)}/scope/transfer`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", glob }),
+    }),
+  addDependency: (id: string, onWorkstreamId: string) =>
+    request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/depends-on`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", onWorkstreamId }),
+    }),
+  getScopeLocks: (epicId?: string) =>
+    request<{ locks: ScopeLock[] }>(`/v1/scope-locks${epicId ? `?epicId=${encodeURIComponent(epicId)}` : ""}`),
   cancelWorkstream: (id: string, body: { actor?: string; reason?: string } = {}) =>
     request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/cancel`, {
       method: "POST",
