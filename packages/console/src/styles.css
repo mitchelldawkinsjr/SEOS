@@ -1698,3 +1698,9 @@ tr.gate-human td:first-child,
     color: var(--primary);
   }
 }
+
+.btn.btn-inline {
+  margin-left: var(--gutter-sm);
+  padding: 2px var(--gutter-sm);
+  font-size: 12px;
+}

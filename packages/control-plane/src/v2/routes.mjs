@@ -85,6 +85,9 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, store.getCapabilities());
       }
 
+      if (req.method === "GET" && pathname === "/v1/settings") {
+        return send(res, 200, store.getSettings());
+      }
       if (req.method === "GET" && pathname === "/v1/settings/model-matrix") {
         return send(res, 200, store.getModelMatrix());
       }
