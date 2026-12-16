@@ -219,3 +219,16 @@ test("oauth: needs a public URL and the owner secret", () => {
   assert.equal(c.oauth, true);
   assert.deepEqual(c.oauthRedirectHosts, ["claude.ai", "example.org"]);
 });
+
+test("oauth: prototype-name client_ids are unknown clients, not a 500", async () => {
+  const srv = await start();
+  try {
+    for (const id of ["constructor", "__proto__"]) {
+      const q = new URLSearchParams({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: pkce().challenge, code_challenge_method: "S256" });
+      const r = await fetch(`${srv.base}/authorize?${q}`, { redirect: "manual" });
+      assert.equal(r.status, 400);
+    }
+  } finally {
+    await srv.close();
+  }
+});

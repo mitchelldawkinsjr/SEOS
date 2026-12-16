@@ -119,7 +119,8 @@ export function createOAuth({
 
   /** Validates an authorization request; returns { ok, params } or { error, status, redirect? }. */
   function checkAuthorize(p) {
-    const client = state.clients[p.client_id];
+    // hasOwn: a client_id like "constructor" must not resolve to an Object.prototype member.
+    const client = Object.hasOwn(state.clients, p.client_id) ? state.clients[p.client_id] : null;
     if (!client) return { status: 400, error: "unknown client_id" };
     if (!client.redirectUris.includes(p.redirect_uri)) return { status: 400, error: "redirect_uri not registered" };
     const back = (error) => ({ status: 302, redirect: withParams(p.redirect_uri, { error, state: p.state }) });
