@@ -17,7 +17,8 @@ import { backupV2Db } from "./db.mjs";
 
 // Default: a finished milestone only PROPOSES the next plan; a human reviews
 // scopes/dependencies and approves it in the console. Opt in to auto-run with =1.
-const MILESTONE_AUTO_APPROVE = process.env.SEOS_V2_MILESTONE_AUTO_APPROVE === "1";
+// Read live: the owner can change it in Settings without a restart.
+const milestoneAutoApprove = () => process.env.SEOS_V2_MILESTONE_AUTO_APPROVE === "1";
 
 const SPEC_ROOT = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -40,6 +41,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
 
   const dbPath = process.env.SEOS_V2_DB || join(dataDir, "seos-v2.sqlite");
   const store = createV2Store(dbPath);
+  store.applySettingOverrides?.(process.env);
   const githubAdapter = github || createGithubAdapter();
   const publishOutbox = createGithubOutboxPublisher(githubAdapter);
   const autoScheduler = createAutoScheduler({ store });
@@ -87,6 +89,13 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
 
       if (req.method === "GET" && pathname === "/v1/settings") {
         return send(res, 200, store.getSettings());
+      }
+      const settingMatch = pathname.match(/^\/v1\/settings\/([A-Za-z]+)$/);
+      if (req.method === "POST" && settingMatch) {
+        // One owner-changeable setting (see EDITABLE_SETTINGS in the store). value: null resets it.
+        const body = await readBody(req);
+        if (!("value" in body)) return send(res, 400, { error: "value required (null resets it)" });
+        return send(res, 200, store.setSetting(settingMatch[1], body.value, { actor: body.actor || "owner" }));
       }
       if (req.method === "GET" && pathname === "/v1/settings/model-matrix") {
         return send(res, 200, store.getModelMatrix());
@@ -199,7 +208,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         if (!epic) return send(res, 404, { error: "epic not found" });
         return send(res, 200, {
           epicId,
-          autoApprove: MILESTONE_AUTO_APPROVE,
+          autoApprove: milestoneAutoApprove(),
           ...milestoneStatus(epic, store.listWorkstreams({ epicId }), store.provenCriteria(epicId)),
         });
       }
@@ -665,7 +674,19 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         const launchHeld = body.launchId
           ? store.heartbeatRemoteLaunch(body.launchId, body.id)
           : undefined;
-        return send(res, 200, { worker, launchHeld });
+        // A waiting owner request (today only "open the Claude login") rides on the reply.
+        const command = store.takeWorkerCommand(body.id) || undefined;
+        return send(res, 200, { worker, launchHeld, command });
+      }
+
+      const claudeLoginMatch = pathname.match(/^\/v1\/workers\/v2\/([^/]+)\/claude-login$/);
+      if (req.method === "POST" && claudeLoginMatch) {
+        const body = await readBody(req);
+        const workerId = decodeURIComponent(claudeLoginMatch[1]);
+        const actor = body.actor || "owner";
+        if (body.action === "open") return send(res, 200, store.requestClaudeLogin(workerId, { actor }));
+        if (body.action === "done") return send(res, 200, store.clearClaudeLogin(workerId, { actor, reason: "owner says the login is fixed" }));
+        return send(res, 400, { error: 'action must be "open" or "done"' });
       }
 
       if (req.method === "GET" && pathname === "/v1/workers/v2") {
@@ -1183,7 +1204,7 @@ async function maybeRollForwardMilestone(store, github, mergeResult) {
     proposed?.plans?.[0]?.digest;
 
   let approved = null;
-  if (MILESTONE_AUTO_APPROVE && digest) {
+  if (milestoneAutoApprove() && digest) {
     approved = store.approvePlan(resolvedEpicId, {
       digest,
       actor: "owner",

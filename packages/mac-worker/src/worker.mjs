@@ -16,6 +16,7 @@
  *   SEOS_WORKER_REPOS — V2: owner/repo:/abs/path,...
  *   SEOS_WORKER_REPO_ROOT — V2: parent dir of cloned repos
  *   SEOS_V2_OPENCODE_LIVE (default 1 on worker)
+ *   SEOS_CLAUDE_LOGIN_CMD — what "Log in on Mac" runs in Terminal (default "claude /login")
  */
 import { createControlPlaneClient } from "./client.mjs";
 import { runLocalJob } from "./run-job.mjs";
@@ -92,13 +93,49 @@ async function heartbeat() {
     }
   }
   if (!v2Enabled) return null;
-  return client.v2Heartbeat({
+  const reply = await client.v2Heartbeat({
     id: workerId,
     capabilities,
     busy,
     meta: payload.meta,
     launchId: currentLaunchId,
   });
+  if (reply?.command) handleCommand(reply.command);
+  return reply;
+}
+
+const handledCommands = new Set();
+
+/**
+ * Owner requests from the Command Center. The only kind is "claude_login": open Terminal on
+ * this Mac with the worker's own login command, for the owner to finish the sign-in there.
+ * The plane never sends a command line, and no credential passes through it.
+ */
+function handleCommand(command) {
+  if (!command?.id || handledCommands.has(command.id)) return;
+  handledCommands.add(command.id);
+  if (command.kind !== "claude_login") {
+    console.warn("ignoring unknown worker command:", command.kind);
+    return;
+  }
+  const opened = openClaudeLogin();
+  console.log(opened.ok ? "Opened the Claude login in Terminal" : `Could not open the Claude login: ${opened.error}`);
+}
+
+function claudeLoginCommand(env = process.env) {
+  // Interactive `claude` starts the login flow when no login is saved; /login switches accounts.
+  return env.SEOS_CLAUDE_LOGIN_CMD || `${env.SEOS_CLAUDE_BIN || "claude"} /login`;
+}
+
+function openClaudeLogin() {
+  if (process.platform !== "darwin") return { ok: false, error: "only supported on macOS" };
+  const cmd = claudeLoginCommand().replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const r = spawnSync(
+    "osascript",
+    ["-e", `tell application "Terminal" to do script "${cmd}"`, "-e", 'tell application "Terminal" to activate'],
+    { encoding: "utf8", timeout: 15_000 },
+  );
+  return r.status === 0 ? { ok: true } : { ok: false, error: String(r.stderr || r.error?.message || r.status).trim() };
 }
 
 /**

@@ -17,7 +17,11 @@ test("settings view reports each value with where it comes from", () => {
     assert.deepEqual([s.autoMerge.value, s.autoMerge.source], [false, "default"]);
     assert.deepEqual([s.codexFallback.value, s.codexFallback.source], ["off", "default"]);
     assert.equal(s.schedulerAuto.value, true);
-    assert.ok(Object.values(s).every((row) => row.editable === false));
+    // The cap, milestone auto-approve and the three fallbacks can be changed here; spend and scheduler timing can't.
+    assert.deepEqual(
+      Object.values(s).filter((row) => row.editable).map((row) => row.key).sort(),
+      ["codexFallback", "maxConcurrentWorkstreams", "milestoneAutoApprove", "opencodeFallback", "reviewerFallback"],
+    );
 
     store.setAutoScope(true);
     s = byKey({ SEOS_V2_CODEX_FALLBACK: "Claude", SEOS_V2_SCHEDULER_AUTO: "0", SEOS_V2_SCHEDULER_INTERVAL_MS: "30000" });

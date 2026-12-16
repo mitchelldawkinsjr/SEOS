@@ -60,12 +60,21 @@ export function claudeLaunchFailure(err, stdoutFallback = "") {
   );
   const rateLimited =
     /you've hit your\b.{0,40}\blimit\b|5-hour limit|usage limit(?:\s+reached)?/i.test(message);
+  // A lapsed login is not the stream's fault: the plane requeues the launch without counting it.
+  const authRequired = !rateLimited && CLAUDE_AUTH_ERROR.test(message);
   return {
     ok: false,
-    code: rateLimited ? "rate_limited" : "launch_failed",
+    code: rateLimited ? "rate_limited" : authRequired ? "auth_required" : "launch_failed",
     message,
   };
 }
+
+/**
+ * Claude Code's own wording when it has no usable login: "Not logged in · Please run /login",
+ * "Invalid API key · Please run /login", an expired OAuth token, or a 401 authentication_error.
+ */
+export const CLAUDE_AUTH_ERROR =
+  /\bnot logged in\b|please run \/login|invalid api key|oauth token (?:has )?expired|token has expired|authentication_error|\b401\b.{0,40}\b(?:unauthori[sz]ed|authentication)/i;
 
 async function probeClaude({ bin = DEFAULT_BIN, runner = execFileAsync } = {}) {
   try {
@@ -185,6 +194,9 @@ export function createClaudeAdapter({
       {
         const limitHit = claudeLaunchFailure(null, JSON.stringify(raw));
         if (limitHit.code === "rate_limited") return limitHit;
+        // Only trust a login error on exit 0 when Claude flagged the result as an error;
+        // an agent's own text can mention logging in.
+        if (limitHit.code === "auth_required" && raw.is_error === true) return limitHit;
       }
 
       const runRef = String(raw.session_id || randomUUID());

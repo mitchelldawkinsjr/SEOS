@@ -21,6 +21,43 @@ describe("adapter-claude", () => {
     assert.match(fail.message, /5-hour limit/);
   });
 
+  it("maps a lapsed Claude login to auth_required", () => {
+    for (const text of [
+      "Not logged in · Please run /login",
+      "Invalid API key · Please run /login",
+      'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}',
+    ]) {
+      const fail = claudeLaunchFailure({ message: "exited 1", stdout: JSON.stringify({ is_error: true, result: text }) });
+      assert.equal(fail.code, "auth_required", text);
+    }
+    assert.equal(claudeLaunchFailure({ message: "spawn claude ENOENT" }).code, "launch_failed");
+    // A usage cap stays a rate limit even if the text also mentions logging in.
+    assert.equal(
+      claudeLaunchFailure({ stdout: JSON.stringify({ result: "You've hit your 5-hour limit. Please run /login to switch" }) }).code,
+      "rate_limited",
+    );
+  });
+
+  it("reports auth_required on exit 0 only when Claude marks the result as an error", async () => {
+    const make = (raw) =>
+      createClaudeAdapter({
+        live: true,
+        registry: { routes: [{ routeId: "claude-pro/sonnet-5.5", modelId: "sonnet", enabled: true }] },
+        runner: async (_bin, args) =>
+          args[0] === "--version" ? { stdout: "2.0.0" } : { stdout: JSON.stringify(raw) },
+      });
+    const failed = await make({ is_error: true, result: "Not logged in · Please run /login" }).start(
+      { prompt: "hi", label: "Sonnet 5.5", cwd: "/tmp" },
+      "c-auth",
+    );
+    assert.equal(failed.code, "auth_required");
+    const fine = await make({ is_error: false, result: "Added a note telling users to run /login first.", session_id: "s1" }).start(
+      { prompt: "hi", label: "Sonnet 5.5", cwd: "/tmp" },
+      "c-ok",
+    );
+    assert.notEqual(fine.code, "auth_required");
+  });
+
   it("fails closed when live disabled", async () => {
     const a = createClaudeAdapter({ live: false });
     const start = await a.start({ prompt: "hi", label: "Sonnet 5.5" }, "c1");

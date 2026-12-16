@@ -1813,3 +1813,80 @@ tr.gate-human td:first-child,
 .scope-actions .btn.btn-inline {
   margin-left: 0;
 }
+
+/* Worker health strip (under the top bar) */
+.worker-strip {
+  border-top: 1px solid var(--outline-variant);
+  background: var(--surface-low);
+}
+
+.worker-strip-inner {
+  max-width: var(--max);
+  margin: 0 auto;
+  padding: var(--gutter-xs) var(--gutter-xl);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gutter-xs) var(--gutter-lg);
+  align-items: center;
+  font-size: 12px;
+}
+
+.worker-chip {
+  position: relative;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gutter-xs) var(--gutter-sm);
+  min-width: 0;
+}
+
+.worker-name {
+  overflow-wrap: anywhere;
+}
+
+.worker-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  flex: none;
+}
+
+.worker-warn .worker-dot {
+  background: var(--warning);
+}
+
+.worker-danger .worker-dot {
+  background: var(--error);
+}
+
+.worker-login {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--on-error-container);
+  background: var(--error-container);
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 2px var(--gutter-sm);
+  cursor: pointer;
+}
+
+.worker-pop {
+  flex-basis: 100%;
+  padding: var(--gutter-sm) 0;
+}
+
+@media (max-width: 720px) {
+  .worker-strip-inner {
+    padding-left: var(--gutter-lg);
+    padding-right: var(--gutter-lg);
+  }
+}
+
+.setting-input {
+  margin-left: 0.5rem;
+  max-width: 6.5rem;
+  padding: 0.2rem 0.4rem;
+  font: inherit;
+}

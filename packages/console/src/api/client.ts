@@ -313,6 +313,12 @@ export interface SettingRow {
   envKey?: string;
   editable: boolean;
   notes: string;
+  /** For an editable setting with a fixed list of values. */
+  choices?: string[] | null;
+  min?: number;
+  max?: number;
+  changedBy?: string;
+  changedAt?: string;
 }
 
 export const api = {
@@ -335,6 +341,12 @@ export const api = {
   setPlaneSchedule: (enabled: boolean, intervalMin: number) =>
     request<PlaneStatus>("/v1/integrations/plane/schedule", { method: "POST", body: JSON.stringify({ enabled, intervalMin }) }),
   getSettings: () => request<{ settings: SettingRow[] }>("/v1/settings"),
+  /** Change one editable setting; `null` goes back to the policy file or server env. */
+  setSetting: (key: string, value: string | number | boolean | null) =>
+    request<{ key: string; value: unknown; reset: boolean }>(`/v1/settings/${encodeURIComponent(key)}`, {
+      method: "POST",
+      body: JSON.stringify({ value, actor: "owner" }),
+    }),
   setAutoScope: (enabled: boolean) =>
     request<{ autoScope?: boolean; approved?: unknown[] }>("/v1/settings/auto-scope", {
       method: "POST",
@@ -567,8 +579,21 @@ export const api = {
         lastSeenAt?: string;
         capabilities?: string[];
         meta?: Record<string, unknown>;
+        claudeLogin?: { needed: boolean; message?: string; since?: string } | null;
       }>;
     }>("/v1/workers/v2"),
+  /** Ask the worker to open the Claude login in Terminal on its Mac. */
+  openClaudeLogin: (workerId: string) =>
+    request<{ workerId: string }>(`/v1/workers/v2/${encodeURIComponent(workerId)}/claude-login`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", action: "open" }),
+    }),
+  /** Owner says the worker's Claude login works again. */
+  claudeLoginDone: (workerId: string) =>
+    request<{ workerId: string; cleared: boolean }>(`/v1/workers/v2/${encodeURIComponent(workerId)}/claude-login`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", action: "done" }),
+    }),
   /** Admit ready workstreams (claim + launch). Control plane also auto-ticks by default. */
   schedulerTick: (body: { holder?: string } = {}) =>
     request<{
