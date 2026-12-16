@@ -6,17 +6,17 @@ import type {
   CapabilitiesResponse,
   CreateEpicBody,
   EpicDetail,
-  PortfolioResponse,
+  EpicsOverview,
   TimelineResponse,
   UsageResponse,
   WorkstreamsResponse,
 } from "./types";
 import {
   defaultPlanBody,
-  normalizeApprovalsFromPortfolio,
+  normalizeApprovalsFromEpics,
   normalizeBudgets,
   normalizeCapabilities,
-  normalizePortfolio,
+  normalizeEpicsOverview,
   normalizeTimeline,
   normalizeUsage,
   normalizeWorkstreams,
@@ -307,13 +307,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ enabled, actor: "owner" }),
     }),
-  getPortfolio: async () => {
+  getEpicsOverview: async () => {
     const res = await request<unknown>("/v1/portfolio");
-    return { data: normalizePortfolio(res.data) as PortfolioResponse, fetchedAt: res.fetchedAt };
+    return { data: normalizeEpicsOverview(res.data) as EpicsOverview, fetchedAt: res.fetchedAt };
   },
   getEpics: async () => {
     const res = await request<unknown>("/v1/epics");
-    return { data: normalizePortfolio(res.data) as PortfolioResponse, fetchedAt: res.fetchedAt };
+    return { data: normalizeEpicsOverview(res.data) as EpicsOverview, fetchedAt: res.fetchedAt };
   },
   getEpic: async (id: string) => {
     const res = await request<unknown>(`/v1/epics/${encodeURIComponent(id)}`);
@@ -516,10 +516,10 @@ export const api = {
       return await request<ApprovalsResponse>("/v1/approvals");
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        const portfolio = await api.getPortfolio();
+        const overview = await api.getEpicsOverview();
         return {
-          data: normalizeApprovalsFromPortfolio(portfolio.data),
-          fetchedAt: portfolio.fetchedAt,
+          data: normalizeApprovalsFromEpics(overview.data),
+          fetchedAt: overview.fetchedAt,
         };
       }
       throw err;

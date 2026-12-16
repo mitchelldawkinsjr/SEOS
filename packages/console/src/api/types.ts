@@ -66,7 +66,7 @@ export interface CapabilitiesResponse extends Freshness {
   notes?: string[] | string;
 }
 
-export interface PortfolioEpic {
+export interface EpicSummary {
   id: string;
   title: string;
   status: EpicStatus;
@@ -82,9 +82,9 @@ export interface PortfolioEpic {
   updatedAt?: string | null;
 }
 
-export interface PortfolioResponse extends Freshness {
-  epics?: PortfolioEpic[];
-  items?: PortfolioEpic[];
+export interface EpicsOverview extends Freshness {
+  epics?: EpicSummary[];
+  items?: EpicSummary[];
 }
 
 export interface PlanDigest {
@@ -107,7 +107,7 @@ export interface EpicDependency {
   condition?: string | null;
 }
 
-export interface EpicDetail extends PortfolioEpic, Freshness {
+export interface EpicDetail extends EpicSummary, Freshness {
   objective?: string | null;
   acceptance?: string | null;
   plan?: PlanDigest | null;

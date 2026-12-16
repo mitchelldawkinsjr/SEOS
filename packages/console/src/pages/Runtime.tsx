@@ -99,8 +99,8 @@ export function RuntimePage() {
             <span className="dot-live" aria-hidden="true" />
             {liveAt ? `Updated ${formatWhen(liveAt)}` : "Live"}
           </span>
-          <Link className="btn btn-secondary" to="/portfolio">
-            Portfolio
+          <Link className="btn btn-secondary" to="/epics">
+            Epics
           </Link>
           <a
             className="btn btn-secondary"

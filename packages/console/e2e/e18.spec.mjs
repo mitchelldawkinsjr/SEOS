@@ -1,5 +1,5 @@
 /**
- * E18: Command Center — portfolio filter, economics unknown, pause-safe permissions.
+ * E18: Command Center — epics filter, economics unknown, pause-safe permissions.
  * Run: npx playwright test -c packages/console/playwright.config.mjs
  */
 import { test, expect } from "@playwright/test";
@@ -21,7 +21,7 @@ async function api(path, init = {}) {
 }
 
 test.describe("E18 Command Center", () => {
-  test("unauthorized mutation fails; portfolio/economics/approvals reachable", async ({
+  test("unauthorized mutation fails; epics/economics/approvals reachable", async ({
     page,
   }) => {
     const denied = await fetch(`${API}/v1/epics`, {
@@ -47,8 +47,8 @@ test.describe("E18 Command Center", () => {
     await expect(page.getByRole("heading", { name: /Control plane|SEOS/i })).toBeVisible();
     await expect(page.getByRole("status")).toBeVisible();
 
-    await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Portfolio", exact: true }).click();
-    await expect(page.getByRole("heading", { name: /Managed epics|Portfolio/i })).toBeVisible();
+    await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Epics", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Epics", exact: true })).toBeVisible();
     await page.reload();
     const epicLink = page.getByRole("link", { name: title });
     await expect(epicLink).toBeVisible({ timeout: 15_000 });

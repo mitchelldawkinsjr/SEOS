@@ -5,10 +5,10 @@ import { DataState } from "../components/DataState";
 import { MoneyCell } from "../components/MoneyCell";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
-import type { PortfolioEpic } from "../api/types";
+import type { EpicSummary } from "../api/types";
 
-export function PortfolioPage() {
-  const { state, reload } = useResource(() => api.getPortfolio(), []);
+export function EpicsPage() {
+  const { state, reload } = useResource(() => api.getEpicsOverview(), []);
   const [title, setTitle] = useState("");
   const [objective, setObjective] = useState("");
   const [repo, setRepo] = useState("");
@@ -38,21 +38,21 @@ export function PortfolioPage() {
     }
   }
 
-  function rows(data: { epics?: PortfolioEpic[]; items?: PortfolioEpic[] }) {
-    return listField<PortfolioEpic>(data, ["epics", "items"]);
+  function rows(data: { epics?: EpicSummary[]; items?: EpicSummary[] }) {
+    return listField<EpicSummary>(data, ["epics", "items"]);
   }
 
   return (
     <div className="page">
       <header className="page-head">
         <p className="page-kicker">
-          <span className="route">Portfolio</span>
+          <span className="route">Epics</span>
           <span className="slash" aria-hidden="true">
             /
           </span>
           <span className="path">/v1/portfolio</span>
         </p>
-        <h1>Portfolio</h1>
+        <h1>Epics</h1>
         <p>Managed epics across connected repositories.</p>
       </header>
 

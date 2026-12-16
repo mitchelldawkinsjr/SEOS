@@ -245,7 +245,7 @@ export function EpicWorkspacePage() {
   return (
     <div className="page">
       <p className="crumb">
-        <Link to="/portfolio">Portfolio</Link>
+        <Link to="/epics">Epics</Link>
         <span aria-hidden="true"> / </span>
         <span>Epic</span>
       </p>
