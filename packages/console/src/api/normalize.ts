@@ -131,6 +131,7 @@ export function normalizeWorkstream(raw: unknown): Workstream {
     githubIssueRef: w.githubIssueRef != null ? String(w.githubIssueRef) : null,
     githubIssueUrl: w.githubIssueUrl != null ? String(w.githubIssueUrl) : null,
     updatedAt: w.updatedAt != null ? String(w.updatedAt) : null,
+    scopeGlobs: Array.isArray(w.scopeGlobs) ? w.scopeGlobs.map(String) : [],
     blockedReason:
       state === "blocked_dependency"
         ? "waiting on dependency"

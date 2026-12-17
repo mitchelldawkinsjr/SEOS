@@ -21,7 +21,7 @@ async function api(path, init = {}) {
 }
 
 test.describe("E18 Command Center", () => {
-  test("unauthorized mutation fails; epics/economics/approvals reachable", async ({
+  test("unauthorized mutation fails; epics/economics/needs-you reachable", async ({
     page,
   }) => {
     const denied = await fetch(`${API}/v1/epics`, {
@@ -85,8 +85,8 @@ test.describe("E18 Command Center", () => {
       await expect(unknown).toHaveText(/unknown/i);
     }
 
-    await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Approvals", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Approvals" })).toBeVisible();
+    await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: /^Needs you/ }).click();
+    await expect(page.getByRole("heading", { name: "Needs you", level: 1 })).toBeVisible();
 
     await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Context", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Context intelligence" })).toBeVisible();

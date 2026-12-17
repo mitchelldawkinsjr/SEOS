@@ -373,6 +373,33 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         });
       }
 
+      const scopeDecisionMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/scope-decision$/);
+      if (req.method === "POST" && scopeDecisionMatch) {
+        const body = await readBody(req);
+        return send(res, 200, store.scopeDecision(decodeURIComponent(scopeDecisionMatch[1]), body));
+      }
+
+      const scopeTransferMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/scope\/transfer$/);
+      if (req.method === "POST" && scopeTransferMatch) {
+        const body = await readBody(req);
+        return send(res, 200, store.transferScope(decodeURIComponent(scopeTransferMatch[1]), body));
+      }
+
+      const dependsMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/depends-on$/);
+      if (req.method === "POST" && dependsMatch) {
+        const body = await readBody(req);
+        return send(res, 200, store.addDependency(decodeURIComponent(dependsMatch[1]), body));
+      }
+
+      if (req.method === "GET" && pathname === "/v1/scope-locks") {
+        const locksUrl = new URL(req.url || "/", "http://localhost");
+        return send(res, 200, store.listScopeLocks({ epicId: locksUrl.searchParams.get("epicId") || null }));
+      }
+
+      if (req.method === "GET" && pathname === "/v1/needs-you") {
+        return send(res, 200, store.listNeedsYou());
+      }
+
       const scopeMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/scope$/);
       if (req.method === "POST" && scopeMatch) {
         const body = await readBody(req);

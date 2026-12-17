@@ -180,6 +180,7 @@ export interface Workstream {
   githubIssueUrl?: string | null;
   blockedReason?: string | null;
   updatedAt?: string | null;
+  scopeGlobs?: string[];
   lease?: WorkstreamExecutionLease | null;
   attempt?: WorkstreamExecutionAttempt | null;
   session?: WorkstreamExecutionSession | null;

@@ -15,7 +15,7 @@ const PAGES = [
   { name: "epics", path: "/epics" },
   { name: "economics", path: "/economics" },
   { name: "context", path: "/context" },
-  { name: "approvals", path: "/approvals" },
+  { name: "needs-you", path: "/needs-you" },
   { name: "runtime", path: "/runtime" },
   { name: "inbox", path: "/inbox" },
   { name: "plane", path: "/integrations/plane" },
