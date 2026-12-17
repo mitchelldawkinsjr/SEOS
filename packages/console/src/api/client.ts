@@ -273,6 +273,17 @@ export type ModelMatrix = {
   cursorFallbackLabel?: string;
 };
 
+export interface SettingRow {
+  key: string;
+  group: string;
+  label: string;
+  value: string | number | boolean | null;
+  source: "owner" | "policy" | "environment" | "default";
+  envKey?: string;
+  editable: boolean;
+  notes: string;
+}
+
 export const api = {
   getPlane: () => request<PlaneStatus>("/v1/integrations/plane"),
   testPlane: () =>
@@ -292,6 +303,12 @@ export const api = {
     request<PlaneStatus>("/v1/integrations/plane/pause", { method: "POST", body: JSON.stringify({ ...target, paused }) }),
   setPlaneSchedule: (enabled: boolean, intervalMin: number) =>
     request<PlaneStatus>("/v1/integrations/plane/schedule", { method: "POST", body: JSON.stringify({ enabled, intervalMin }) }),
+  getSettings: () => request<{ settings: SettingRow[] }>("/v1/settings"),
+  setAutoScope: (enabled: boolean) =>
+    request<{ autoScope?: boolean; approved?: unknown[] }>("/v1/settings/auto-scope", {
+      method: "POST",
+      body: JSON.stringify({ enabled, actor: "owner" }),
+    }),
   getModelMatrix: () => request<ModelMatrix>("/v1/settings/model-matrix"),
   setModelMatrix: (revision: number, overrides: Record<string, string>) =>
     request<ModelMatrix>("/v1/settings/model-matrix", {

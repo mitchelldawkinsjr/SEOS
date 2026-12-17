@@ -12,6 +12,7 @@ const nav = [
   { to: "/runtime", label: "Runtime", icon: "memory" },
   { to: "/inbox", label: "Inbox", icon: "inbox" },
   { to: "/integrations/plane", label: "Plane", icon: "sync_alt" },
+  { to: "/settings", label: "Settings", icon: "settings" },
 ];
 
 /** Primary PWA bottom tabs (Stitch mobile Command Deck). */

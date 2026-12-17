@@ -159,6 +159,110 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     },
 
     /**
+     * Read-only view of the settings that shape how SEOS runs, with where each value
+     * comes from: a switch the owner flipped (stored in meta), the policy file, the
+     * server environment, or the built-in default. Secrets are never included.
+     */
+    getSettings({ env = process.env } = {}) {
+      const fromEnv = (key, fallback, describe = (v) => v) => {
+        const raw = env[key];
+        return raw === undefined || raw === ""
+          ? { value: fallback, source: "default", envKey: key }
+          : { value: describe(raw), source: "environment", envKey: key };
+      };
+      const fromMeta = (metaKey, fallback) => {
+        const raw = this.getMeta(metaKey);
+        return raw === null || raw === undefined
+          ? { value: fallback, source: "default" }
+          : { value: raw === "1", source: "owner" };
+      };
+      const fallbackTo = (v) => String(v).toLowerCase().trim() || "off";
+      const rows = [
+        {
+          key: "maxConcurrentWorkstreams",
+          group: "Scheduling",
+          label: "Streams at once",
+          value: policy.maxConcurrentWorkstreams ?? 3,
+          source: "policy",
+          notes: "How many streams can run at the same time. Set in the policy file; changing it needs a redeploy.",
+        },
+        {
+          key: "schedulerAuto",
+          group: "Scheduling",
+          label: "Automatic scheduling",
+          ...fromEnv("SEOS_V2_SCHEDULER_AUTO", true, (v) => v !== "0"),
+          notes: "When off, streams only start from a manual tick.",
+        },
+        {
+          key: "schedulerIntervalMs",
+          group: "Scheduling",
+          label: "Scheduler interval (ms)",
+          ...fromEnv("SEOS_V2_SCHEDULER_INTERVAL_MS", 15000, (v) => Number(v)),
+          notes: "How often the scheduler looks for ready streams.",
+        },
+        {
+          key: "autoMerge",
+          group: "Approvals",
+          label: "Auto-merge",
+          ...fromMeta("auto_merge", false),
+          notes: "When on, review-approved PRs merge without a second click.",
+        },
+        {
+          key: "autoScope",
+          group: "Approvals",
+          label: "Auto-scope",
+          ...fromMeta("auto_scope", false),
+          notes: "When on, narrow scope-change requests are approved and the stream resumes.",
+        },
+        {
+          key: "milestoneAutoApprove",
+          group: "Approvals",
+          label: "Milestone auto-approve",
+          ...fromEnv("SEOS_V2_MILESTONE_AUTO_APPROVE", false, (v) => v === "1"),
+          notes: "When on, each new milestone plan is approved without you.",
+        },
+        {
+          key: "codexFallback",
+          group: "Model fallbacks",
+          label: "Codex fallback",
+          ...fromEnv("SEOS_V2_CODEX_FALLBACK", "off", fallbackTo),
+          notes: "Where ChatGPT Plus work goes while its usage limit is spent.",
+        },
+        {
+          key: "reviewerFallback",
+          group: "Model fallbacks",
+          label: "Reviewer fallback",
+          ...fromEnv("SEOS_V2_REVIEWER_FALLBACK", "off", fallbackTo),
+          notes: "Where review work goes while Claude is spent.",
+        },
+        {
+          key: "opencodeFallback",
+          group: "Model fallbacks",
+          label: "OpenCode fallback",
+          ...fromEnv("SEOS_V2_OPENCODE_FALLBACK", "off", fallbackTo),
+          notes: "Where OpenCode work goes while it is unavailable.",
+        },
+        {
+          key: "meteredEnabled",
+          group: "Spend",
+          label: "Metered (paid) overflow",
+          value: Boolean(policy.meteredEnabled),
+          source: "policy",
+          notes: "When off, nothing runs on pay-per-use routes.",
+        },
+        {
+          key: "monthlyMeteredCapUsd",
+          group: "Spend",
+          label: "Monthly metered cap (USD)",
+          value: policy.monthlyMeteredCapUsd ?? null,
+          source: "policy",
+          notes: "Ceiling for pay-per-use spend in a month.",
+        },
+      ];
+      return { settings: rows.map((r) => ({ editable: false, ...r })) };
+    },
+
+    /**
      * With auto-scope on, a stream parked only for a scope change gets the paths it asked
      * for (an attempt's scope-gap paths, or paths a scope-gap review names) and goes back
      * to work: a review park through allowFixup, an attempt park through resume. Broad,

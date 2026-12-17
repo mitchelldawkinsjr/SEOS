@@ -10,6 +10,7 @@ import { OnboardingPage } from "./pages/Onboarding";
 import { EpicsPage } from "./pages/Epics";
 import { RuntimePage } from "./pages/Runtime";
 import { PlaneIntegrationPage } from "./pages/PlaneIntegration";
+import { SettingsPage } from "./pages/Settings";
 
 export function App() {
   return (
@@ -26,6 +27,7 @@ export function App() {
           <Route path="inbox" element={<InboxPage />} />
           <Route path="approvals" element={<ApprovalsPage />} />
           <Route path="integrations/plane" element={<PlaneIntegrationPage />} />
+          <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
