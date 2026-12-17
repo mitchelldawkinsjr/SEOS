@@ -112,7 +112,7 @@ test("oauth: full sign-in, token works on /mcp, refresh rotates, static token st
     assert.equal(t1.token_type, "Bearer");
 
     const tools = await (await mcp(base, t1.access_token)).json();
-    assert.equal(tools.result.tools.length, 5);
+    assert.equal(tools.result.tools.length, 6);
 
     // The code is single use.
     const again = await exchange(base, { grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id, code_verifier: verifier });
