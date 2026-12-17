@@ -82,7 +82,7 @@ export function createScheduler({
           .map((w) => w.id)
       );
       const ranked = rankReadyWorkstreams(eligible, {
-        maxConcurrent: store.policy?.maxConcurrentWorkstreams || maxConcurrent,
+        maxConcurrent: store.maxConcurrentWorkstreams?.() || store.policy?.maxConcurrentWorkstreams || maxConcurrent,
         routeSignals: { ...routeSignals, ...(tickSignals || {}) },
         firstIds,
       });

@@ -177,6 +177,13 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           : { value: raw === "1", source: "owner" };
       };
       const fallbackTo = (v) => String(v).toLowerCase().trim() || "off";
+      // An owner change from the Command Center wins over the environment and policy file.
+      const owned = (key, row) => {
+        const o = this.getSettingOverride(key);
+        const spec = EDITABLE_SETTINGS[key];
+        const base = spec ? { ...row, editable: true, choices: spec.values || null, min: spec.min, max: spec.max } : row;
+        return o ? { ...base, value: o.value, source: "owner", changedBy: o.actor, changedAt: o.at } : base;
+      };
       const rows = [
         {
           key: "maxConcurrentWorkstreams",
@@ -184,7 +191,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           label: "Streams at once",
           value: policy.maxConcurrentWorkstreams ?? 3,
           source: "policy",
-          notes: "How many streams can run at the same time. Set in the policy file; changing it needs a redeploy.",
+          notes: "How many streams can run at the same time. The scheduler uses a change on its next tick.",
         },
         {
           key: "schedulerAuto",
@@ -259,7 +266,75 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           notes: "Ceiling for pay-per-use spend in a month.",
         },
       ];
-      return { settings: rows.map((r) => ({ editable: false, ...r })) };
+      return {
+        settings: rows.map((r) => {
+          const row = { editable: false, ...r };
+          return EDITABLE_SETTINGS[row.key] ? owned(row.key, row) : row;
+        }),
+      };
+    },
+
+    /** The stream cap the scheduler uses: the owner's change, else the policy file, else 3. */
+    maxConcurrentWorkstreams() {
+      const o = this.getSettingOverride("maxConcurrentWorkstreams");
+      return Number(o?.value) || policy.maxConcurrentWorkstreams || 3;
+    },
+
+    getSettingOverride(key) {
+      const raw = this.getMeta(`setting:${key}`);
+      const v = raw ? parseJson(raw, null) : null;
+      return v && v.value !== undefined && v.value !== null ? v : null;
+    },
+
+    /**
+     * Owner change to an editable setting. `value: null` goes back to the default.
+     * Settings the scheduler reads from the environment are applied to `env` too, so the
+     * running control plane uses them at once; applySettingOverrides re-applies them on boot.
+     */
+    setSetting(key, value, { actor = "owner", env = process.env } = {}) {
+      assertOwnerOnly(actor, "change settings");
+      if (key === "autoMerge" || key === "autoScope") {
+        // These have their own endpoints, which also sweep what is already waiting.
+        throw Object.assign(new Error(`${key} has its own switch: /v1/settings/${key === "autoMerge" ? "auto-merge" : "auto-scope"}`), { status: 400, code: "E_SETTING" });
+      }
+      const spec = EDITABLE_SETTINGS[key];
+      if (!spec) throw Object.assign(new Error(`${key} can't be changed here`), { status: 400, code: "E_SETTING" });
+      let next = value;
+      if (next !== null) {
+        if (spec.type === "int") {
+          next = Number(next);
+          if (!Number.isInteger(next) || next < spec.min || next > spec.max) {
+            throw Object.assign(new Error(`${key} must be a whole number from ${spec.min} to ${spec.max}`), { status: 400, code: "E_SETTING" });
+          }
+        } else if (spec.type === "bool") {
+          if (typeof next !== "boolean") throw Object.assign(new Error(`${key} must be true or false`), { status: 400, code: "E_SETTING" });
+        } else if (spec.type === "enum") {
+          next = String(next).toLowerCase().trim();
+          if (!spec.values.includes(next)) {
+            throw Object.assign(new Error(`${key} must be one of ${spec.values.join(", ")}`), { status: 400, code: "E_SETTING" });
+          }
+        }
+      }
+      if (next === null) {
+        db.prepare("DELETE FROM meta WHERE key = ?").run(`setting:${key}`);
+      } else {
+        this.setMeta(`setting:${key}`, JSON.stringify({ value: next, actor, at: now() }));
+      }
+      if (spec.envKey) applyEnvSetting(env, spec, next);
+      return { key, value: next, actor, reset: next === null };
+    },
+
+    /** On boot: put the owner's saved changes back over the server environment. */
+    applySettingOverrides(env = process.env) {
+      const applied = [];
+      for (const [key, spec] of Object.entries(EDITABLE_SETTINGS)) {
+        if (!spec.envKey) continue;
+        const o = this.getSettingOverride(key);
+        if (!o) continue;
+        applyEnvSetting(env, spec, o.value);
+        applied.push(key);
+      }
+      return applied;
     },
 
     /**
@@ -341,6 +416,17 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      */
     listNeedsYou() {
       const items = [];
+      for (const w of this.listWorkerHeartbeats()) {
+        if (!w.claudeLogin?.needed) continue;
+        items.push({
+          id: `login:${w.id}`,
+          kind: "login",
+          workerId: w.id,
+          title: `Claude isn't logged in on ${w.meta?.hostname || w.id}`,
+          summary: `Claude launches skip this worker until you log in again. ${w.claudeLogin.message || ""}`.trim(),
+          since: w.claudeLogin.since,
+        });
+      }
       for (const e of this.listEpics().filter((x) => x.state === "awaiting_approval")) {
         items.push({ id: `plan:${e.id}`, kind: "plan", epicId: e.id, epicTitle: e.title, title: e.title, since: e.updatedAt });
       }
@@ -515,6 +601,60 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         });
         return { workstream: this.getWorkstream(ws.id) };
       });
+    },
+
+    /** Lapsed Claude login on a worker: { needed, message, since, launchId } or null. */
+    claudeLoginState(workerId) {
+      const raw = this.getMeta(`claude_login:${workerId}`);
+      const v = raw ? parseJson(raw, null) : null;
+      return v && v.needed ? v : null;
+    },
+
+    markClaudeLoginNeeded(workerId, { message = "", launchId = null } = {}) {
+      const prev = this.claudeLoginState(workerId);
+      const v = {
+        needed: true,
+        message: String(message || "").slice(0, 500),
+        since: prev?.since || now(),
+        launchId,
+      };
+      this.setMeta(`claude_login:${workerId}`, JSON.stringify(v));
+      return v;
+    },
+
+    /** Owner says the login is fixed, or a Claude launch on that worker just succeeded. */
+    clearClaudeLogin(workerId, { actor = "owner", reason = null } = {}) {
+      if (actor !== "worker") assertOwnerOnly(actor, "clear a worker's login warning");
+      const had = Boolean(this.claudeLoginState(workerId));
+      if (had) {
+        this.setMeta(`claude_login:${workerId}`, JSON.stringify({ needed: false, clearedAt: now(), actor, reason }));
+      }
+      return { workerId, cleared: had };
+    },
+
+    /**
+     * Ask a worker to open the Claude login in Terminal on its Mac. Only this fixed
+     * command kind exists; the worker runs its own configured login command.
+     */
+    requestClaudeLogin(workerId, { actor = "owner" } = {}) {
+      assertOwnerOnly(actor, "ask a worker to open the Claude login");
+      if (!this.getWorkerHeartbeat(workerId)) {
+        throw Object.assign(new Error("worker not found"), { status: 404 });
+      }
+      const command = { id: newId("cmd"), kind: "claude_login", at: now(), actor };
+      this.setMeta(`worker_command:${workerId}`, JSON.stringify(command));
+      return { workerId, command };
+    },
+
+    /** Hand a waiting command to its worker once (delivered with the heartbeat reply). */
+    takeWorkerCommand(workerId) {
+      const key = `worker_command:${workerId}`;
+      const command = parseJson(this.getMeta(key) || "null", null);
+      if (!command) return null;
+      db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+      // A login request older than 15 minutes is stale; don't pop Terminal up long after.
+      if (Date.now() - Date.parse(command.at) > 15 * 60_000) return null;
+      return command;
     },
 
     getCapabilities() {
@@ -2287,7 +2427,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      * return the workstream to ready so a later tick can retry.
      * Uncertain launches must use reconcileLaunch (no runRef) instead.
      */
-    failLaunch(correlationId, { code = "launch_failed", message = "" } = {}) {
+    failLaunch(correlationId, { code = "launch_failed", message = "", countsAsFailure = true } = {}) {
       return withTransaction(db, () => {
         const attempt = db
           .prepare("SELECT * FROM attempts WHERE correlation_id = ?")
@@ -2333,6 +2473,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const prior = db
           .prepare(
             `SELECT state FROM remote_launches WHERE workstream_id = ? AND state IN ('done','failed')
+               AND COALESCE(json_extract(result_json, '$.code'), '') <> 'auth_required'
                AND created_at > COALESCE((SELECT MAX(created_at) FROM events WHERE workstream_id = ? AND type = 'unblocked'
                  AND json_extract(payload_json, '$.actor') IS NOT NULL AND json_extract(payload_json, '$.steward') IS NULL), '')
              ORDER BY created_at DESC LIMIT ?`
@@ -2340,8 +2481,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           // An owner resume starts a fresh streak; a steward resume does not, so an agent cannot loop launches.
           .all(ws.id, ws.id, maxFailures - 1);
         const firstOk = prior.findIndex((r) => r.state !== "failed");
-        const streak = 1 + (firstOk === -1 ? prior.length : firstOk);
-        const parked = streak >= maxFailures;
+        // A launch that never reached the agent (lapsed worker login) is requeued and not counted.
+        const streak = countsAsFailure ? 1 + (firstOk === -1 ? prior.length : firstOk) : 0;
+        const parked = countsAsFailure && streak >= maxFailures;
         db.prepare(
           `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
         ).run(parked ? WorkstreamState.waiting_human : WorkstreamState.ready, ts, ws.id);
@@ -2518,6 +2660,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return rows.map((w) => ({
         ...w,
         healthy: Date.parse(w.lastSeenAt) >= cutoff,
+        claudeLogin: this.claudeLoginState(w.id),
       }));
     },
 
@@ -3136,6 +3279,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           `SELECT workstream_id AS workstreamId, COUNT(*) AS n
            FROM remote_launches
            WHERE state = 'failed' AND updated_at >= ?
+             AND COALESCE(json_extract(result_json, '$.code'), '') <> 'auth_required'
            GROUP BY workstream_id`
         )
         .all(cutoff);
@@ -3181,10 +3325,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           )
           .get(workerId);
         if (held) return serializeRemoteLaunch(held);
+        const loginLapsed = Boolean(this.claudeLoginState(workerId)?.needed);
         const row = db
           .prepare(`SELECT r.* FROM remote_launches r JOIN workstreams w ON w.id = r.workstream_id WHERE r.state = 'queued' AND w.state NOT IN ('merged','cancelled') ORDER BY r.created_at ASC`)
           .all()
-          .find((r) => repoMatches(parseJson(r.intent_json, {})?.repo, repos));
+          .find((r) => {
+            const intent = parseJson(r.intent_json, {});
+            if (!repoMatches(intent?.repo, repos)) return false;
+            // A worker whose Claude login lapsed takes no Claude launches until it is fixed.
+            return !(loginLapsed && isClaudeIntent(intent));
+          });
         if (!row) return null;
         const ts = now();
         db.prepare(
@@ -3473,7 +3623,18 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }
       }
 
-      if (result && result.ok === false) {
+      const loginWorker = workerId || row.claimed_by || null;
+      if (result && result.ok === false && String(result.code || "") === "auth_required") {
+        bind = this.failLaunch(correlationId, {
+          code: "claude_login",
+          message: `Claude isn't logged in on ${loginWorker || "the worker"}; the launch went back in the queue. ${result.message || ""}`.trim(),
+          countsAsFailure: false,
+        });
+        db.prepare(
+          `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ?`
+        ).run(JSON.stringify(result), ts, id);
+        if (loginWorker) this.markClaudeLoginNeeded(loginWorker, { message: result.message || "", launchId: row.id });
+      } else if (result && result.ok === false) {
         bind = this.failLaunch(correlationId, {
           code: result.code || "launch_failed",
           message: result.message || result.error || "remote launch failed",
@@ -3594,6 +3755,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         db.prepare(
           `UPDATE remote_launches SET state = 'done', result_json = ?, updated_at = ? WHERE id = ?`
         ).run(JSON.stringify(result), ts, id);
+        // A Claude run that got this far proves the worker's login works again.
+        if (loginWorker && isClaudeIntent(parseJson(row.intent_json, {}))) {
+          this.clearClaudeLogin(loginWorker, { actor: "worker", reason: "Claude launch succeeded" });
+        }
       }
 
       if (workerId || row.claimed_by) {
@@ -3845,6 +4010,40 @@ function dependsOn(db, a, b, seen = new Set()) {
 }
 
 /** Owner-only steps: refuse agents and stewards. */
+/**
+ * Settings the owner can change in the Command Center. Spend settings stay in the policy file.
+ * Scheduler on/off and interval need a restart, so they stay read-only too.
+ */
+const EDITABLE_SETTINGS = {
+  maxConcurrentWorkstreams: { type: "int", min: 1, max: 10 },
+  milestoneAutoApprove: { type: "bool", envKey: "SEOS_V2_MILESTONE_AUTO_APPROVE" },
+  codexFallback: { type: "enum", values: ["off", "claude", "opencode"], envKey: "SEOS_V2_CODEX_FALLBACK" },
+  reviewerFallback: { type: "enum", values: ["off", "codex", "opencode"], envKey: "SEOS_V2_REVIEWER_FALLBACK" },
+  opencodeFallback: { type: "enum", values: ["off", "codex", "claude"], envKey: "SEOS_V2_OPENCODE_FALLBACK" },
+};
+
+/** The environment's own value for each key, kept so a reset can put it back. */
+const envAsDeployed = new WeakMap();
+
+function applyEnvSetting(env, spec, value) {
+  if (!envAsDeployed.has(env)) envAsDeployed.set(env, {});
+  const saved = envAsDeployed.get(env);
+  if (!(spec.envKey in saved)) saved[spec.envKey] = env[spec.envKey];
+  if (value === null) {
+    if (saved[spec.envKey] === undefined) delete env[spec.envKey];
+    else env[spec.envKey] = saved[spec.envKey];
+    return;
+  }
+  if (spec.type === "bool") env[spec.envKey] = value ? "1" : "0";
+  else if (value === "off") delete env[spec.envKey];
+  else env[spec.envKey] = String(value);
+}
+
+/** Launch intent that runs on Claude (the same test the rate-limit path uses). */
+function isClaudeIntent(intent = {}) {
+  return intent.provider === "Claude Pro" || /sonnet|opus|claude/i.test(String(intent.label || ""));
+}
+
 function assertOwnerOnly(actor, what) {
   if (isAgentActor(actor) || isStewardActor(actor)) {
     throw Object.assign(new Error(`only the owner can ${what}`), { status: 403, code: "E08" });

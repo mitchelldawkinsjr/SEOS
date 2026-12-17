@@ -4,6 +4,7 @@ import { api, ApiError } from "../api/client";
 import type { NeedsYouItem, NeedsYouResponse } from "../api/client";
 import { DataState } from "../components/DataState";
 import { ScopeEditor } from "../components/ScopeEditor";
+import { ClaudeLoginActions } from "../components/ClaudeLoginActions";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
 
@@ -90,7 +91,9 @@ function NeedsYouRow({ item, onDone }: { item: NeedsYouItem; onDone: () => void 
       <h3 className="attn-title">{item.title}</h3>
       {item.summary ? <p className="needs-summary">{item.summary}</p> : null}
 
-      {item.kind === "scope" && item.scope && item.workstreamId ? (
+      {item.kind === "login" && item.workerId ? (
+        <ClaudeLoginActions workerId={item.workerId} onDone={onDone} />
+      ) : item.kind === "scope" && item.scope && item.workstreamId ? (
         <>
           {item.scope.heldBecause ? (
             <p className="muted">Auto-scope left this for you: {item.scope.heldBecause}</p>

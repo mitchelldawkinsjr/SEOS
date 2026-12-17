@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { api, getApiConfig } from "../api/client";
 import { useResource } from "../hooks/useResource";
+import { WorkerStrip } from "./WorkerStrip";
 import { describeRuntimePosture } from "../lib/format";
 
 type NavItem = { to: string; label: string; icon: string; end?: boolean; badge?: boolean };
@@ -135,6 +136,7 @@ export function Shell() {
             </div>
           </div>
         ) : null}
+        {posture.mock ? null : <WorkerStrip />}
       </header>
 
       <main id="main" className="main" tabIndex={-1}>
