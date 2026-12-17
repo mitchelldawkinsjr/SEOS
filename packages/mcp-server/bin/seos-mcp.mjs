@@ -4,7 +4,7 @@
  * seos-mcp --http     Streamable HTTP on SEOS_MCP_HTTP_HOST:SEOS_MCP_HTTP_PORT, path /mcp
  * Settings come from the environment; see packages/mcp-server/README.md.
  */
-import { configFromEnv, createHttpServer, createSeosMcp, serveStdio } from "../src/index.mjs";
+import { configFromEnv, createHttpServer, createOAuth, createSeosMcp, serveStdio } from "../src/index.mjs";
 
 const config = configFromEnv();
 if (!config.controlPlaneUrl) {
@@ -25,13 +25,22 @@ const mode = config.enableActions ? `actions on, as ${config.actor}` : "read-onl
 if (process.argv.includes("--http")) {
   let server;
   try {
-    server = createHttpServer(mcp.handler, { token: config.httpToken });
+    const oauth = config.oauth
+      ? createOAuth({
+          issuer: config.publicUrl,
+          ownerSecret: config.httpToken,
+          redirectHosts: config.oauthRedirectHosts,
+          storePath: config.oauthStore,
+        })
+      : null;
+    server = createHttpServer(mcp.handler, { token: config.httpToken, oauth });
   } catch (err) {
     console.error(`seos-mcp: ${err.message}`);
     process.exit(2);
   }
   server.listen(config.httpPort, config.httpHost, () => {
-    console.error(`seos-mcp: http://${config.httpHost}:${config.httpPort}/mcp (${mode})`);
+    const signIn = config.oauth ? `, OAuth sign-in at ${config.publicUrl}` : "";
+    console.error(`seos-mcp: http://${config.httpHost}:${config.httpPort}/mcp (${mode}${signIn})`);
   });
 } else {
   serveStdio(mcp.handler);
