@@ -7,6 +7,8 @@
  * keys after `usedKeys`. Pairs each implementer stream with a reviewer stream.
  */
 
+import { createHash } from "node:crypto";
+
 function scopesForRepo(repo = "") {
   if (isSeosRepo(repo)) {
     return ["docs/**", "packages/**", ".github/**"];
@@ -614,4 +616,116 @@ export function milestoneStatus(epic = {}, workstreams = [], proven = {}) {
         }
       : null,
   };
+}
+
+/**
+ * Apply owner milestone edits to an epic's objective text (the GitHub issue body).
+ * Milestones are the `## Mn — title` sections; their checklist is the `- [ ]` lines.
+ * ops (applied in order):
+ *   { op: "add", title, bullets?: string[], after?: "Mn" }   new id is one past the highest
+ *   { op: "rename", id, title }
+ *   { op: "setBullets", id, bullets: (string | { text, checked })[] }  replaces the checklist
+ *   { op: "move", id, before?: "Mn", after?: "Mn" }           moves the whole section
+ * Throws { status: 400, code: "E_MILESTONE" } on an unknown id or an empty title.
+ * Returns { objective, added: string[] }.
+ */
+export function editMilestoneText(objective = "", ops = []) {
+  let text = String(objective || "");
+  const added = [];
+  const bad = (message) => Object.assign(new Error(message), { status: 400, code: "E_MILESTONE" });
+  const cleanLine = (s) => String(s ?? "").replace(/[\r\n]+/g, " ").trim();
+  if (!Array.isArray(ops) || !ops.length) throw bad("changes must be a non-empty list");
+  if (ops.length > 20) throw bad("at most 20 changes at once");
+
+  // Sections: [start, end) of each milestone, ending at the next ##/### heading.
+  const sections = () =>
+    listMilestones(text).map((m) => {
+      const rest = text.slice(m.index);
+      const next = rest.slice(1).search(/\n#{2,3}\s+/);
+      const end = next === -1 ? text.length : m.index + 1 + next + 1; // keep the newline before the next heading with this section
+      return { ...m, start: m.index, end, level: (m.match[0].match(/^#+/) || ["##"])[0] };
+    });
+  const find = (id) => {
+    const want = String(id || "").toUpperCase();
+    const s = sections().find((x) => x.id === want);
+    if (!s) throw bad(`no milestone ${id || "(none)"}`);
+    return s;
+  };
+  const bulletLine = (b) => {
+    const item = typeof b === "string" ? { text: b, checked: false } : b || {};
+    const t = cleanLine(item.text);
+    if (!t) throw bad("a checklist line can't be empty");
+    return `- [${item.checked ? "x" : " "}] ${t}`;
+  };
+  const withNewline = (s) => (s.endsWith("\n") ? s : `${s}\n`);
+  const asBlock = (s) => s.replace(/\n*$/, "\n\n");
+
+  for (const op of ops) {
+    const kind = op?.op;
+    if (kind === "add") {
+      const title = cleanLine(op.title);
+      if (!title) throw bad("a new milestone needs a title");
+      const all = sections();
+      const nextNum = all.reduce((n, s) => Math.max(n, Number(s.id.slice(1)) || 0), -1) + 1;
+      const id = `M${nextNum}`;
+      const level = all[0]?.level || "##";
+      const block = asBlock([`${level} ${id} — ${title}`, "", ...(op.bullets || []).map(bulletLine)].join("\n"));
+      if (op.after) {
+        const s = find(op.after);
+        const head = withNewline(text.slice(0, s.end));
+        text = `${head}${head.endsWith("\n\n") ? "" : "\n"}${block}${text.slice(s.end)}`;
+      } else {
+        text = `${withNewline(text)}${text.trim() ? "\n" : ""}${block}`;
+      }
+      added.push(id);
+    } else if (kind === "rename") {
+      const title = cleanLine(op.title);
+      if (!title) throw bad("a milestone title can't be empty");
+      const s = find(op.id);
+      const headingEnd = text.indexOf("\n", s.start);
+      const lineEnd = headingEnd === -1 ? text.length : headingEnd;
+      text = `${text.slice(0, s.start)}${s.level} ${s.id} — ${title}${text.slice(lineEnd)}`;
+    } else if (kind === "setBullets") {
+      if (!Array.isArray(op.bullets)) throw bad("setBullets needs a bullets list");
+      const s = find(op.id);
+      const body = text.slice(s.start, s.end);
+      const lines = body.split("\n");
+      const first = lines.findIndex((l) => /^- \[[ xX]?\]\s+/.test(l));
+      const kept = lines.filter((l) => !/^- \[[ xX]?\]\s+/.test(l));
+      const fresh = op.bullets.map(bulletLine);
+      let at = first === -1 ? -1 : lines.slice(0, first).filter((l) => !/^- \[[ xX]?\]\s+/.test(l)).length;
+      if (at === -1) {
+        // No checklist yet: put it after the heading and any blank line under it.
+        at = 1;
+        while (at < kept.length && kept[at].trim() === "") at += 1;
+      }
+      kept.splice(at, 0, ...fresh);
+      text = `${text.slice(0, s.start)}${kept.join("\n")}${text.slice(s.end)}`;
+    } else if (kind === "move") {
+      const s = find(op.id);
+      const anchorId = op.before || op.after;
+      if (!anchorId) throw bad("move needs before or after");
+      if (String(anchorId).toUpperCase() === s.id) throw bad("a milestone can't move next to itself");
+      find(anchorId);
+      const block = asBlock(text.slice(s.start, s.end));
+      text = text.slice(0, s.start) + text.slice(s.end);
+      const anchor = find(anchorId);
+      const at = op.before ? anchor.start : anchor.end;
+      const head = text.slice(0, at);
+      text = `${head}${head && !head.endsWith("\n") ? "\n" : ""}${block}${text.slice(at)}`;
+    } else {
+      throw bad(`unknown change "${kind}"; use add, rename, setBullets or move`);
+    }
+  }
+  // Inserted blocks end with a blank line; don't leave extra ones at the very end.
+  text = text.replace(/\n{2,}$/, "\n");
+  return { objective: text, added };
+}
+
+/** Short fingerprint of an epic's milestones, to pin an edit to what the person saw. */
+export function milestonesDigest(objective = "") {
+  const basis = describeMilestones(objective)
+    .map((m) => `${m.id}|${m.title}|${m.bullets.map((b) => `${b.checked ? 1 : 0}${b.text}`).join("¦")}`)
+    .join("\n");
+  return createHash("sha256").update(basis).digest("hex").slice(0, 16);
 }

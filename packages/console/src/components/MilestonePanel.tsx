@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Milestone, type MilestonesResponse, type PlanStream } from "../api/client";
 import { DataState } from "./DataState";
+import { MilestoneEditor } from "./MilestoneEditor";
 import { useResource } from "../hooks/useResource";
 
 const STATUS_LABEL: Record<Milestone["status"], string> = {
@@ -36,6 +37,7 @@ export function MilestonePanel({ epicId, onChanged }: { epicId: string; onChange
   const [open, setOpen] = useState<string | null>(null);
   const [scopes, setScopes] = useState<Record<string, string>>({});
   const [deps, setDeps] = useState("");
+  const [editing, setEditing] = useState(false);
 
   const data: MilestonesResponse | undefined =
     ms.state.status === "success" ? ms.state.data : undefined;
@@ -134,8 +136,17 @@ export function MilestonePanel({ epicId, onChanged }: { epicId: string; onChange
           </p>
         </div>
         <div className="hero-actions">
-          <button type="button" className="btn btn-secondary" onClick={refresh} disabled={busy !== null}>
+          <button type="button" className="btn btn-secondary" onClick={refresh} disabled={busy !== null || editing}>
             {busy === "refresh" ? "Refreshing…" : "Refresh from issue"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            aria-expanded={editing}
+            onClick={() => setEditing(!editing)}
+            disabled={busy !== null || !data}
+          >
+            {editing ? "Close editor" : "Change milestones"}
           </button>
         </div>
       </div>
@@ -144,6 +155,22 @@ export function MilestonePanel({ epicId, onChanged }: { epicId: string; onChange
       <DataState state={ms.state} onRetry={ms.reload}>
         {(d) => (
           <>
+            {editing ? (
+              <MilestoneEditor
+                key={d.digest || "ms"}
+                epicId={epicId}
+                milestones={d.milestones}
+                digest={d.digest}
+                nextPicked={d.nextPicked}
+                onCancel={() => setEditing(false)}
+                onSaved={(msg) => {
+                  setEditing(false);
+                  setNote(msg);
+                  void ms.reload();
+                  onChanged();
+                }}
+              />
+            ) : null}
             <table className="data-table">
               <thead>
                 <tr>
@@ -158,6 +185,7 @@ export function MilestonePanel({ epicId, onChanged }: { epicId: string; onChange
                   <MilestoneRow
                     key={m.id}
                     m={m}
+                    picked={d.nextPicked === m.id}
                     open={open === m.id}
                     onToggle={() => setOpen(open === m.id ? null : m.id)}
                     canPlan={!d.draft && (m.status === "not_started")}
@@ -246,6 +274,7 @@ export function MilestonePanel({ epicId, onChanged }: { epicId: string; onChange
 
 function MilestoneRow({
   m,
+  picked,
   open,
   onToggle,
   canPlan,
@@ -253,6 +282,7 @@ function MilestoneRow({
   onPlan,
 }: {
   m: Milestone;
+  picked: boolean;
   open: boolean;
   onToggle: () => void;
   canPlan: boolean;
@@ -266,7 +296,11 @@ function MilestoneRow({
           <button type="button" className="linkish" aria-expanded={open} onClick={onToggle}>
             <span className="mono">{m.id}</span> {m.title}
           </button>
-          {m.next ? <span className="pill pill-amber tight"> next</span> : null}
+          {picked ? (
+            <span className="pill pill-amber tight"> picked next</span>
+          ) : m.next ? (
+            <span className="pill pill-amber tight"> next</span>
+          ) : null}
         </td>
         <td>
           <span className={STATUS_PILL[m.status]}>{STATUS_LABEL[m.status]}</span>

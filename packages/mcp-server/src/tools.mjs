@@ -161,7 +161,64 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
         return { count: items.length, items };
       },
     },
+    {
+      name: "seos_get_milestones",
+      title: "Epic milestones and the plan waiting for approval",
+      description:
+        "An epic's milestones (Mn sections of its GitHub issue) with their status and checklist, the milestone picked to plan next, the drafted plan waiting for approval if any, and whether the owner has turned on agent approvals.",
+      inputSchema: {
+        type: "object",
+        properties: { epicId: { type: "string", description: "The epic's id (see seos_overview)." } },
+        required: ["epicId"],
+        additionalProperties: false,
+      },
+      annotations: read,
+      async handler(input = {}) {
+        if (!input.epicId) throw new ToolError("epicId is required");
+        const [ms, agentApprovals] = await Promise.all([client.getMilestones(input.epicId), agentApprovalsOn()]);
+        return { ...milestoneView(ms), agentApprovals };
+      },
+    },
   ];
+
+  async function agentApprovalsOn() {
+    try {
+      const row = (await client.getSettings()).find((r) => r.key === "agentApprovals");
+      return row ? Boolean(row.value) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function milestoneView(ms = {}) {
+    const draft = ms.draft
+      ? {
+          milestone: ms.draft.milestone,
+          revision: ms.draft.revision,
+          digest: ms.draft.digest,
+          workstreams: (ms.draft.plan?.workstreams || []).map((w) => ({
+            key: w.key,
+            role: w.role,
+            title: w.title || null,
+            scopeGlobs: w.scopeGlobs || [],
+          })),
+          dependencies: (ms.draft.plan?.dependencies || []).map((d) => `${d.from} > ${d.to}`),
+        }
+      : null;
+    return {
+      epicId: ms.epicId,
+      digest: ms.digest || null,
+      nextPicked: ms.nextPicked || null,
+      milestones: (ms.milestones || []).map((m) => ({
+        id: m.id,
+        title: m.title,
+        status: m.status,
+        next: Boolean(m.next),
+        checklist: (m.bullets || []).map((b) => `${b.checked ? "[x]" : "[ ]"} ${b.text}`),
+      })),
+      draft,
+    };
+  }
 
   if (!enableActions) return tools;
 
@@ -302,6 +359,160 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
       },
       call: (ws, body) => client.widenScope(ws.id, body),
     })
+  );
+
+  // Plan item 9, option A: approve a plan or change milestones in the owner's name. The control
+  // plane allows it only for a configured steward, with the owner's Agent approvals switch on,
+  // pinned to the plan digest or milestones digest the person was shown.
+  const epicIdRequired = { type: "string", description: "The epic's id (see seos_overview)." };
+  const forOwner = "Acts in the owner's name, recorded as owner via MCP. The owner must have Agent approvals on in Settings.";
+
+  function epicToken(parts) {
+    return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
+  }
+
+  async function requireAgentApprovals() {
+    const on = await agentApprovalsOn();
+    if (on === false) {
+      throw new ToolError("Agent approvals are off. The owner can turn them on in the Command Center's Settings page; until then they approve in the Command Center.");
+    }
+  }
+
+  tools.push(
+    {
+      name: "seos_approve_plan",
+      title: "Approve an epic's drafted plan",
+      description: `Approve the plan waiting for approval on an epic, so its streams can start. ${forOwner} Two steps: preview (shows the plan), then confirm after the person says yes to that exact plan.`,
+      inputSchema: {
+        type: "object",
+        properties: { epicId: epicIdRequired, reason: reasonProp, confirm: confirmProp },
+        required: ["epicId", "reason"],
+        additionalProperties: false,
+      },
+      annotations: act,
+      async handler(input = {}) {
+        const reason = String(input.reason || "").trim();
+        if (reason.length < 3) throw new ToolError("reason is required");
+        if (!input.epicId) throw new ToolError("epicId is required");
+        await requireAgentApprovals();
+        const view = milestoneView(await client.getMilestones(input.epicId));
+        if (!view.draft) throw new ToolError("No plan is waiting for approval on this epic.");
+        const token = epicToken(["seos_approve_plan", input.epicId, view.draft.digest, reason]);
+        if (!input.confirm) {
+          return {
+            preview: true,
+            action: "seos_approve_plan",
+            actor,
+            actingFor: "owner",
+            epicId: input.epicId,
+            plan: view.draft,
+            change: `Approve the ${view.draft.milestone || "drafted"} plan (${view.draft.workstreams.length} streams). Its streams become ready to run.`,
+            reason,
+            confirmToken: token,
+            next: "Show this plan to the person. Call again with the same arguments and confirm set to confirmToken only after they say yes.",
+          };
+        }
+        if (input.confirm !== token) {
+          throw new ToolError("The plan changed since the preview, or the arguments differ. Preview again before confirming.");
+        }
+        await client.approvePlan(input.epicId, { digest: view.draft.digest, actor, onBehalfOf: "owner", reason });
+        const after = milestoneView(await client.getMilestones(input.epicId));
+        return {
+          done: true,
+          action: "seos_approve_plan",
+          actor,
+          approvedBy: `owner via MCP (${actor})`,
+          epicId: input.epicId,
+          approvedDigest: view.draft.digest,
+          milestones: after.milestones,
+        };
+      },
+    },
+    {
+      name: "seos_edit_milestones",
+      title: "Change an epic's milestones",
+      description: `Add, rename or reorder an epic's milestones, rewrite a milestone's checklist, or pick which milestone the next plan is built from. Changes are written to the epic's GitHub issue. Milestones that have started keep their checklist and place. ${forOwner} Two steps: preview (before and after), then confirm after the person says yes.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          epicId: epicIdRequired,
+          changes: {
+            type: "array",
+            maxItems: 20,
+            description: "Applied in order. Leave empty to only pick the next milestone.",
+            items: {
+              type: "object",
+              properties: {
+                op: { type: "string", enum: ["add", "rename", "setBullets", "move"] },
+                id: { type: "string", description: "Milestone id, e.g. M2 (not for add)." },
+                title: { type: "string", description: "For add and rename." },
+                bullets: { type: "array", items: { type: "string" }, maxItems: 30, description: "Checklist lines, for add and setBullets." },
+                before: { type: "string", description: "For move: put it before this milestone." },
+                after: { type: "string", description: "For move or add: put it after this milestone." },
+              },
+              required: ["op"],
+              additionalProperties: false,
+            },
+          },
+          next: { type: ["string", "null"], description: "Milestone id the next plan is built from, or null to clear the pick." },
+          reason: reasonProp,
+          confirm: confirmProp,
+        },
+        required: ["epicId", "reason"],
+        additionalProperties: false,
+      },
+      annotations: act,
+      async handler(input = {}) {
+        const reason = String(input.reason || "").trim();
+        if (reason.length < 3) throw new ToolError("reason is required");
+        if (!input.epicId) throw new ToolError("epicId is required");
+        const changes = Array.isArray(input.changes) ? input.changes : [];
+        if (!changes.length && input.next === undefined) throw new ToolError("give changes, next, or both");
+        await requireAgentApprovals();
+        const current = await client.getMilestones(input.epicId);
+        const body = {
+          changes,
+          ...(input.next !== undefined ? { next: input.next } : {}),
+          expectedDigest: current.digest,
+          actor,
+          onBehalfOf: "owner",
+          reason,
+        };
+        const token = epicToken(["seos_edit_milestones", input.epicId, current.digest, changes, input.next ?? "(keep)", reason]);
+        const list = (ms) => (ms || []).map((m) => `${m.id} — ${m.title}${m.bullets?.length ? ` (${m.bullets.length} items)` : ""}`);
+        if (!input.confirm) {
+          const dry = await client.editMilestones(input.epicId, { ...body, dryRun: true });
+          return {
+            preview: true,
+            action: "seos_edit_milestones",
+            actor,
+            actingFor: "owner",
+            epicId: input.epicId,
+            before: list(dry.before),
+            after: list(dry.after),
+            checklists: Object.fromEntries((dry.after || []).map((m) => [m.id, (m.bullets || []).map((b) => `${b.checked ? "[x]" : "[ ]"} ${b.text}`)])),
+            nextToPlan: dry.next || null,
+            reason,
+            confirmToken: token,
+            next: "Show the before and after to the person. Call again with the same arguments and confirm set to confirmToken only after they say yes.",
+          };
+        }
+        if (input.confirm !== token) {
+          throw new ToolError("The milestones changed since the preview, or the arguments differ. Preview again before confirming.");
+        }
+        const saved = await client.editMilestones(input.epicId, body);
+        return {
+          done: true,
+          action: "seos_edit_milestones",
+          actor,
+          changedBy: saved.recordedBy || `owner via MCP (${actor})`,
+          epicId: input.epicId,
+          issueUpdated: Boolean(saved.issueUpdated),
+          milestones: list(saved.milestones),
+          nextToPlan: saved.nextPicked || null,
+        };
+      },
+    }
   );
 
   return tools;

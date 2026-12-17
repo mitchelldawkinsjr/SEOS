@@ -18,7 +18,7 @@ import {
 import { reviewAttempt } from "@seos/validation";
 import { modelMatrixSettings, validateModelMatrixOverrides } from "@seos/core/scheduler";
 import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
-import { milestoneStatus, unacceptedCriteria } from "./seed-plan.mjs";
+import { describeMilestones, editMilestoneText, milestonesDigest, milestoneStatus, unacceptedCriteria } from "./seed-plan.mjs";
 import { computeIntelligence } from "./intelligence.mjs";
 import { checkPlan, MAX_PROSE_RULES } from "./learning.mjs";
 
@@ -227,6 +227,15 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           label: "Milestone auto-approve",
           ...fromEnv("SEOS_V2_MILESTONE_AUTO_APPROVE", false, (v) => v === "1"),
           notes: "When on, each new milestone plan is approved without you.",
+        },
+        {
+          key: "agentApprovals",
+          group: "Approvals",
+          label: "Agent approvals in your name",
+          value: false,
+          source: "default",
+          notes:
+            "When on, a steward agent can approve a plan or change milestones in your name, after you say yes to it. Each one is pinned to what you saw and recorded as owner via MCP.",
         },
         {
           key: "codexFallback",
@@ -979,10 +988,140 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       });
     },
 
-    approvePlan(epicId, { digest, actor = "owner", authorized = true } = {}) {
+    /**
+     * A steward agent acting in the owner's name (plan item 9, option A). Allowed only when the
+     * call says so, the agent is a configured steward and the owner's Agent approvals switch is
+     * on. Returns what to record as the actor. Agents acting as themselves still get E08.
+     */
+    actingForOwner(actor, onBehalfOf, what) {
+      const e08 = (message) => Object.assign(new Error(message), { status: 403, code: "E08" });
+      if (onBehalfOf !== "owner") throw e08(`agents can't ${what}; only the owner can`);
+      if (!isStewardActor(actor)) throw e08(`only a configured steward can ${what} in the owner's name`);
+      if (!this.getSettingOverride("agentApprovals")?.value) {
+        throw e08(`Agent approvals are off. The owner can turn them on in Settings to let a steward ${what} in their name.`);
+      }
+      return `owner via MCP (${String(actor).trim().toLowerCase()})`;
+    },
+
+    /** The milestone the owner picked to plan next, if any. Cleared once a plan for it is approved. */
+    getNextMilestone(epicId) {
+      return this.getMeta(`next_milestone:${epicId}`) || null;
+    },
+
+    /**
+     * Check a milestone edit and work out the result, without saving. Owner, or a steward in
+     * the owner's name (which must pin expectedDigest). Running or finished milestones keep their
+     * checklist and place; only their title can change.
+     */
+    planMilestoneEdit(epicId, { changes = [], next, expectedDigest = null, actor = "owner", onBehalfOf = null, objective } = {}) {
+      const epic = this.getEpic(epicId);
+      if (!epic) throw Object.assign(new Error("epic not found"), { status: 404 });
+      const bad = (message, status = 400, code = "E_MILESTONE") => Object.assign(new Error(message), { status, code });
+      let recordedBy = actor;
+      if (isAgentActor(actor)) {
+        recordedBy = this.actingForOwner(actor, onBehalfOf, "change milestones");
+        if (!expectedDigest) throw bad("a change in the owner's name must name the milestones digest it was shown", 400, "E_DIGEST");
+      }
+      const base = typeof objective === "string" ? objective : epic.objective || "";
+      const digest = milestonesDigest(base);
+      if (expectedDigest && expectedDigest !== digest) {
+        throw bad("The milestones changed since they were shown. Look again before changing them.", 409, "E_STALE");
+      }
+      const status = milestoneStatus(epic, this.listWorkstreams({ epicId }), this.provenCriteria(epicId)).milestones;
+      const started = new Map(status.map((m) => [m.id, !["not_started", "draft"].includes(m.status) ? m.status : null]));
+      const up = (id) => String(id || "").toUpperCase();
+      for (const c of Array.isArray(changes) ? changes : []) {
+        if (c?.op === "setBullets" && started.get(up(c.id))) {
+          throw bad(`${up(c.id)} is ${started.get(up(c.id))}; its checklist can't change now`, 409);
+        }
+        if (c?.op === "move" && started.get(up(c.id))) {
+          throw bad(`${up(c.id)} is ${started.get(up(c.id))}; only milestones that haven't started can move`, 409);
+        }
+        const anchorAt = c?.op === "add" && c.after ? status.findIndex((m) => m.id === up(c.after)) : -1;
+        if (anchorAt !== -1) {
+          const later = status.slice(anchorAt + 1);
+          const blocked = later.find((m) => started.get(m.id));
+          if (blocked) throw bad(`a new milestone can't go before ${blocked.id}, which is ${started.get(blocked.id)}`, 409);
+        }
+      }
+      if (!(Array.isArray(changes) && changes.length) && next === undefined) throw bad("nothing to change");
+      const result = Array.isArray(changes) && changes.length ? editMilestoneText(base, changes) : { objective: base, added: [] };
+      // A moved milestone can sit next to a started one, but never ahead of one it was behind.
+      const order = (text) => describeMilestones(text).map((m) => m.id);
+      const was = order(base);
+      const now = order(result.objective);
+      for (const c of Array.isArray(changes) ? changes : []) {
+        if (c?.op !== "move") continue;
+        const id = up(c.id);
+        const passed = was.slice(0, was.indexOf(id)).find((s) => started.get(s) && now.indexOf(s) > now.indexOf(id));
+        if (passed) throw bad(`${id} can't move ahead of ${passed}, which is ${started.get(passed)}`, 409);
+      }
+      let nextPick = this.getNextMilestone(epicId);
+      if (next !== undefined) {
+        if (next === null || next === "") nextPick = null;
+        else {
+          const want = up(next);
+          const after = describeMilestones(result.objective);
+          if (!after.some((m) => m.id === want)) throw bad(`no milestone ${want}`);
+          if (started.get(want) === "done") throw bad(`${want} is done; pick one that isn't`, 409);
+          // Plans still go in milestone order, so everything before the pick must be done.
+          const before = after.slice(0, after.findIndex((m) => m.id === want));
+          const open = before.find((m) => started.get(m.id) !== "done" && !(m.bullets.length && m.bullets.every((b) => b.checked)));
+          if (open) throw bad(`${open.id} comes before ${want} and isn't done; move ${want} ahead of it first`, 409);
+          nextPick = want;
+        }
+      }
+      return {
+        epicId,
+        digest,
+        recordedBy,
+        before: describeMilestones(base),
+        after: describeMilestones(result.objective),
+        added: result.added,
+        next: nextPick,
+        objective: result.objective,
+        changed: result.objective !== base,
+      };
+    },
+
+    /** Save a checked milestone edit (see planMilestoneEdit) and record who made it. */
+    saveMilestoneEdit(epicId, { objective, next, recordedBy, reason = null, changes = [] }) {
       return withTransaction(db, () => {
-        if (!authorized || actor === "agent" || actor.startsWith("agent:")) {
-          throw Object.assign(new Error("unauthorized approval"), { status: 403 });
+        const row = db.prepare("SELECT objective FROM epics WHERE id = ?").get(epicId);
+        if (!row) throw Object.assign(new Error("epic not found"), { status: 404 });
+        if (typeof objective === "string" && objective !== row.objective) {
+          db.prepare("UPDATE epics SET objective = ?, updated_at = ? WHERE id = ?").run(objective, now(), epicId);
+        }
+        if (next) this.setMeta(`next_milestone:${epicId}`, next);
+        else db.prepare("DELETE FROM meta WHERE key = ?").run(`next_milestone:${epicId}`);
+        const ops = (changes || []).map((c) => `${c.op} ${c.id || c.title || ""}`.trim());
+        appendEvent({
+          orgId,
+          epicId,
+          type: "milestones_edited",
+          payload: {
+            summary: `Milestones changed by ${recordedBy}${ops.length ? `: ${ops.join(", ")}` : ""}${next ? `; next to plan: ${next}` : ""}`,
+            actor: recordedBy,
+            changes: changes || [],
+            next: next || null,
+            reason,
+          },
+        });
+        return this.getEpic(epicId);
+      });
+    },
+
+    approvePlan(epicId, { digest, actor = "owner", authorized = true, onBehalfOf = null, reason = null } = {}) {
+      return withTransaction(db, () => {
+        if (!authorized) throw Object.assign(new Error("unauthorized approval"), { status: 403 });
+        // Agents can't approve as themselves. A steward may approve in the owner's name only
+        // with the owner's switch on and the exact digest the owner saw (option A, plan item 9).
+        let approvedBy = actor;
+        if (isAgentActor(actor)) {
+          approvedBy = this.actingForOwner(actor, onBehalfOf, "approve plans");
+          if (!digest) {
+            throw Object.assign(new Error("an approval in the owner's name must name the plan digest"), { status: 400, code: "E_DIGEST" });
+          }
         }
         const plan = db
           .prepare(
@@ -1000,7 +1139,11 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const ts = now();
         db.prepare(
           `UPDATE plan_revisions SET approved = 1, approved_by = ?, approved_at = ? WHERE id = ?`
-        ).run(actor, ts, plan.id);
+        ).run(approvedBy, ts, plan.id);
+        const planned = parseJson(plan.plan_json, {})?.seed?.milestone;
+        if (planned && this.getNextMilestone(epicId) === planned) {
+          db.prepare("DELETE FROM meta WHERE key = ?").run(`next_milestone:${epicId}`);
+        }
         db.prepare(`UPDATE epics SET state = ?, updated_at = ? WHERE id = ?`).run(
           EpicState.active,
           ts,
@@ -1029,9 +1172,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           epicId,
           type: "decision_approved",
           payload: {
-            summary: `Plan digest ${plan.digest.slice(0, 12)} approved`,
+            summary: `Plan digest ${plan.digest.slice(0, 12)} approved${approvedBy !== actor ? " (owner via MCP)" : ""}`,
             digest: plan.digest,
-            actor,
+            actor: approvedBy,
+            ...(approvedBy !== actor ? { agent: actor, reason: reason || null } : {}),
           },
         });
         enqueueOutbox(
@@ -4016,6 +4160,7 @@ function dependsOn(db, a, b, seen = new Set()) {
  */
 const EDITABLE_SETTINGS = {
   maxConcurrentWorkstreams: { type: "int", min: 1, max: 10 },
+  agentApprovals: { type: "bool" },
   milestoneAutoApprove: { type: "bool", envKey: "SEOS_V2_MILESTONE_AUTO_APPROVE" },
   codexFallback: { type: "enum", values: ["off", "claude", "opencode"], envKey: "SEOS_V2_CODEX_FALLBACK" },
   reviewerFallback: { type: "enum", values: ["off", "codex", "opencode"], envKey: "SEOS_V2_REVIEWER_FALLBACK" },

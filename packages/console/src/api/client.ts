@@ -180,6 +180,10 @@ export type Milestone = {
 export type MilestonesResponse = {
   epicId: string;
   autoApprove: boolean;
+  /** Digest of the milestone sections; send it back as expectedDigest when editing. */
+  digest?: string;
+  /** Milestone picked to plan next, if the owner picked one. */
+  nextPicked?: string | null;
   milestones: Milestone[];
   draft: {
     milestone: string | null;
@@ -191,6 +195,20 @@ export type MilestonesResponse = {
       [k: string]: unknown;
     };
   } | null;
+};
+
+export type MilestoneChange =
+  | { op: "add"; title: string; bullets?: string[]; after?: string }
+  | { op: "rename"; id: string; title: string }
+  | { op: "setBullets"; id: string; bullets: { text: string; checked: boolean }[] }
+  | { op: "move"; id: string; before?: string; after?: string };
+export type MilestoneEditPreview = {
+  epicId: string;
+  digest: string;
+  before: { id: string; title: string; bullets: { text: string; checked: boolean }[] }[];
+  after: { id: string; title: string; bullets: { text: string; checked: boolean }[] }[];
+  next: string | null;
+  recordedBy: string;
 };
 
 export type PlaneCounts = { created: number; updated: number; unchanged: number; skipped: number; failed: number };
@@ -414,6 +432,16 @@ export const api = {
   },
   getMilestones: async (id: string) => {
     const res = await request<MilestonesResponse>(`/v1/epics/${encodeURIComponent(id)}/milestones`);
+    return { data: res.data, fetchedAt: res.fetchedAt };
+  },
+  editMilestones: async (
+    id: string,
+    body: { changes: MilestoneChange[]; next?: string | null; expectedDigest?: string; dryRun?: boolean; reason?: string },
+  ) => {
+    const res = await request<MilestonesResponse & MilestoneEditPreview & { dryRun?: boolean; issueUpdated?: boolean }>(
+      `/v1/epics/${encodeURIComponent(id)}/milestones`,
+      { method: "POST", body: JSON.stringify({ actor: "owner", ...body }) },
+    );
     return { data: res.data, fetchedAt: res.fetchedAt };
   },
   approveEpic: async (id: string, body: { digest?: string; actor?: string } = {}) => {
