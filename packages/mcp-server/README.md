@@ -15,6 +15,7 @@ Read-only (always on):
 | `seos_get_workstream` | One stream (id or key) with its recent events. |
 | `seos_find_stuck` | Parked (`waiting_human`, with the park reason), failed, `recovery_required`, `waiting_quota`, and frozen streams (active but silent for `staleMinutes`, default 120). Each has a suggested next step. |
 | `seos_find_needs_review` | Implementers whose last review asked for changes, that finished a fixup since, with no newer review and no reviewer queued or running. Suggests the reviewer to re-run. |
+| `seos_get_milestones` | An epic's milestones with status and checklist, the milestone picked to plan next, the drafted plan waiting for approval, and whether Agent approvals is on. |
 
 Actions (only with `SEOS_MCP_ENABLE_ACTIONS=1`):
 
@@ -24,6 +25,8 @@ Actions (only with `SEOS_MCP_ENABLE_ACTIONS=1`):
 | `seos_allow_fixup` | `POST /v1/workstreams/:id/allow-fixup` |
 | `seos_rerun` | `POST /v1/workstreams/:id/rerun` |
 | `seos_widen_scope` | `POST /v1/workstreams/:id/scope` (add-only globs) |
+| `seos_approve_plan` | `POST /v1/epics/:id/approve`, in the owner's name (see below) |
+| `seos_edit_milestones` | `POST /v1/epics/:id/milestones`, in the owner's name (see below) |
 
 Every action:
 
@@ -31,7 +34,19 @@ Every action:
 - runs in two calls: the first returns a preview and a `confirmToken`, the second (same arguments plus `confirm`) does it. The token is a digest of the stream's id, state, version and the arguments, so it fails if anything changed in between. The client is told to show the preview and confirm only after the person says yes;
 - acts as `SEOS_MCP_ACTOR` (default `agent:steward`), which must be an `agent:` name. The control plane allows it only if that name is in `SEOS_V2_STEWARD_ACTORS` (see [docs/SETUP-V2.md](../../docs/SETUP-V2.md#steward-agent-optional)), so the steward rules (no resuming owner pauses, fixup cap, scope locks) still apply.
 
-Merging, approving plans, pausing, cancelling, routing and deploys are not exposed.
+### Approving plans and changing milestones in the owner's name
+
+`seos_approve_plan` and `seos_edit_milestones` are owner decisions. The agent can make them only for the owner, after the person says yes to the preview, and only when all of these hold:
+
+- the owner has turned on **Agent approvals in your name** on the Command Center's Settings page (off by default, and only the owner can switch it);
+- `SEOS_MCP_ACTOR` is listed in `SEOS_V2_STEWARD_ACTORS`;
+- the confirm call carries the digest it previewed (the drafted plan's digest, or the milestones' digest), so a plan or milestone list that changed in between is refused with `E_STALE`.
+
+The control plane records the approval or edit as `owner via MCP (agent:steward)`, with the reason, so the timeline shows who acted and why. An agent still can't approve as itself.
+
+`seos_edit_milestones` takes ops applied in order: `add` (title, bullets, `after`), `rename`, `setBullets` and `move` (`before` or `after`), plus `next` to pick the milestone the next plan is built from (`null` clears the pick). The change is written to the epic's GitHub issue, where milestones live. Milestones that have started keep their checklist and place; renaming them is allowed. The next pick must come after every unfinished milestone, so move it ahead first.
+
+Merging, pausing, cancelling, routing and deploys are not exposed.
 
 ## Settings
 
@@ -84,4 +99,4 @@ Only SHA-256 hashes of tokens are kept, in `SEOS_MCP_OAUTH_STORE` if set. The st
 node --test packages/mcp-server/test/*.test.mjs
 ```
 
-The tests run against a fake control plane (`test/fake-control-plane.mjs`) that mirrors the `/v1` routes and the steward rule.
+The tests run against a fake control plane (`test/fake-control-plane.mjs`) that mirrors the `/v1` routes, the steward rule and the Agent approvals switch.

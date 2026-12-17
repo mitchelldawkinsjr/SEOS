@@ -62,5 +62,9 @@ export function createControlPlaneClient({ baseUrl, token, fetchImpl = globalThi
     allowFixup: (id, body) => request("POST", `/v1/workstreams/${enc(id)}/allow-fixup`, body),
     rerun: (id, body) => request("POST", `/v1/workstreams/${enc(id)}/rerun`, body),
     widenScope: (id, body) => request("POST", `/v1/workstreams/${enc(id)}/scope`, body),
+    getMilestones: (epicId) => request("GET", `/v1/epics/${enc(epicId)}/milestones`),
+    getSettings: async () => (await request("GET", "/v1/settings")).settings || [],
+    approvePlan: (epicId, body) => request("POST", `/v1/epics/${enc(epicId)}/approve`, body),
+    editMilestones: (epicId, body) => request("POST", `/v1/epics/${enc(epicId)}/milestones`, body),
   };
 }

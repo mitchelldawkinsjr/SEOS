@@ -1890,3 +1890,20 @@ tr.gate-human td:first-child,
   padding: 0.2rem 0.4rem;
   font: inherit;
 }
+
+/* Milestone editor */
+.ms-edit-list {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+}
+.ms-edit-row .row {
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+.ms-edit-row .setting-input,
+#ms-next {
+  max-width: none;
+  margin-left: 0;
+}

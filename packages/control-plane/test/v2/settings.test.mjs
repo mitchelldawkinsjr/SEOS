@@ -20,7 +20,7 @@ test("settings view reports each value with where it comes from", () => {
     // The cap, milestone auto-approve and the three fallbacks can be changed here; spend and scheduler timing can't.
     assert.deepEqual(
       Object.values(s).filter((row) => row.editable).map((row) => row.key).sort(),
-      ["codexFallback", "maxConcurrentWorkstreams", "milestoneAutoApprove", "opencodeFallback", "reviewerFallback"],
+      ["agentApprovals", "codexFallback", "maxConcurrentWorkstreams", "milestoneAutoApprove", "opencodeFallback", "reviewerFallback"],
     );
 
     store.setAutoScope(true);

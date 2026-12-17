@@ -58,7 +58,34 @@ export function fixture() {
     ev("ws_ap", "review_verdict", 120, { accepted: false, reviewerWorkstreamId: "ws_aq" }),
     ev("ws_ap", "completed", 50, { summary: "AP attempt finished" }),
   ];
-  return { epics: [{ id: epicId, title: "M1", state: "running", repo: "owner/studio" }], workstreams, events };
+  const milestones = {
+    digest: "aaaaaaaaaaaaaaaa",
+    nextPicked: null,
+    list: [
+      { id: "M1", title: "Login", status: "done", bullets: [{ text: "sign in works", checked: true }] },
+      { id: "M2", title: "Billing", status: "draft", bullets: [{ text: "invoices list", checked: false }] },
+      { id: "M3", title: "Reports", status: "not_started", bullets: [] },
+    ],
+    draft: {
+      milestone: "M2",
+      revision: 2,
+      digest: "plan-digest-2",
+      plan: {
+        workstreams: [
+          { key: "BA", role: "implementer", title: "Invoices API", scopeGlobs: ["apps/api/billing/**"] },
+          { key: "BB", role: "reviewer", title: "Review BA" },
+        ],
+        dependencies: [{ from: "BA", to: "BB" }],
+      },
+    },
+  };
+  return {
+    epics: [{ id: epicId, title: "M1", state: "running", repo: "owner/studio" }],
+    workstreams,
+    events,
+    milestones,
+    settings: [{ key: "agentApprovals", value: false, editable: true }],
+  };
 }
 
 /** Minimal stand-in for the control plane's /v1 routes, with the steward rule. */
@@ -85,6 +112,39 @@ export async function startFakeControlPlane({ token = "cp-test-token", stewards 
     if (req.method === "GET" && tl) return send(200, { events: data.events.filter((e) => tl[1] === "epic_1") });
     if (req.method === "GET" && p === "/v1/agents") {
       return send(200, { agents: [{ displayName: "macbook", status: "running", currentAssignment: "AN — AN stream" }] });
+    }
+    if (req.method === "GET" && p === "/v1/settings") return send(200, { settings: data.settings });
+    const ms = p.match(/^\/v1\/epics\/([^/]+)\/(milestones|approve)$/);
+    if (ms && ms[1] === "epic_1") {
+      const m = data.milestones;
+      const view = () => ({ epicId: "epic_1", digest: m.digest, nextPicked: m.nextPicked, milestones: m.list, draft: m.draft });
+      if (req.method === "GET" && ms[2] === "milestones") return send(200, view());
+      const actor = String(json?.actor || "");
+      const on = data.settings.find((r) => r.key === "agentApprovals")?.value;
+      if (actor.startsWith("agent") && (!stewards.includes(actor) || json?.onBehalfOf !== "owner" || !on)) {
+        return send(403, { error: "Agent approvals are off or this agent is not a steward.", code: "E08" });
+      }
+      if (req.method === "POST" && ms[2] === "approve") {
+        if (!m.draft || json?.digest !== m.draft.digest) return send(409, { error: "plan changed", code: "E_STALE" });
+        m.list = m.list.map((x) => (x.id === m.draft.milestone ? { ...x, status: "running" } : x));
+        m.draft = null;
+        return send(200, { epic: { id: "epic_1" } });
+      }
+      if (req.method === "POST" && ms[2] === "milestones") {
+        if (json?.expectedDigest !== m.digest) return send(409, { error: "milestones changed", code: "E_STALE" });
+        const after = m.list.map((x) => ({ ...x }));
+        for (const c of json.changes || []) {
+          if (c.op === "rename") after.find((x) => x.id === c.id).title = c.title;
+          if (c.op === "add") after.push({ id: `M${after.length + 1}`, title: c.title, status: "not_started", bullets: (c.bullets || []).map((t) => ({ text: t, checked: false })) });
+        }
+        const next = json.next === undefined ? m.nextPicked : json.next;
+        const recordedBy = `owner via MCP (${actor})`;
+        if (json.dryRun) return send(200, { dryRun: true, before: m.list, after, next, recordedBy });
+        m.list = after;
+        m.nextPicked = next;
+        m.digest = "bbbbbbbbbbbbbbbb";
+        return send(200, { recordedBy, issueUpdated: true, ...view() });
+      }
     }
     const act = p.match(/^\/v1\/workstreams\/([^/]+)\/(resume|allow-fixup|rerun|scope)$/);
     if (req.method === "POST" && act) {
