@@ -2,7 +2,7 @@
   "name": "@seos/console",
   "version": "0.1.0",
   "private": true,
-  "description": "SEOS V2 Command Center — portfolio, epics, economics, approvals",
+  "description": "SEOS V2 Command Center — epics, economics, approvals",
   "type": "module",
   "scripts": {
     "dev": "vite",

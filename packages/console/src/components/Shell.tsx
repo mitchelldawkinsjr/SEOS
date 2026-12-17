@@ -5,7 +5,7 @@ import { describeRuntimePosture } from "../lib/format";
 
 const nav = [
   { to: "/", label: "Status", end: true, icon: "dashboard" },
-  { to: "/portfolio", label: "Portfolio", icon: "folder_managed" },
+  { to: "/epics", label: "Epics", icon: "folder_managed" },
   { to: "/economics", label: "Economics", icon: "payments" },
   { to: "/context", label: "Context", icon: "hub" },
   { to: "/approvals", label: "Approvals", icon: "verified_user" },
@@ -17,7 +17,7 @@ const nav = [
 /** Primary PWA bottom tabs (Stitch mobile Command Deck). */
 const mobileNav = [
   { to: "/", label: "Status", end: true, icon: "dashboard" },
-  { to: "/portfolio", label: "Portfolio", icon: "folder_managed" },
+  { to: "/epics", label: "Epics", icon: "folder_managed" },
   { to: "/economics", label: "Economics", icon: "payments" },
   { to: "/approvals", label: "Approvals", icon: "verified_user" },
   { to: "/runtime", label: "More", icon: "more_horiz" },

@@ -109,8 +109,8 @@ export function OnboardingPage() {
                 ? "Auto-merge ON — turn off"
                 : "Auto-merge OFF — turn on"}
           </button>
-          <Link className="btn btn-primary" to="/portfolio">
-            Open portfolio
+          <Link className="btn btn-primary" to="/epics">
+            Open epics
           </Link>
         </div>
       </header>
@@ -352,7 +352,7 @@ export function OnboardingPage() {
                         <p>
                           <strong>{posture.warning ? "Spend stays off" : "Metered spend is on"}</strong>
                           {posture.warning
-                            ? "Run dry-run epics in Portfolio, or authorize a budget in Economics before any live provider call."
+                            ? "Run dry-run epics in Epics, or authorize a budget in Economics before any live provider call."
                             : posture.detail}
                         </p>
                       </li>

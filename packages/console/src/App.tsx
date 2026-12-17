@@ -7,7 +7,7 @@ import { EconomicsPage } from "./pages/Economics";
 import { EpicWorkspacePage } from "./pages/EpicWorkspace";
 import { InboxPage } from "./pages/Inbox";
 import { OnboardingPage } from "./pages/Onboarding";
-import { PortfolioPage } from "./pages/Portfolio";
+import { EpicsPage } from "./pages/Epics";
 import { RuntimePage } from "./pages/Runtime";
 import { PlaneIntegrationPage } from "./pages/PlaneIntegration";
 
@@ -18,7 +18,8 @@ export function App() {
         <Route element={<Shell />}>
           <Route index element={<OnboardingPage />} />
           <Route path="runtime" element={<RuntimePage />} />
-          <Route path="portfolio" element={<PortfolioPage />} />
+          <Route path="epics" element={<EpicsPage />} />
+          <Route path="portfolio" element={<Navigate to="/epics" replace />} />
           <Route path="epics/:id" element={<EpicWorkspacePage />} />
           <Route path="economics" element={<EconomicsPage />} />
           <Route path="context" element={<ContextPage />} />
