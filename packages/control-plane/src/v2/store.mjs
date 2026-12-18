@@ -3338,6 +3338,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
 
     /** Worker heartbeat for a held launch: record liveness and renew the lease. */
     heartbeatRemoteLaunch(id, workerId, { leaseMs = 15 * 60_000 } = {}) {
+      // Cloud agents heartbeat between tool calls, so their lease runs past their silence window.
+      if (isCloudWorkerId(workerId)) leaseMs = Math.max(leaseMs, (cloudTimings().silenceSeconds + 300) * 1000);
       if (!this.isRemoteLaunchHeld(id, workerId)) return false;
       const ts = now();
       const row = db
@@ -3458,7 +3460,93 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      * `repos` (owner/repo or "*\/name") limits claims to checkouts the worker has;
      * omitted = any repo (older workers).
      */
-    claimRemoteLaunch(workerId, { repos } = {}) {
+    /** Rejected reviews a stream has had: how many rounds it has gone. */
+    rejectedReviewCount(workstreamId) {
+      return db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM events WHERE workstream_id = ? AND type = 'review_verdict'
+             AND json_extract(payload_json, '$.accepted') = 0`
+        )
+        .get(workstreamId).n;
+    },
+
+    /**
+     * A cloud agent's first job: unstick a parked stream it can fix. Uses the steward powers
+     * (resume, one capped fixup) under `actor`, which must be a configured steward, so nothing
+     * happens until the owner opts in. Streams with the most rejected review rounds go first.
+     * Owner pauses, exhausted escalations and scope requests stay with the owner. Each park is
+     * rescued once, and a stream at most `maxRescues` times between owner decisions. The stream
+     * is then held for this worker for a few minutes so its fix launch reaches the same agent.
+     */
+    rescueParkedForCloud(workerId, { repos, actor, maxRescues = cloudTimings().maxRescues } = {}) {
+      if (!isCloudWorkerId(workerId) || !actor || !isStewardActor(actor)) return null;
+      const rows = db
+        .prepare(
+          `SELECT w.id, w.key, w.role, r.full_name AS repo,
+                  (SELECT COUNT(*) FROM events e WHERE e.workstream_id = w.id AND e.type = 'review_verdict'
+                     AND json_extract(e.payload_json, '$.accepted') = 0) AS review_rounds
+           FROM workstreams w JOIN epics e ON e.id = w.epic_id JOIN repositories r ON r.id = e.repo_id
+           WHERE w.org_id = ? AND w.state = ?
+           ORDER BY review_rounds DESC, w.updated_at ASC`
+        )
+        .all(orgId, WorkstreamState.waiting_human);
+      for (const ws of rows) {
+        if (!repoMatches(ws.repo, repos)) continue;
+        if (String(ws.role || "").toLowerCase() === "reviewer") continue;
+        const park = db
+          .prepare(
+            `SELECT id, type, payload_json FROM events WHERE workstream_id = ?
+               AND (type = 'blocker'
+                    OR (type = 'review_verdict' AND json_extract(payload_json, '$.repairDisposition') = 'owner_action_required'))
+             ORDER BY created_at DESC, sequence DESC LIMIT 1`
+          )
+          .get(ws.id);
+        if (!park) continue;
+        const p = parseJson(park.payload_json, {});
+        const how = park.type === "review_verdict" ? (p.scopeGap ? null : "fixup") : CLOUD_RESCUE_CODES.has(p.code) ? "resume" : null;
+        if (!how) continue;
+        const rescues = db
+          .prepare(
+            `SELECT json_extract(payload_json, '$.parkEventId') AS park FROM events WHERE workstream_id = ?
+               AND json_extract(payload_json, '$.code') = 'cloud_rescue'
+               AND created_at > COALESCE((SELECT MAX(created_at) FROM events WHERE workstream_id = ?
+                 AND type IN ('unblocked','fixup_granted') AND json_extract(payload_json, '$.actor') IS NOT NULL
+                 AND json_extract(payload_json, '$.steward') IS NULL), '')`
+          )
+          .all(ws.id, ws.id);
+        if (rescues.some((x) => x.park === park.id) || rescues.length >= maxRescues) continue;
+        const reason = `cloud worker ${workerId} takes the fix (${ws.review_rounds} review rounds)`;
+        try {
+          withTransaction(db, () => {
+            if (how === "fixup") this.allowFixup(ws.id, { actor, reason });
+            else this.resumeWorkstream(ws.id, { actor, reason });
+            appendEvent({
+              orgId,
+              epicId: db.prepare("SELECT epic_id FROM workstreams WHERE id = ?").get(ws.id).epic_id,
+              workstreamId: ws.id,
+              type: "progress",
+              payload: {
+                summary: `${ws.key}: ${how === "fixup" ? "fix round granted" : "resumed"} for cloud worker ${workerId}`,
+                code: "cloud_rescue",
+                workerId,
+                parkEventId: park.id,
+                parkCode: park.type === "review_verdict" ? "review_repair_limit" : p.code,
+                how,
+                reviewRounds: Number(ws.review_rounds) || 0,
+              },
+            });
+          });
+        } catch (err) {
+          // A steward refusal (budget used, scope change needed) leaves it for the owner.
+          if (err.status === 403 || err.status === 409) continue;
+          throw err;
+        }
+        return { workstreamId: ws.id, key: ws.key, how, reviewRounds: Number(ws.review_rounds) || 0 };
+      }
+      return null;
+    },
+
+    claimRemoteLaunch(workerId, { repos, accept, rank } = {}) {
       if (!workerId) {
         throw Object.assign(new Error("workerId required"), { status: 400 });
       }
@@ -3470,15 +3558,45 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           .get(workerId);
         if (held) return serializeRemoteLaunch(held);
         const loginLapsed = Boolean(this.claudeLoginState(workerId)?.needed);
-        const row = db
-          .prepare(`SELECT r.* FROM remote_launches r JOIN workstreams w ON w.id = r.workstream_id WHERE r.state = 'queued' AND w.state NOT IN ('merged','cancelled') ORDER BY r.created_at ASC`)
-          .all()
-          .find((r) => {
+        const holdSince = new Date(Date.now() - cloudTimings().rescueHoldSeconds * 1000).toISOString();
+        const candidates = db
+          .prepare(
+            `SELECT r.*, w.branch AS ws_branch, w.pr_ref AS ws_pr_ref,
+                    (SELECT COUNT(*) FROM events e WHERE e.workstream_id = w.id AND e.type = 'review_verdict'
+                       AND json_extract(e.payload_json, '$.accepted') = 0) AS review_rounds,
+                    (SELECT COUNT(*) FROM remote_launches f WHERE f.workstream_id = w.id AND f.state = 'failed') AS failed_launches,
+                    (SELECT json_extract(e.payload_json, '$.workerId') FROM events e WHERE e.workstream_id = w.id
+                       AND json_extract(e.payload_json, '$.code') = 'cloud_rescue' AND e.created_at > ?
+                       ORDER BY e.created_at DESC LIMIT 1) AS rescue_holder
+             FROM remote_launches r JOIN workstreams w ON w.id = r.workstream_id
+             WHERE r.state = 'queued' AND w.state NOT IN ('merged','cancelled') ORDER BY r.created_at ASC`
+          )
+          .all(holdSince)
+          .filter((r) => {
             const intent = parseJson(r.intent_json, {});
             if (!repoMatches(intent?.repo, repos)) return false;
+            // A stream a cloud agent just unstuck is held for that agent for a few minutes.
+            if (r.rescue_holder && r.rescue_holder !== workerId) return false;
+            const info = {
+              branch: r.ws_branch || null,
+              prRef: r.ws_pr_ref || null,
+              reviewRounds: Number(r.review_rounds) || 0,
+              failedLaunches: Number(r.failed_launches) || 0,
+              rescuedForMe: r.rescue_holder === workerId,
+            };
+            r.info = info;
+            // Cloud workers pass a filter (no reviews, branches they can push to).
+            if (typeof accept === "function" && !accept(intent, info)) return false;
             // A worker whose Claude login lapsed takes no Claude launches until it is fixed.
             return !(loginLapsed && isClaudeIntent(intent));
           });
+        // Optional priority (lower first); queue order breaks ties.
+        const row =
+          typeof rank === "function"
+            ? candidates
+                .map((r, i) => ({ r, i, score: Number(rank(parseJson(r.intent_json, {}), r.info)) || 0 }))
+                .sort((a, b) => a.score - b.score || a.i - b.i)[0]?.r
+            : candidates[0];
         if (!row) return null;
         const ts = now();
         db.prepare(
@@ -3506,6 +3624,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       maxAgeSeconds = Number(process.env.SEOS_V2_REMOTE_CLAIM_STALE_S || 600),
       hardMaxSeconds = Number(process.env.SEOS_V2_REMOTE_CLAIM_HARD_MAX_S || 1800),
       staleWorkerSeconds = 90,
+      cloudSilenceSeconds = cloudTimings().silenceSeconds,
+      cloudHardMaxSeconds = cloudTimings().hardMaxSeconds,
     } = {}) {
       const claimed = db
         .prepare(
@@ -3527,16 +3647,21 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const claimedAt = Date.parse(row.claimed_at || row.created_at || 0);
         const ageMs = Number.isFinite(claimedAt) ? Date.now() - claimedAt : hardMaxMs;
         const worker = row.claimed_by ? byId[row.claimed_by] : null;
-        const workerHealthy = Boolean(worker?.healthy);
-        const hbAt = row.heartbeat_at ? Date.parse(row.heartbeat_at) : NaN;
+        // A cloud agent only reports between tool calls: it gets its own silence window and run limit.
+        const cloud = row.state === "claimed" && isCloudWorkerId(row.claimed_by);
+        const silenceMs = (cloud ? Number(cloudSilenceSeconds) : Number(staleWorkerSeconds)) * 1000;
+        const workerHealthy = cloud
+          ? Boolean(worker && Date.now() - Date.parse(worker.lastSeenAt) < silenceMs)
+          : Boolean(worker?.healthy);
+        const hbAt = row.heartbeat_at ? Date.parse(row.heartbeat_at) : cloud ? claimedAt : NaN;
         // Only launches from workers that send launchId heartbeats can go silent.
-        const launchSilent =
-          Number.isFinite(hbAt) && Date.now() - hbAt >= Number(staleWorkerSeconds) * 1000;
+        const launchSilent = Number.isFinite(hbAt) && Date.now() - hbAt >= silenceMs;
+        const rowHardMaxMs = cloud ? Math.max(0, Number(cloudHardMaxSeconds)) * 1000 : hardMaxMs;
         // Queued past the hard max = no worker serves this repo; free the lease so it surfaces.
         const unclaimed = row.state === "queued";
         const due = unclaimed
           ? ageMs >= hardMaxMs
-          : ageMs >= hardMaxMs || launchSilent || (ageMs >= maxAgeMs && !workerHealthy);
+          : ageMs >= rowHardMaxMs || launchSilent || (ageMs >= maxAgeMs && !workerHealthy);
         if (!due) continue;
         const code = unclaimed ? "unclaimed_remote_launch" : "stale_remote_claim";
 
@@ -4076,6 +4201,8 @@ function isAgentActor(actor = "") {
  */
 const STEWARD_ACTIONS = new Set(["resume", "allow_fixup", "widen_scope"]);
 const STEWARD_RESUME_REFUSED = new Set(["paused", "escalation_exhausted"]);
+/** Parks a cloud agent may resume: the run broke for a mechanical reason, not a decision. */
+const CLOUD_RESCUE_CODES = new Set(["launch_failures", "stale_worker", "launch_not_claimed", "claude_login", "verification_env"]);
 
 function stewardActors() {
   return String(process.env.SEOS_V2_STEWARD_ACTORS || "")
@@ -4398,6 +4525,24 @@ function serializeWorkstreamDetailed(db, w) {
           savedAt: cp.savedAt || checkpoint.created_at,
         }
       : null,
+  };
+}
+
+/** Cloud agents (Claude Code, Codex, Cursor sessions) register with ids that start "cloud-". */
+export function isCloudWorkerId(id) {
+  return /^cloud-[a-z0-9][a-z0-9._-]*$/i.test(String(id || ""));
+}
+
+/** How long a cloud agent may go without a heartbeat, and the longest one claim may run. */
+export function cloudTimings(env = process.env) {
+  const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+  return {
+    silenceSeconds: num(env.SEOS_V2_CLOUD_SILENCE_S, 1200),
+    hardMaxSeconds: num(env.SEOS_V2_CLOUD_HARD_MAX_S, 7200),
+    // A stream a cloud agent unstuck waits this long for that agent before others may take it.
+    rescueHoldSeconds: num(env.SEOS_V2_CLOUD_RESCUE_HOLD_S, 600),
+    // Cloud rescues per stream between owner decisions; each one is a steward resume or fixup.
+    maxRescues: num(env.SEOS_V2_CLOUD_MAX_RESCUES, 2),
   };
 }
 

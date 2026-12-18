@@ -133,6 +133,8 @@ A steward can:
 Every steward action is logged on the stream's events with `steward: true`, the actor and the reason. Merging, pausing, cancelling, auto-merge and the model matrix stay owner-only. Approving plans and changing milestones stay owner decisions too, but the owner can let a steward make them in the owner's name: turn on **Agent approvals in your name** on the Settings page (off by default; only the owner can switch it). Then a steward can approve a drafted plan (`POST /v1/epics/:id/approve` with `{ "actor": "agent:steward", "onBehalfOf": "owner", "digest": "...", "reason": "..." }`) or change milestones (`POST /v1/epics/:id/milestones` with `onBehalfOf: "owner"` and the `expectedDigest` it showed the person). Both are recorded as `owner via MCP (agent:steward)` with the reason. An agent still can't approve as itself. The actor is declared in the request body under the control-plane token, the same trust model as `owner`, so keep the token on trusted hosts.
 
 
+Cloud agents can also unstick streams, as a fixer that then does the fix itself: see [CLOUD-WORKERS.md](CLOUD-WORKERS.md).
+
 Re-run a completed reviewer: `POST /v1/workstreams/:id/rerun`.
 
 ### MCP server (optional)

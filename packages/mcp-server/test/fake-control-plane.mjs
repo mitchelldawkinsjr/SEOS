@@ -146,6 +146,21 @@ export async function startFakeControlPlane({ token = "cp-test-token", stewards 
         return send(200, { recordedBy, issueUpdated: true, ...view() });
       }
     }
+    if (req.method === "POST" && p === "/v1/workers/v2/cloud/claim") {
+      if (!Array.isArray(json?.repos) || !json.repos.length) return send(400, { error: "repos is required", code: "cloud_worker" });
+      return send(200, {
+        workerId: `cloud-${json.agent}-${json.session}`,
+        launch: { id: "rl_1", workstreamId: "ws_am", workstreamKey: "AM", repair: true, reviewRounds: 2, branch: "seos/AM" },
+        brief: "This is a fix round after 2 rejected reviews.",
+        heartbeatEverySeconds: 900,
+      });
+    }
+    if (req.method === "POST" && p === "/v1/workers/v2/cloud/heartbeat") return send(200, { workerId: json.workerId, launchId: json.launchId, held: json.launchId === "rl_1" });
+    const done = p.match(/^\/v1\/workers\/v2\/cloud\/launches\/([^/]+)\/complete$/);
+    if (req.method === "POST" && done) {
+      if (done[1] !== "rl_1") return send(409, { error: "launch is not held by this worker; push nothing", code: "stale_worker" });
+      return send(200, { ok: true, prRef: "https://github.com/owner/studio/pull/9", improvement: json.improvement ? { id: "les_cloud_1", duplicate: false } : null });
+    }
     const act = p.match(/^\/v1\/workstreams\/([^/]+)\/(resume|allow-fixup|rerun|scope)$/);
     if (req.method === "POST" && act) {
       const ws = data.workstreams.find((w) => w.id === decodeURIComponent(act[1]));

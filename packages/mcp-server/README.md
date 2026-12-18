@@ -48,6 +48,24 @@ The control plane records the approval or edit as `owner via MCP (agent:steward)
 
 Merging, pausing, cancelling, routing and deploys are not exposed.
 
+### Cloud worker tools
+
+With `SEOS_MCP_ENABLE_WORKER=1`, a cloud agent (Claude Code on the web, a Cursor cloud agent, or any agent that can call this server) can take a SEOS launch the way a Mac worker does:
+
+| Tool | Control-plane route |
+|---|---|
+| `seos_worker_claim` | `POST /v1/workers/v2/cloud/claim` |
+| `seos_worker_heartbeat` | `POST /v1/workers/v2/cloud/heartbeat` |
+| `seos_worker_complete` | `POST /v1/workers/v2/cloud/launches/:id/complete` |
+
+The plane decides what the agent gets. Fix rounds after rejected reviews come first, then streams whose runs failed, then parked streams it may unstick, and new work only when nothing needs fixing. It checks the holder, the branch and the PR marker before it binds anything. The claim returns a brief the agent follows step by step. These tools have no preview step, because they are the worker protocol, not owner decisions; reviews, merges and owner actions are not among them. See [docs/CLOUD-WORKERS.md](../../docs/CLOUD-WORKERS.md).
+
+To set up a cloud agent:
+
+- **Claude Code on the web**: add this server as a custom connector (OAuth, below). Ask the session to "take a SEOS work stream for owner/repo with branchPrefix claude/", unless the environment allows pushes to any branch.
+- **Cursor cloud agents**: add the `https://<host>/mcp` URL as a remote MCP server with an `Authorization: Bearer` header.
+- **Codex cloud**: secrets are removed before the agent runs and MCP support there is not documented, so this route may not fit it.
+
 ## Settings
 
 All from the environment. Tokens never go through tool input.
@@ -57,6 +75,7 @@ All from the environment. Tokens never go through tool input.
 | `SEOS_CONTROL_PLANE_URL` | (required) | e.g. `http://127.0.0.1:8787` on the VPS, or its Tailscale address |
 | `SEOS_CONTROL_PLANE_TOKEN` | | the control plane's `CONTROL_PLANE_TOKEN` |
 | `SEOS_MCP_ENABLE_ACTIONS` | off | `1` adds the action tools |
+| `SEOS_MCP_ENABLE_WORKER` | off | `1` adds the cloud worker tools |
 | `SEOS_MCP_ACTOR` | `agent:steward` | must match a name in `SEOS_V2_STEWARD_ACTORS` |
 | `SEOS_MCP_HTTP_TOKEN` | | required for `--http`; a separate token for MCP clients |
 | `SEOS_MCP_HTTP_HOST` / `SEOS_MCP_HTTP_PORT` | `127.0.0.1` / `8788` | `--http` listen address |
