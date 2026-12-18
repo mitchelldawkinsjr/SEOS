@@ -1,4 +1,0 @@
-{
-  "paths": ["packages/console/test/acceptance/m1.test.mjs", "package.json"],
-  "reason": "WS2 is implemented and its control-plane ACs are enabled and green. The console browser AC (packages/console/test/acceptance/m1.test.mjs, 'AC-001: Restore on the cancelled stream...') is outside WS2 scope globs so it is still test.skip; an unskipped copy run against this branch passes (1/1), so the owner of that file only needs to change test.skip to test. Remaining, owned by WS1: CI must discover the scoped ws1-pause regression tests (package.json test script). Note: on Node 24 better-sqlite3 11.x can abort in Statement::~Statement during GC under full-suite load; CI (Node 20) and prod (node:22) are the supported runtimes; upgrading to better-sqlite3 12 needs packages/control-plane/package.json."
-}
