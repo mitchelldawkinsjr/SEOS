@@ -315,6 +315,18 @@ export function prepareReviewWorktree(repoCwd, name, targetBranch, env = process
 }
 
 /**
+ * Roots a scaffold stream was asked to create (its scope globs, minus .github), when every one
+ * already has a package.json in `cwd`; null otherwise, so a scaffold that skipped real work still fails.
+ */
+export function existingScaffoldRoots(cwd, scopeGlobs = []) {
+  const roots = [...new Set((scopeGlobs || []).map((g) => String(g).replace(/\/\*\*$/, "")))].filter(
+    (r) => r && !r.startsWith(".github") && !r.includes("*")
+  );
+  if (!cwd || !roots.length) return null;
+  return roots.every((r) => existsSync(join(cwd, r, "package.json"))) ? roots : null;
+}
+
+/**
  * PR check results for exactly `headSha`, as a prompt line, or null when they cannot be read
  * or the PR head moved. Waits for pending checks (SEOS_REVIEW_CI_WAIT_MS, default 15 min).
  */
