@@ -66,5 +66,8 @@ export function createControlPlaneClient({ baseUrl, token, fetchImpl = globalThi
     getSettings: async () => (await request("GET", "/v1/settings")).settings || [],
     approvePlan: (epicId, body) => request("POST", `/v1/epics/${enc(epicId)}/approve`, body),
     editMilestones: (epicId, body) => request("POST", `/v1/epics/${enc(epicId)}/milestones`, body),
+    cloudClaim: (body) => request("POST", "/v1/workers/v2/cloud/claim", body),
+    cloudHeartbeat: (body) => request("POST", "/v1/workers/v2/cloud/heartbeat", body),
+    cloudComplete: (launchId, body) => request("POST", `/v1/workers/v2/cloud/launches/${enc(launchId)}/complete`, body),
   };
 }

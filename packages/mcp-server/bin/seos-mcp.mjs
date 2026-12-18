@@ -20,7 +20,9 @@ try {
   console.error(`seos-mcp: ${err.message}`);
   process.exit(2);
 }
-const mode = config.enableActions ? `actions on, as ${config.actor}` : "read-only";
+const mode = [config.enableActions ? `actions on, as ${config.actor}` : "read-only", config.enableWorker ? "cloud worker tools on" : null]
+  .filter(Boolean)
+  .join(", ");
 
 if (process.argv.includes("--http")) {
   let server;

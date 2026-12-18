@@ -15,6 +15,7 @@ export function configFromEnv(env = process.env) {
     controlPlaneToken: env.SEOS_CONTROL_PLANE_TOKEN || "",
     actor: env.SEOS_MCP_ACTOR || "agent:steward",
     enableActions: env.SEOS_MCP_ENABLE_ACTIONS === "1",
+    enableWorker: env.SEOS_MCP_ENABLE_WORKER === "1",
     httpToken: env.SEOS_MCP_HTTP_TOKEN || "",
     httpHost: env.SEOS_MCP_HTTP_HOST || "127.0.0.1",
     httpPort: Number(env.SEOS_MCP_HTTP_PORT || 8788),
@@ -34,6 +35,6 @@ export function createSeosMcp(config, { fetchImpl } = {}) {
     token: config.controlPlaneToken,
     ...(fetchImpl ? { fetchImpl } : {}),
   });
-  const tools = buildTools({ client, actor: config.actor, enableActions: config.enableActions });
+  const tools = buildTools({ client, actor: config.actor, enableActions: config.enableActions, enableWorker: config.enableWorker });
   return { client, tools, handler: createMcpHandler({ tools }) };
 }
