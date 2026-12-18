@@ -241,7 +241,8 @@ export function restoreWorkstreamForStore(store, workstreamId, body = {}) {
     reason: body?.reason,
   });
   if (typeof store?.getWorkstream === "function") {
-    const detailed = store.getWorkstream(workstreamId);
+    const id = typeof workstreamId === "string" ? workstreamId.trim() : workstreamId;
+    const detailed = store.getWorkstream(id);
     if (detailed) result.workstream = detailed;
   }
   return result;

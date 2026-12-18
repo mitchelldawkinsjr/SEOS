@@ -386,3 +386,33 @@ test("WS2: restore clears any dangling lease/locks so the restored stream can be
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM leases WHERE workstream_id = ?").get(wsId).n, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM scope_locks WHERE workstream_id = ?").get(wsId).n, 0);
 });
+
+test("WS2: restore follows the epic's existing event sequence and trims the adapter id", (t) => {
+  const db = openDb(t);
+  const { orgId, epicId, wsId } = seedStream(db);
+  db.prepare(
+    `INSERT INTO events(id, org_id, epic_id, workstream_id, sequence, type, visibility, payload_json, created_at)
+     VALUES ('evt_prior', ?, ?, NULL, 41, 'progress', 'epic', '{}', ?)`
+  ).run(orgId, epicId, FIXED_TS);
+  const seen = [];
+  const result = restoreWorkstreamForStore(
+    {
+      db,
+      orgId,
+      getWorkstream: (id) => {
+        seen.push(id);
+        return null;
+      },
+    },
+    `  ${wsId}  `,
+    { actor: "owner", reason: "  continue this stream  " }
+  );
+  assert.equal(result.workstream.id, wsId);
+  assert.equal(result.workstream.state, "waiting_human");
+  assert.deepEqual(seen, [wsId]);
+  const events = eventsFor(db, wsId);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].sequence, 42);
+  assert.equal(events[0].payload.reason, "continue this stream");
+  assert.equal(auditRows(db, wsId)[0].details.reason, "continue this stream");
+});
