@@ -18,12 +18,12 @@
  *   SEOS_V2_OPENCODE_LIVE (default 1 on worker)
  *   SEOS_CLAUDE_LOGIN_CMD — what "Log in on Mac" runs in Terminal (default "claude /login")
  */
+import { createPauseWatch, pausedResult, stopLaunchGroup } from "../../control-plane/src/ws1-pause/worker.mjs";
 import { createControlPlaneClient } from "./client.mjs";
 import { runLocalJob } from "./run-job.mjs";
 import { hostname } from "node:os";
-import { spawnSync } from "node:child_process";
+import { fork, spawnSync } from "node:child_process";
 import {
-  runV2Launch,
   workerRepos,
   launchBranch,
   commitAndPushBranch,
@@ -74,8 +74,38 @@ let busy = false;
 let polling = false;
 let stopping = false;
 let currentLaunchId = null;
+let launchProcess = null;
+function stopLaunchProcess() {
+  stopLaunchGroup(launchProcess?.pid);
+}
+const pauseWatch = createPauseWatch({ stop: stopLaunchProcess });
+
+function runLaunchProcess(launch, onLog) {
+  return new Promise((resolve, reject) => {
+    const child = fork(new URL("./run-v2-launch.mjs", import.meta.url), [], { detached: true });
+    launchProcess = child;
+    let result;
+    child.on("message", async (message) => {
+      if (message.log) onLog(message.log);
+      if (message.result) result = message.result;
+      if (message.checkHeld) {
+        const held = (await heartbeat().catch(() => null))?.launchHeld === true;
+        if (child.connected) child.send({ held: held && !pauseWatch.isPaused(launch.id) }, () => {});
+      }
+    });
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      launchProcess = null;
+      if (pauseWatch.isPaused(launch.id)) resolve(pausedResult(result));
+      else if (result) resolve(result);
+      else reject(new Error(`launch subprocess exited ${code}`));
+    });
+    child.send({ launch, workerId });
+  });
+}
 
 async function heartbeat() {
+  const launchId = currentLaunchId;
   const payload = {
     id: workerId,
     capabilities,
@@ -98,8 +128,9 @@ async function heartbeat() {
     capabilities,
     busy,
     meta: payload.meta,
-    launchId: currentLaunchId,
+    launchId,
   });
+  if (launchId && launchId === currentLaunchId) pauseWatch.observe(reply);
   if (reply?.command) handleCommand(reply.command);
   return reply;
 }
@@ -167,6 +198,7 @@ async function pollV2() {
   busy = true;
   const launch = data.launch;
   currentLaunchId = launch.id;
+  pauseWatch.begin(launch.id);
   const intent = launch.intent || {};
   const wsKey = intent.workstreamKey || launch.workstreamId;
   const branch = launchBranch(launch);
@@ -211,7 +243,7 @@ async function pollV2() {
       })
     );
     try {
-      result = await runV2Launch(launch, process.env, { onLog: (ev) => logBatch.push(ev), workerId });
+      result = pauseWatch.isPaused(launch.id) ? pausedResult({}) : await runLaunchProcess(launch, (ev) => logBatch.push(ev));
     } finally {
       await logBatch.flush().catch(() => {});
     }
@@ -221,6 +253,7 @@ async function pollV2() {
       console.warn("Lease lost for", launch.id, "— skipping push/PR");
       result = { ...result, ok: false, code: "lease_lost", message: "launch reclaimed during run" };
     }
+    if (pauseWatch.isPaused(launch.id)) result = pausedResult(result);
     // The webhook may be late. Recheck the exact branch before writing even
     // when the plane still considers this launch held.
     if (hb?.launchHeld === true && implementer && intent.repo) {
@@ -236,6 +269,7 @@ async function pollV2() {
     if (result.ok && rv && (rv.verdict === "approve" || rv.verdict === "request_changes")) {
       try {
         const { publishReview } = await import("./github-protocol.mjs");
+        if (pauseWatch.isPaused(launch.id)) throw new Error("launch revoked");
         rv.published = publishReview({
           ...rv,
           key: wsKey,
@@ -258,7 +292,7 @@ async function pollV2() {
     }
     // Gate failed: keep the work on the remote branch for the next attempt, but open no PR
     // (no PR → no reviewer is dispatched for failing code).
-    if (hb?.launchHeld === true && result.code === "verification_failed" && result.cwd) {
+    if (!pauseWatch.isPaused(launch.id) && hb?.launchHeld === true && result.code === "verification_failed" && result.cwd) {
       if (!commitAndPushBranch(result.cwd, branch, `seos(${wsKey}): agent changes (${launch.id})`)) {
         console.warn("Branch push failed for", branch);
       }
@@ -303,6 +337,7 @@ async function pollV2() {
           throw Object.assign(new Error("no changes"), { skipPr: true });
         }
         const { publishImplementerHandoff } = await import("./github-protocol.mjs");
+        if (pauseWatch.isPaused(launch.id)) throw new Error("launch revoked");
         const hand = publishImplementerHandoff({
           repoFullName: intent.repo,
           branch,
@@ -351,12 +386,13 @@ async function pollV2() {
     }
   } finally {
     if (
-      result?.worktree &&
+      !pauseWatch.isPaused(launch.id) && !result?.keepWorktree && result?.worktree &&
       !cleanupWorktree(result.repoCwd, result.worktree, { force: Boolean(result.disposable) })
     ) {
       console.warn("Kept worktree (dirty or in use):", result.worktree);
     }
     busy = false;
+    pauseWatch.end(launch.id);
     currentLaunchId = null;
     try {
       await heartbeat();
@@ -441,7 +477,7 @@ async function loop() {
     console.log(`Shutting down mac-worker (${signal})`);
     const launchId = currentLaunchId;
     if (launchId) {
-      spawnSync("pkill", ["-TERM", "-P", String(process.pid)]);
+      stopLaunchProcess();
       try {
         await Promise.race([
           client.v2Complete(launchId, {

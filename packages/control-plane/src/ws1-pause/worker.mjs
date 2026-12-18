@@ -16,6 +16,15 @@
  */
 import { spawnSync } from "node:child_process";
 
+export function stopLaunchGroup(pid) {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch (err) {
+    if (err.code !== "ESRCH") throw err;
+  }
+}
+
 function childPids(ppid) {
   const result = spawnSync("pgrep", ["-P", String(ppid)], { encoding: "utf8" });
   if (result.error || result.status !== 0) return [];

@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { fork } from "node:child_process";
+import { createPauseWatch, stopLaunchGroup } from "../../src/ws1-pause/worker.mjs";
 import { createServer } from "node:http";
 import { basename, join } from "node:path";
 import { createV2Store } from "../../src/v2/store.mjs";
@@ -35,7 +37,7 @@ const restoreAuditRows = (store, workstreamId) =>
       (!workstreamId || JSON.stringify(row.details || {}).includes(workstreamId))
   );
 
-test.skip(
+test(
   "AC-001: pausing a running stream ends its agent within one heartbeat, pushes nothing, and resume continues from the kept branch",
   async (t) => {
     const repo = createGitRepoWithOrigin(t, { repoFullName: "acme/widgets" });
@@ -164,6 +166,12 @@ test.skip(
     };
     assert.equal(branchExists(), false, "the agent must not have pushed before pause");
 
+    const unauthorized = await server.request(
+      "POST", `/v1/workstreams/${ws.id}/pause`,
+      { actor: "owner", reason: "substituted credentials" }, { token: "invalid" }
+    );
+    assert.equal(unauthorized.status, 401);
+    assert.equal(isProcessAlive(agentPid), true);
     const pauseStarted = performance.now();
     const paused = await server.request(
       "POST",
@@ -258,7 +266,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: a paused running stream tells its worker to stop, rejects late completion, and resumes from its kept branch",
   async (t) => {
     const fixture = await createM1Router(t);
@@ -549,3 +557,44 @@ test.skip(
     assert.equal(finalRows.find((w) => w.id === byKey.C.id)?.state, "waiting_human");
   }
 );
+
+test("WS1: a revoked launch subprocess stops the actual agent and keeps its commit", async (t) => {
+  const repo = createGitRepoWithOrigin(t, { repoFullName: "acme/widgets" });
+  const dir = tempDir(t, "seos-pause-group-");
+  const fakeBin = writeFakeOpencode(tempDir(t, "seos-pause-bin-"));
+  const pidFile = join(dir, "agent.pid");
+  const root = join(dir, "worktrees");
+  const child = fork(new URL("../../../mac-worker/src/run-v2-launch.mjs", import.meta.url), [], {
+    detached: true,
+    env: {
+      ...process.env,
+      SEOS_WORKER_REPOS: `${repo.repoFullName}:${repo.repo}`,
+      SEOS_WORKTREE_ROOT: root,
+      SEOS_V2_MODE: "opencode",
+      SEOS_V2_OPENCODE_LIVE: "1",
+      SEOS_OPENCODE_BIN: fakeBin,
+      SEOS_V2_VERIFY: "0",
+      FAKE_AGENT_PID_FILE: pidFile,
+      FAKE_AGENT_READY_FILE: join(dir, "ready"),
+      FAKE_AGENT_COUNTER_FILE: join(dir, "count"),
+    },
+  });
+  t.after(() => stopLaunchGroup(child.pid));
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  const branch = "seos/kept-test";
+  child.send({ launch: {
+    id: "launch-test", correlationId: "pause-test",
+    intent: { repo: repo.repoFullName, branch, role: "implementer", prompt: "write work" },
+  } });
+  await waitFor(() => existsSync(join(dir, "ready")), { timeoutMs: 10000 });
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  assert.equal(isProcessAlive(pid), true);
+  const watch = createPauseWatch({ stop: () => stopLaunchGroup(child.pid) });
+  watch.begin("launch-test");
+  assert.equal(watch.observe({ launchHeld: true }), false);
+  assert.equal(watch.observe({ launchHeld: false }), true);
+  await exited;
+  await waitFor(() => !isProcessAlive(pid), { timeoutMs: 1000 });
+  const worktree = join(root, basename(repo.repo), branch.replace(/[^\w.-]+/g, "-"));
+  assert.match(runGit(worktree, ["log", "--format=%s"]), /agent work 1/);
+});
