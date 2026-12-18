@@ -35,6 +35,9 @@ jobs:
         run: node scripts/check-policy.mjs "${{ github.base_ref }}"
       - run: npm test
       - run: npm run test:v2
+      - name: Console scaffold tests
+        run: npm test
+        working-directory: packages/console
       - name: Console type-check
         run: npx tsc -b
         working-directory: packages/console

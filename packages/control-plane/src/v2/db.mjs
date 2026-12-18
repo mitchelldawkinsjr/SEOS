@@ -16,9 +16,29 @@ function migrationVersion(filename) {
   return Number(filename.split("_")[0]);
 }
 
+// better-sqlite3 11 aborts the process on Node 24 when V8 collects a Statement
+// (Statement::~Statement -> RemoveEnvironmentCleanupHook: env != nullptr), so
+// statements are cached per SQL and their dbs pinned here: none is ever collected.
+// shortcut: retains one Statement per distinct SQL per opened db; drop once better-sqlite3 >= 12.
+const PINNED_DBS = new Set();
+
 export function openV2Db(dbPath) {
   mkdirSync(dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
+  const statements = new Map();
+  const prepare = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    let stmt = statements.get(sql);
+    if (!stmt) statements.set(sql, (stmt = prepare(sql)));
+    return stmt;
+  };
+  // The stock pragma() prepares a fresh native Statement per call, bypassing the cache.
+  db.pragma = (source, { simple = false } = {}) => {
+    const stmt = db.prepare(`PRAGMA ${source}`);
+    if (!stmt.reader) return stmt.run(), [];
+    return simple ? stmt.pluck(true).get() : stmt.pluck(false).all();
+  };
+  PINNED_DBS.add(db);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
