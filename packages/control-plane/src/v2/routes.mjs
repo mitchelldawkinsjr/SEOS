@@ -13,6 +13,7 @@ import { createNotifier } from "./notify.mjs";
 import { createPlaneIntegration } from "./plane-sync.mjs";
 import { provisionHubAfterApprove } from "./github-hub.mjs";
 import { editMilestoneText, listMilestoneIds, milestonesDigest, milestoneStatus, needsPlanSeed, seedPlanFromEpic } from "./seed-plan.mjs";
+import { installPauseSupport } from "../ws1-pause/store.mjs";
 import { createV2Store, isCloudWorkerId } from "./store.mjs";
 import { backupV2Db } from "./db.mjs";
 
@@ -41,7 +42,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
   }
 
   const dbPath = process.env.SEOS_V2_DB || join(dataDir, "seos-v2.sqlite");
-  const store = createV2Store(dbPath);
+  const store = installPauseSupport(createV2Store(dbPath));
   store.applySettingOverrides?.(process.env);
   const githubAdapter = github || createGithubAdapter();
   const publishOutbox = createGithubOutboxPublisher(githubAdapter);
