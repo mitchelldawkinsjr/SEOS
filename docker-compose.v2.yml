@@ -82,6 +82,12 @@ services:
       # Steward agent (docs/SETUP-V2.md#steward-agent-optional). Unset = owner-only.
       SEOS_V2_STEWARD_ACTORS: ${SEOS_V2_STEWARD_ACTORS:-}
       SEOS_V2_STEWARD_MAX_FIXUPS: ${SEOS_V2_STEWARD_MAX_FIXUPS:-1}
+      # Cloud workers (docs/CLOUD-WORKERS.md). Empty = built-in defaults; no actor = no cloud rescues.
+      SEOS_V2_CLOUD_STEWARD_ACTOR: ${SEOS_V2_CLOUD_STEWARD_ACTOR:-}
+      SEOS_V2_CLOUD_SILENCE_S: ${SEOS_V2_CLOUD_SILENCE_S:-}
+      SEOS_V2_CLOUD_HARD_MAX_S: ${SEOS_V2_CLOUD_HARD_MAX_S:-}
+      SEOS_V2_CLOUD_RESCUE_HOLD_S: ${SEOS_V2_CLOUD_RESCUE_HOLD_S:-}
+      SEOS_V2_CLOUD_MAX_RESCUES: ${SEOS_V2_CLOUD_MAX_RESCUES:-}
       SEOS_V2_DB: /data/seos-v2.sqlite
       SEOS_V2_SCHEDULER_AUTO: ${SEOS_V2_SCHEDULER_AUTO:-1}
       SEOS_V2_SCHEDULER_INTERVAL_MS: ${SEOS_V2_SCHEDULER_INTERVAL_MS:-15000}
