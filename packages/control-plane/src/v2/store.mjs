@@ -2616,11 +2616,15 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const maxFailures = Math.max(1, Number(process.env.SEOS_V2_MAX_LAUNCH_FAILURES) || 3);
         const prior = db
           .prepare(
-            `SELECT state FROM remote_launches WHERE workstream_id = ? AND state IN ('done','failed')
-               AND COALESCE(json_extract(result_json, '$.code'), '') <> 'auth_required'
-               AND created_at > COALESCE((SELECT MAX(created_at) FROM events WHERE workstream_id = ? AND type = 'unblocked'
-                 AND json_extract(payload_json, '$.actor') IS NOT NULL AND json_extract(payload_json, '$.steward') IS NULL), '')
-             ORDER BY created_at DESC LIMIT ?`
+            `SELECT rl.state FROM remote_launches rl
+               JOIN events e ON e.workstream_id = rl.workstream_id
+                 AND e.type = 'progress'
+                 AND json_extract(e.payload_json, '$.remoteLaunchId') = rl.id
+             WHERE rl.workstream_id = ? AND rl.state IN ('done','failed')
+               AND COALESCE(json_extract(rl.result_json, '$.code'), '') <> 'auth_required'
+               AND e.sequence > COALESCE((SELECT MAX(sequence) FROM events WHERE workstream_id = ? AND type = 'unblocked'
+                 AND json_extract(payload_json, '$.actor') IS NOT NULL AND json_extract(payload_json, '$.steward') IS NULL), 0)
+             ORDER BY e.sequence DESC LIMIT ?`
           )
           // An owner resume starts a fresh streak; a steward resume does not, so an agent cannot loop launches.
           .all(ws.id, ws.id, maxFailures - 1);

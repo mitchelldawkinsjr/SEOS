@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
 
 const pkgDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (relative) => readFileSync(join(pkgDir, relative), "utf8");
@@ -74,6 +75,41 @@ test("router exposes every top-level page route", () => {
   }
   assert.match(app, /<Route element=\{<Shell \/>\}>/);
   assert.match(app, /<Navigate to="\/" replace \/>/);
+});
+
+test("dev server starts and serves the app shell and entry point", async () => {
+  const server = await createServer({
+    root: pkgDir,
+    configFile: join(pkgDir, "vite.config.ts"),
+    logLevel: "silent",
+    server: { host: "127.0.0.1", port: 0 },
+  });
+  try {
+    await server.listen();
+    const url = server.resolvedUrls?.local?.[0];
+    assert.ok(url, "vite did not report a local URL");
+
+    const page = await fetch(url);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /<div id="root"><\/div>/);
+    assert.match(html, /src="\/src\/main\.tsx"/);
+
+    const entry = await fetch(new URL("/src/main.tsx", url));
+    assert.equal(entry.status, 200);
+    assert.match(await entry.text(), /createRoot/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("CI runs the console scaffold tests and type-check", () => {
+  const ci = readFileSync(
+    join(pkgDir, "..", "..", ".github", "workflows", "ci.yml"),
+    "utf8",
+  );
+  assert.match(ci, /run: npm test\s+working-directory: packages\/console/);
+  assert.match(ci, /run: npx tsc -b\s+working-directory: packages\/console/);
 });
 
 test("src and test use the area layout feature slices fill", () => {
