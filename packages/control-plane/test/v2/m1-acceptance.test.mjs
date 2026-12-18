@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { basename, join } from "node:path";
 import { createV2Store } from "../../src/v2/store.mjs";
 import {
@@ -46,7 +47,8 @@ test.skip(
     const pidFile = join(stateDir, "agent.pid");
     const readyFile = join(stateDir, "agent.ready");
     const counterFile = join(stateDir, "agent.count");
-    const heartbeatMs = 300;
+    const heartbeatMs = 1000;
+    const schedulingToleranceMs = 150;
     const server = await startM1Server(t);
 
     const created = await server.request("POST", "/v1/epics", {
@@ -79,8 +81,38 @@ test.skip(
     const ws = workstreams.json.workstreams.find((w) => w.key === "A");
     assert.ok(ws?.id);
 
+    // Observe the real launch heartbeat responses without changing their contents.
+    const heartbeats = [];
+    const proxy = createServer(async (req, res) => {
+      try {
+        const receivedAt = performance.now();
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = Buffer.concat(chunks);
+        const response = await fetch(`${server.url}${req.url}`, {
+          method: req.method,
+          headers: { authorization: req.headers.authorization, "content-type": "application/json" },
+          body: body.length ? body : undefined,
+        });
+        const payload = await response.text();
+        if (req.url === "/v1/workers/v2/heartbeat" && JSON.parse(body).launchId) {
+          heartbeats.push({ receivedAt, at: performance.now(), held: JSON.parse(payload).launchHeld });
+        }
+        res.writeHead(response.status, { "content-type": "application/json" });
+        res.end(payload);
+      } catch (error) {
+        res.writeHead(502);
+        res.end(String(error));
+      }
+    });
+    await new Promise((resolve, reject) => {
+      proxy.once("error", reject);
+      proxy.listen(0, "127.0.0.1", resolve);
+    });
+    t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+
     const worker = await startM1Worker(t, {
-      url: server.url,
+      url: `http://127.0.0.1:${proxy.address().port}`,
       repoFullName: repo.repoFullName,
       repoPath: repo.repo,
       worktreeRoot,
@@ -132,6 +164,7 @@ test.skip(
     };
     assert.equal(branchExists(), false, "the agent must not have pushed before pause");
 
+    const pauseStarted = performance.now();
     const paused = await server.request(
       "POST",
       `/v1/workstreams/${ws.id}/pause`,
@@ -140,21 +173,27 @@ test.skip(
     assert.equal(paused.status, 200);
     assert.equal(stateOf(paused), "waiting_human");
 
+    const pauseAcknowledged = performance.now();
+    const deadline = pauseStarted + heartbeatMs + schedulingToleranceMs;
+    const firstHeartbeat = () => heartbeats.find((hb) =>
+      hb.receivedAt >= pauseAcknowledged || (hb.at >= pauseStarted && hb.held === false)
+    );
+    await waitFor(() => !isProcessAlive(agentPid), {
+      timeoutMs: Math.max(0, deadline - performance.now()),
+      intervalMs: 10,
+      message: "the agent process was not stopped within one heartbeat",
+    });
+    const stoppedAt = performance.now();
+    assert.equal(firstHeartbeat()?.held, false, "first post-pause launch heartbeat must revoke the launch");
+    assert.ok(stoppedAt <= deadline, "agent must exit within one heartbeat of pause");
+    assert.ok(stoppedAt <= firstHeartbeat().at + schedulingToleranceMs,
+      "agent must exit after the first lost-launch heartbeat, before the next heartbeat");
+
     const timeline = await server.request("GET", `/v1/epics/${epicId}/timeline`);
     const pausedEv = pausedEvent(timeline.json.events, ws.id);
     assert.ok(pausedEv, "pause must leave a paused event on the timeline");
     assert.equal(pausedEv.payload?.actor, "owner");
     assert.match(String(pausedEv.payload?.summary || ""), /hold while I review/);
-
-    const pauseStarted = Date.now();
-    await waitFor(() => !isProcessAlive(agentPid), {
-      timeoutMs: heartbeatMs * 5,
-      message: "the agent process was not stopped within the heartbeat window",
-    });
-    assert.ok(
-      Date.now() - pauseStarted < heartbeatMs * 6,
-      "the agent must stop promptly after the pause heartbeat"
-    );
 
     await waitFor(
       async () => {
