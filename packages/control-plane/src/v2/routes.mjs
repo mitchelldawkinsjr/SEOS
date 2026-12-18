@@ -1,4 +1,5 @@
 import { approvedMergeHead, mergePrNumber } from "./merge-guard.mjs";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,7 +80,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
     },
   };
 
-  async function handle(req, res, { pathname, send, readBody, rawBody } = {}) {
+  async function handle(req, res, { pathname, send, readBody, rawBody, principal } = {}) {
     try {
       if (pathname.startsWith("/v1/integrations/plane")) {
         return await planeSync.handle(req, res, { pathname, send, readBody });
@@ -482,6 +483,13 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         const body = await readBody(req);
         const result = store.cancelWorkstream(decodeURIComponent(cancelMatch[1]), body);
         return send(res, 200, result);
+      }
+
+      const restoreMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/restore$/);
+      if (req.method === "POST" && restoreMatch) {
+        const body = await readBody(req);
+        const id = decodeURIComponent(restoreMatch[1]);
+        return send(res, 200, restoreWorkstreamForStore(store, id, body, { principal }));
       }
 
       if (req.method === "GET" && pathname === "/v1/agents") {
@@ -1337,4 +1345,197 @@ async function maybeRollForwardMilestone(store, github, mergeResult) {
     digest,
     autoApproved: Boolean(approved),
   };
+}
+
+// ── WS2 Restore: owner-only, cancelled → waiting_human, audited with reason ──
+
+const RESTORE_FROM = "cancelled";
+const RESTORE_TO = "waiting_human";
+
+function restoreError(status, message, code) {
+  return Object.assign(new Error(message), { status, ...(code ? { code } : {}) });
+}
+
+const refuseRestore = () => restoreError(403, "only the owner can restore a cancelled stream", "E08");
+
+function parseJsonOr(value, fallback) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
+
+/** Missing, blank, agent and steward actors are all refused; nobody is "owner" by default. */
+function assertRestoreActor(actor) {
+  if (typeof actor !== "string") throw refuseRestore();
+  const a = actor.trim().toLowerCase();
+  const stewards = String(process.env.SEOS_V2_STEWARD_ACTORS || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (!a || a.startsWith("agent") || a.includes("agent:") || stewards.includes(a)) throw refuseRestore();
+  return actor.trim();
+}
+
+function serializeRestoredWorkstream(db, w) {
+  const lease = db.prepare("SELECT * FROM leases WHERE workstream_id = ?").get(w.id);
+  const attempt = db
+    .prepare("SELECT * FROM attempts WHERE workstream_id = ? ORDER BY created_at DESC LIMIT 1")
+    .get(w.id);
+  const session = db
+    .prepare(
+      `SELECT * FROM session_bindings WHERE workstream_id = ? AND status = 'active'
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(w.id);
+  const checkpoint = db
+    .prepare("SELECT * FROM checkpoints WHERE workstream_id = ? ORDER BY created_at DESC LIMIT 1")
+    .get(w.id);
+  const cp = checkpoint ? parseJsonOr(checkpoint.payload_json, {}) : null;
+  return {
+    id: w.id,
+    epicId: w.epic_id,
+    key: w.key,
+    title: w.title,
+    role: w.role,
+    state: w.state,
+    status: w.state,
+    agentId: w.agent_id,
+    scopeGlobs: parseJsonOr(w.scope_globs, []),
+    baseSha: w.base_sha,
+    branch: w.branch,
+    prRef: w.pr_ref,
+    githubIssueRef: w.github_issue_ref || null,
+    githubIssueUrl: w.github_issue_url || null,
+    fenceToken: w.fence_token,
+    version: w.version,
+    createdAt: w.created_at,
+    updatedAt: w.updated_at,
+    lease: lease
+      ? { id: lease.id, holder: lease.holder, expiresAt: lease.expires_at, fenceToken: lease.fence_token }
+      : null,
+    attempt: attempt
+      ? {
+          id: attempt.id,
+          state: attempt.state,
+          correlationId: attempt.correlation_id,
+          runRef: attempt.external_run_ref,
+          updatedAt: attempt.updated_at,
+        }
+      : null,
+    session: session
+      ? { id: session.id, sessionRef: session.session_ref, agentId: session.agent_id, status: session.status }
+      : null,
+    checkpoint: cp
+      ? {
+          model: cp.model || null,
+          runRef: cp.runRef || null,
+          sessionRef: cp.sessionRef || null,
+          nextAction: cp.nextAction || null,
+          savedAt: cp.savedAt || checkpoint.created_at,
+        }
+      : null,
+  };
+}
+
+/**
+ * Restore a cancelled workstream to waiting_human. One state change, one
+ * `restored` event and one audit row in a single IMMEDIATE transaction.
+ * Refuses non-owner actors (E08), blank reasons (400), other tenants (404)
+ * and any state other than cancelled (409, which also covers duplicate/concurrent retries).
+ */
+export function restoreWorkstream(
+  db,
+  { orgId, workstreamId, actor, reason, clock = () => new Date().toISOString(), idFactory } = {}
+) {
+  if (!db || typeof db.prepare !== "function") throw restoreError(500, "restore requires a database handle");
+  if (!orgId) throw restoreError(500, "restore requires an organization id");
+  const who = assertRestoreActor(actor);
+  if (typeof reason !== "string" || reason.trim() === "") {
+    throw restoreError(400, "reason is required to restore a cancelled stream");
+  }
+  if (typeof workstreamId !== "string" || workstreamId.trim() === "") {
+    throw restoreError(400, "workstreamId is required");
+  }
+  const newId = idFactory || ((prefix) => `${prefix}_${randomUUID().replace(/-/g, "")}`);
+  const why = reason.trim();
+  const id = workstreamId.trim();
+
+  const run = db.transaction(() => {
+    const ws = db.prepare("SELECT * FROM workstreams WHERE id = ? AND org_id = ?").get(id, orgId);
+    if (!ws) throw restoreError(404, "workstream not found");
+    if (ws.state !== RESTORE_FROM) {
+      throw restoreError(409, `cannot restore from ${ws.state}; only cancelled streams can be restored`);
+    }
+    const ts = clock();
+    const update = db
+      .prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ? AND org_id = ? AND state = ?")
+      .run(RESTORE_TO, ts, ws.id, orgId, RESTORE_FROM);
+    if (update.changes !== 1) throw restoreError(409, "workstream is no longer cancelled");
+    db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(ws.id);
+    db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(ws.id);
+    const seq = db.prepare("SELECT COALESCE(MAX(sequence), 0) AS m FROM events WHERE epic_id = ?").get(ws.epic_id);
+    db.prepare(
+      `INSERT INTO events(id, org_id, epic_id, workstream_id, sequence, type, visibility, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      newId("evt"),
+      orgId,
+      ws.epic_id,
+      ws.id,
+      Number(seq?.m || 0) + 1,
+      "restored",
+      "epic",
+      JSON.stringify({
+        summary: `Restored by ${who}: ${why}`,
+        actor: who,
+        reason: why,
+        previousState: RESTORE_FROM,
+        state: RESTORE_TO,
+      }),
+      ts
+    );
+    db.prepare(
+      "INSERT INTO audit_log(id, org_id, actor, action, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    ).run(
+      newId("aud"),
+      orgId,
+      who,
+      "workstream.restore",
+      JSON.stringify({
+        workstreamId: ws.id,
+        epicId: ws.epic_id,
+        key: ws.key,
+        previousState: RESTORE_FROM,
+        state: RESTORE_TO,
+        reason: why,
+      }),
+      ts
+    );
+    const row = db.prepare("SELECT * FROM workstreams WHERE id = ? AND org_id = ?").get(ws.id, orgId);
+    return { workstream: serializeRestoredWorkstream(db, row) };
+  });
+  return typeof run.immediate === "function" ? run.immediate() : run();
+}
+
+/**
+ * Router entry for POST /v1/workstreams/:id/restore. Over HTTP the server
+ * passes `principal` from the bearer token: only "owner" may restore, and the
+ * audit records that identity, never the body's `actor` claim. In-process
+ * callers (no principal) must name a non-agent actor.
+ */
+export function restoreWorkstreamForStore(store, workstreamId, body = {}, { principal } = {}) {
+  if (principal !== undefined && principal !== "owner") throw refuseRestore();
+  const result = restoreWorkstream(store?.db, {
+    orgId: store?.orgId,
+    workstreamId,
+    actor: principal ?? body?.actor,
+    reason: body?.reason,
+  });
+  if (typeof store?.getWorkstream === "function") {
+    const detailed = store.getWorkstream(typeof workstreamId === "string" ? workstreamId.trim() : workstreamId);
+    if (detailed) result.workstream = detailed;
+  }
+  return result;
 }

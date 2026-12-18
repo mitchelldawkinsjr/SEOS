@@ -1,1 +1,0 @@
-{"paths":["package.json","packages/control-plane/test/v2/m1-acceptance.test.mjs","packages/control-plane/src/v2/routes.mjs"],"reason":"WS1 requires CI to discover the scoped regression tests, enabling the existing two pause AC-001 tests, and production routing to install pause support on createV2Store. These shared paths are outside the approved fixup scope."}

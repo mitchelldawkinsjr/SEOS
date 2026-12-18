@@ -6,7 +6,7 @@ const epicId = "epic-m1";
 const streamId = "ws-cancelled-target";
 const reason = "Cancelled by mistake";
 
-test.skip("AC-001: Restore on the cancelled stream sends its reason and makes it resumable", async (t) => {
+test("AC-001: Restore on the cancelled stream sends its reason and makes it resumable", async (t) => {
   const { createServer } = await import("vite");
   const { chromium, expect } = await import("@playwright/test");
   const server = await createServer({
