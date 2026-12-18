@@ -17,7 +17,7 @@ export class ToolError extends Error {}
  * enableActions is true, always act as `actor` (an agent name the control plane must
  * list in SEOS_V2_STEWARD_ACTORS), and need a preview + confirm round trip.
  */
-export function buildTools({ client, actor = "agent:steward", enableActions = false, now = () => Date.now() } = {}) {
+export function buildTools({ client, actor = "agent:steward", enableActions = false, enableWorker = false, now = () => Date.now() } = {}) {
   if (enableActions && !/^agent:[a-z0-9._-]+$/i.test(String(actor || ""))) {
     throw new Error(`SEOS_MCP_ACTOR must be an agent name like agent:steward (got "${actor}")`);
   }
@@ -220,6 +220,7 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
     };
   }
 
+  if (enableWorker) tools.push(...workerTools(client));
   if (!enableActions) return tools;
 
   const confirmProp = {
@@ -516,4 +517,102 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
   );
 
   return tools;
+}
+
+/**
+ * Cloud worker tools (SEOS_MCP_ENABLE_WORKER=1): a cloud agent takes a SEOS launch, reports
+ * that it is alive, and hands back a pushed branch. No preview step: these are the worker
+ * protocol, not owner decisions. The plane decides what the agent gets (fix work first) and
+ * checks every result (holder, branch, PR marker) before binding it.
+ */
+function workerTools(client) {
+  const work = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
+  const workerId = { type: "string", description: "The workerId seos_worker_claim returned." };
+  return [
+    {
+      name: "seos_worker_claim",
+      title: "Take a SEOS work stream",
+      description:
+        "Take the next SEOS launch this session can do. Fix work comes first: fix rounds after rejected reviews (most rounds first), streams whose runs failed, and parked streams SEOS lets you unstick; new work only when nothing needs fixing. " +
+        "Returns the launch and a brief to follow step by step. If launch is null, wait retryAfterSeconds and claim again. Calling it again while you hold a launch returns that launch.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          agent: { type: "string", enum: ["claude-code", "codex", "cursor", "other"], description: "Which cloud agent you are." },
+          session: { type: "string", description: "A short id that stays the same for this agent session." },
+          repos: { type: "array", items: { type: "string" }, minItems: 1, description: "owner/repo names this session can push to." },
+          branchPrefix: { type: "string", description: 'Set when you can only push branches with a prefix, e.g. "claude/".' },
+        },
+        required: ["agent", "session", "repos"],
+        additionalProperties: false,
+      },
+      annotations: work,
+      handler: (input = {}) => client.cloudClaim(pick(input, ["agent", "session", "repos", "branchPrefix"])),
+    },
+    {
+      name: "seos_worker_heartbeat",
+      title: "Report progress on a SEOS launch",
+      description: "Tell SEOS you are still working, as often as the claim's heartbeatEverySeconds says and right before you push. If held is false, SEOS took the launch back: stop and push nothing.",
+      inputSchema: {
+        type: "object",
+        properties: { workerId, launchId: { type: "string" }, note: { type: "string", description: "One line on where you are (optional)." } },
+        required: ["workerId", "launchId"],
+        additionalProperties: false,
+      },
+      annotations: work,
+      handler: (input = {}) => client.cloudHeartbeat(pick(input, ["workerId", "launchId", "note"])),
+    },
+    {
+      name: "seos_worker_complete",
+      title: "Finish a SEOS launch",
+      description:
+        "Hand the launch back. After pushing, pass branch (SEOS opens the draft PR) or prRef (a PR you opened, whose body has the seos:workstream line). " +
+        "If the work needs files outside the scope, pass scopeGap. If you could not finish, pass ok false with a short message. " +
+        "If SEOS itself caused the failure or the review rounds, add improvement: one concrete change for the owner to decide on.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          workerId,
+          launchId: { type: "string" },
+          ok: { type: "boolean", description: "false when you could not finish." },
+          branch: { type: "string" },
+          prRef: { type: "string" },
+          summary: { type: "string", description: "3 to 6 bullets: what changed, files, tests." },
+          code: { type: "string", enum: ["no_changes", "verification_failed", "verification_env", "worker_shutdown", "cloud_agent_failed"] },
+          message: { type: "string" },
+          model: { type: "string" },
+          scopeGap: {
+            type: "object",
+            properties: { paths: { type: "array", items: { type: "string" } }, reason: { type: "string" } },
+            required: ["paths", "reason"],
+            additionalProperties: false,
+          },
+          improvement: {
+            type: "object",
+            properties: {
+              target: { type: "string", enum: ["implementer", "reviewer", "owner", "repository"] },
+              summary: { type: "string", description: "The change, in one or two sentences." },
+              why: { type: "string", description: "What went wrong that it would prevent." },
+              kind: { type: "string", enum: ["ban", "boundary", "deprecated", "verify_command", "type", "test"], description: "Repository target only." },
+              detail: { type: "string", description: "Repository target only: what the check catches." },
+            },
+            required: ["target", "summary"],
+            additionalProperties: false,
+          },
+        },
+        required: ["workerId", "launchId"],
+        additionalProperties: false,
+      },
+      annotations: work,
+      handler(input = {}) {
+        if (!input.launchId) throw new ToolError("launchId is required");
+        const body = pick(input, ["workerId", "ok", "branch", "prRef", "summary", "code", "message", "model", "scopeGap", "improvement"]);
+        return client.cloudComplete(input.launchId, body);
+      },
+    },
+  ];
+}
+
+function pick(obj, keys) {
+  return Object.fromEntries(keys.filter((k) => obj[k] !== undefined).map((k) => [k, obj[k]]));
 }
