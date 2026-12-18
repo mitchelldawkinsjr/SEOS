@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 export const RULE_VERSION = "learning-2";
 /** Prose rules in prompts at once; more is noise agents learn to ignore. */
 export const MAX_PROSE_RULES = 5;
-const CHECK_KINDS = ["ban", "boundary", "deprecated", "verify_command", "type", "test"];
+export const CHECK_KINDS = ["ban", "boundary", "deprecated", "verify_command", "type", "test"];
 
 const RULES = {
   implementation_defect: {

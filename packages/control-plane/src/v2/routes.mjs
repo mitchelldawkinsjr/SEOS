@@ -12,7 +12,7 @@ import { createNotifier } from "./notify.mjs";
 import { createPlaneIntegration } from "./plane-sync.mjs";
 import { provisionHubAfterApprove } from "./github-hub.mjs";
 import { editMilestoneText, listMilestoneIds, milestonesDigest, milestoneStatus, needsPlanSeed, seedPlanFromEpic } from "./seed-plan.mjs";
-import { createV2Store } from "./store.mjs";
+import { createV2Store, isCloudWorkerId } from "./store.mjs";
 import { backupV2Db } from "./db.mjs";
 
 // Default: a finished milestone only PROPOSES the next plan; a human reviews
@@ -721,6 +721,22 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, { ...result, auto: autoScheduler.status() });
       }
 
+      // Cloud agents (Claude Code, Codex, Cursor sessions) acting as workers through the MCP server.
+      if (req.method === "POST" && pathname === "/v1/workers/v2/cloud/claim") {
+        const { claimCloudLaunch } = await import("./cloud-worker.mjs");
+        return send(res, 200, claimCloudLaunch(store, await readBody(req)));
+      }
+      if (req.method === "POST" && pathname === "/v1/workers/v2/cloud/heartbeat") {
+        const { heartbeatCloudLaunch } = await import("./cloud-worker.mjs");
+        return send(res, 200, heartbeatCloudLaunch(store, await readBody(req)));
+      }
+      const cloudDone = pathname.match(/^\/v1\/workers\/v2\/cloud\/launches\/([^/]+)\/complete$/);
+      if (req.method === "POST" && cloudDone) {
+        const { completeCloudLaunch } = await import("./cloud-worker.mjs");
+        const body = await readBody(req);
+        return send(res, 200, await completeCloudLaunch(store, githubAdapter, decodeURIComponent(cloudDone[1]), body));
+      }
+
       if (req.method === "POST" && pathname === "/v1/workers/v2/heartbeat") {
         const body = await readBody(req);
         const worker = store.upsertWorkerHeartbeat(body);
@@ -771,6 +787,10 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         const body = await readBody(req);
         const workerId = body.workerId || body.id;
         if (!workerId) return send(res, 400, { error: "workerId required" });
+        if (isCloudWorkerId(workerId)) {
+          // Cloud ids claim through /cloud/claim, which keeps reviews and unpushable branches away.
+          return send(res, 400, { error: "cloud workers claim through /v1/workers/v2/cloud/claim", code: "use_cloud_claim" });
+        }
         store.upsertWorkerHeartbeat({
           id: workerId,
           capabilities: body.capabilities || [],
