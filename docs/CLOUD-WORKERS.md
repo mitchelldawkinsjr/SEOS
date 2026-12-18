@@ -27,6 +27,8 @@ SEOS_V2_CLOUD_MAX_RESCUES=2               # per stream, between owner decisions
 - Owner pauses, exhausted escalations and scope requests stay with the owner.
 - Each park is rescued once. Every rescue is a `cloud_rescue` event on the stream.
 
+These lines go in the VPS `.env` in the deploy directory. `docker-compose.v2.yml` passes them to the control plane, and `scripts/deploy-v2-control-plane.sh` keeps them across redeploys. The same goes for the `SEOS_V2_CLOUD_*` timings below.
+
 ## Suggestions back to SEOS
 
 When a stream failed or went round in review because of SEOS itself, the agent can add one `improvement` when it completes: a prose rule for implementers or reviewers, a note for the owner, or a repository check (`ban`, `boundary`, `deprecated`, `verify_command`, `type`, `test`). It lands in Learning as a proposal (`source: cloud-worker`). Nothing reaches prompts or the repository until the owner approves it, exactly as for the learning analyst's proposals.
