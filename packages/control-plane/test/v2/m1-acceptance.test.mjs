@@ -468,7 +468,7 @@ test(
   }
 );
 
-test.skip(
+test(
   "AC-001: Restore refuses non-cancelled streams, cross-tenant ids, and duplicate/concurrent retries without duplicate audit",
   async (t) => {
     const fixture = await createM1Router(t);

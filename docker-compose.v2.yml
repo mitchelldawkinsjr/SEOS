@@ -50,6 +50,8 @@ services:
       PORT: "8787"
       SEOS_DATA_DIR: /data
       CONTROL_PLANE_TOKEN: ${CONTROL_PLANE_TOKEN:-dev}
+      # Owner-only credential (Restore etc.). Unset = owner-only routes refuse over HTTP (E08).
+      SEOS_OWNER_TOKEN: ${SEOS_OWNER_TOKEN:-}
       SEOS_V2_ENABLED: "1"
       SEOS_V2_MODE: ${SEOS_V2_MODE:-opencode}
       SEOS_V2_OPENCODE_LIVE: ${SEOS_V2_OPENCODE_LIVE:-0}
