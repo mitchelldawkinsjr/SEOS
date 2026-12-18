@@ -13,7 +13,7 @@
     "test": "node --test test/*.test.mjs test/v2/*.test.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "dependencies": {
     "@cursor/sdk": "^1.0.18",
@@ -27,7 +27,7 @@
     "@seos/github-adapter": "*",
     "@seos/plane-sync": "*",
     "@seos/validation": "*",
-    "better-sqlite3": "^11.10.0"
+    "better-sqlite3": "^13.2.0"
   },
   "files": [
     "src",

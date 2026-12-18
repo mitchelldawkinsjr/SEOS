@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0 # the policy check diffs against the base branch
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       # package-lock.json is gitignored in this repo, so `npm ci` is not available.
       - run: npm install --no-audit --no-fund
       - name: Git identity for tests that commit in temp repos
