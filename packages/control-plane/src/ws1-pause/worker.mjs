@@ -16,12 +16,21 @@
  */
 import { spawnSync } from "node:child_process";
 
+/**
+ * SIGKILL the launch's process group plus every descendant and its group:
+ * verification shells and proof servers are spawned detached (own group), so
+ * the launch group alone misses them. Descendants are listed before any kill,
+ * while they are still parented to the launch tree.
+ */
 export function stopLaunchGroup(pid) {
   if (!pid) return;
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch (err) {
-    if (err.code !== "ESRCH") throw err;
+  const descendants = collectDescendants(pid);
+  for (const target of [-pid, ...descendants.flatMap((d) => [-d, d])]) {
+    try {
+      process.kill(target, "SIGKILL");
+    } catch (err) {
+      if (err.code !== "ESRCH" && err.code !== "EPERM") throw err;
+    }
   }
 }
 

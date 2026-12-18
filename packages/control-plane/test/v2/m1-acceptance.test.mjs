@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fork } from "node:child_process";
 import { createPauseWatch, stopLaunchGroup } from "../../src/ws1-pause/worker.mjs";
 import { createServer } from "node:http";
@@ -598,3 +598,69 @@ test("WS1: a revoked launch subprocess stops the actual agent and keeps its comm
   const worktree = join(root, basename(repo.repo), branch.replace(/[^\w.-]+/g, "-"));
   assert.match(runGit(worktree, ["log", "--format=%s"]), /agent work 1/);
 });
+
+// F-002: verification shells and proof servers run in their own process groups; pause must end them too.
+for (const stage of ["verification", "proof"]) {
+  test(`WS1: pausing during ${stage} ends its detached processes and keeps the commit`, async (t) => {
+    const repo = createGitRepoWithOrigin(t, { repoFullName: "acme/widgets" });
+    const dir = tempDir(t, `seos-pause-${stage}-`);
+    const mark = join(dir, "pids");
+    // $$ is the detached shell, $! its background child; the marker tells the test both are up.
+    const marker = `sleep 300 & echo $$ $! > ${mark}; wait`;
+    mkdirSync(join(repo.repo, ".seos"), { recursive: true });
+    if (stage === "verification") {
+      writeFileSync(join(repo.repo, ".seos/verify.json"), JSON.stringify({ schema_version: 1, commands: [{ name: "hang", run: marker }] }));
+    } else {
+      writeFileSync(join(repo.repo, ".seos/feature-map.json"), JSON.stringify({
+        start: { run: marker, url: "http://127.0.0.1:9", ready_timeout_s: 300 },
+        features: [{ path: "/" }],
+      }));
+    }
+    runGit(repo.repo, ["add", "-A"]);
+    runGit(repo.repo, ["commit", "-q", "-m", "gate"]);
+    runGit(repo.repo, ["push", "-q", "origin", "main"]);
+    const root = join(dir, "worktrees");
+    const child = fork(new URL("../../../mac-worker/src/run-v2-launch.mjs", import.meta.url), [], {
+      detached: true,
+      env: {
+        ...process.env,
+        SEOS_WORKER_REPOS: `${repo.repoFullName}:${repo.repo}`,
+        SEOS_WORKTREE_ROOT: root,
+        SEOS_V2_MODE: "opencode",
+        SEOS_V2_OPENCODE_LIVE: "1",
+        SEOS_OPENCODE_BIN: writeFakeOpencode(tempDir(t, "seos-pause-bin-")),
+        FAKE_AGENT_HANG_RUNS: "0",
+        FAKE_AGENT_COUNTER_FILE: join(dir, "count"),
+      },
+    });
+    let pids = [];
+    t.after(() => {
+      stopLaunchGroup(child.pid);
+      for (const pid of pids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }
+    });
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    const branch = `seos/kept-${stage}`;
+    child.send({ launch: {
+      id: `launch-${stage}`, correlationId: `pause-${stage}`,
+      intent: { repo: repo.repoFullName, branch, role: "implementer", prompt: "write work", ...(stage === "proof" ? { deliverable: "runtime" } : {}) },
+    } });
+    const readPids = () => (existsSync(mark) ? readFileSync(mark, "utf8").trim().split(/\s+/).map(Number) : []);
+    await waitFor(() => readPids().length === 2, { timeoutMs: 15000 });
+    pids = readPids();
+    assert.ok(pids.every(isProcessAlive), "verify/proof processes running before pause");
+    const watch = createPauseWatch({ stop: () => stopLaunchGroup(child.pid) });
+    watch.begin(`launch-${stage}`);
+    assert.equal(watch.observe({ launchHeld: false }), true);
+    await exited;
+    await waitFor(() => !pids.some(isProcessAlive), { timeoutMs: 1000, message: `survivors: ${pids.filter(isProcessAlive)}` });
+    const worktree = join(root, basename(repo.repo), branch.replace(/[^\w.-]+/g, "-"));
+    assert.match(runGit(worktree, ["log", "--format=%s"]), /agent work 1/);
+    assert.equal(runGit(repo.repo, ["ls-remote", "origin", branch]), "", "nothing pushed after pause");
+  });
+}
