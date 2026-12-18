@@ -1,49 +1,19 @@
-# WS2 — Restore cancelled streams (slice integration)
+# WS2 — Restore cancelled streams
 
-This slice owns the Restore API operation and the console Restore button. The wiring stream links it from the control-plane router and Epic workspace page.
+## Control plane (wired)
 
-## Control plane
+- Operation: `restoreWorkstream` / `restoreWorkstreamForStore` in `packages/control-plane/src/v2/routes.mjs` (it lives there because the control-plane image does not ship `packages/console`).
+- Route: `POST /v1/workstreams/:id/restore` with body `{ reason }`.
+- Errors: `403 E08` for non-owners, `400` for a missing or blank reason, `404` for unknown or cross-tenant ids, `409` for any state other than `cancelled` (including duplicate or concurrent restores).
 
-In `packages/control-plane/src/v2/routes.mjs`:
+### Owner identity
 
-```js
-import { restoreWorkstreamForStore } from "../../../console/src/ws2-restore/restore-api.mjs";
-```
+`CONTROL_PLANE_TOKEN` is shared with workers and the agents they spawn, so it cannot prove the owner. Restore needs the owner credential:
 
-Add beside the cancel route:
+- Set `SEOS_OWNER_TOKEN` (different from `CONTROL_PLANE_TOKEN`) on the control plane. `server.mjs` accepts it for every route, removes it from `process.env` so spawned agents never inherit it, and passes `principal: "owner"` to the router only for that token.
+- Any other caller, including the worker token or open mode, is `principal: "agent"` and gets `403 E08` from restore, whatever `actor` the body claims. The audit row records the authenticated principal (`owner`), not the body's `actor`.
+- If `SEOS_OWNER_TOKEN` is not set, restore over HTTP is refused (fail closed).
 
-```js
-const restoreMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/restore$/);
-if (req.method === "POST" && restoreMatch) {
-  const body = await readBody(req);
-  const result = restoreWorkstreamForStore(
-    store,
-    decodeURIComponent(restoreMatch[1]),
-    body,
-  );
-  return send(res, 200, result);
-}
-```
+## Console (wired)
 
-Optional store method: `restoreWorkstream(workstreamId, body) { return restoreWorkstreamForStore(this, workstreamId, body); }`.
-
-The operation throws `{ status, code }`: `403 E08` for agents/stewards, `400` for a missing/blank reason, `404` for unknown or cross-tenant ids, `409` for any state other than `cancelled` (including duplicate/concurrent restores). The router's existing catch block returns those statuses.
-
-## Console
-
-In `packages/console/src/pages/EpicWorkspace.tsx`, the slice root is `packages/console/src/ws2-restore/`:
-
-```tsx
-import { RestoreButton } from "../ws2-restore/RestoreButton";
-```
-
-Render it in the workstream Ops cell (it renders itself only for `cancelled` streams):
-
-```tsx
-<RestoreButton
-  workstream={w}
-  onRestored={() => Promise.all([timeline.reload(), workstreams.reload()])}
-/>
-```
-
-The button prompts for a reason, posts `{ actor: "owner", reason }` to `/v1/workstreams/:id/restore` with the console bearer token, and refreshes the row so `Resume` appears. Other workstream states render nothing.
+`RestoreButton` is mounted in the Ops cell of `pages/EpicWorkspace.tsx` and renders only for `cancelled` streams. It prompts for a reason, posts to the route with the console bearer token, and reloads the timeline and workstreams so `Resume` appears. **The console token must be the owner token (`SEOS_OWNER_TOKEN`) for Restore to succeed.**

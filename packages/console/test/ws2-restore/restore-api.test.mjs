@@ -8,7 +8,7 @@ import Database from "better-sqlite3";
 import {
   restoreWorkstream,
   restoreWorkstreamForStore,
-} from "../../src/ws2-restore/restore-api.mjs";
+} from "../../../control-plane/src/v2/routes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = resolve(HERE, "../../../control-plane/migrations");

@@ -8,6 +8,7 @@ import { MoneyCell } from "../components/MoneyCell";
 import { MilestonePanel } from "../components/MilestonePanel";
 import { ScopeEditor } from "../components/ScopeEditor";
 import { WorkstreamDag } from "../components/WorkstreamDag";
+import { RestoreButton } from "../ws2-restore/RestoreButton";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
 import { cezarCockpitUrl, cezarRunUrl } from "../lib/cezar";
@@ -680,6 +681,10 @@ export function EpicWorkspacePage() {
                               Cancel
                             </button>
                           ) : null}
+                          <RestoreButton
+                            workstream={w}
+                            onRestored={() => Promise.all([timeline.reload(), workstreams.reload()]).then(() => {})}
+                          />
                         </div>
                       </td>
                     </tr>

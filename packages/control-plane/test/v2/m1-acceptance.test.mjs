@@ -365,7 +365,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: the owner can Restore a cancelled stream to waiting_human, with actor and reason audited, then resume it",
   async (t) => {
     const fixture = await createM1Router(t);
@@ -416,7 +416,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: Restore is owner-only: agents and stewards get E08, missing reason is refused, and nothing changes",
   async (t) => {
     const fixture = await createM1Router(t);
@@ -549,3 +549,73 @@ test.skip(
     assert.equal(finalRows.find((w) => w.id === byKey.C.id)?.state, "waiting_human");
   }
 );
+
+test("AC-001 F-001: over real HTTP only the owner token can Restore; the shared worker/agent token gets E08 whatever actor it claims", async (t) => {
+  const { default: Database } = await import("better-sqlite3");
+  const OWNER = "m1-owner-token";
+  const server = await startM1Server(t, { env: { SEOS_OWNER_TOKEN: OWNER } });
+  const created = await server.request("POST", "/v1/epics", {
+    title: "Restore auth",
+    objective: "restore auth",
+    repoFullName: "acme/widgets",
+  });
+  assert.equal(created.status, 201);
+  const epicId = created.json.epic.id;
+  const plan = {
+    objective: "restore auth",
+    workstreams: [{ key: "A", title: "A", role: "implementer", scopeGlobs: ["src/**"] }],
+    dependencies: [],
+  };
+  assert.equal((await server.request("POST", `/v1/epics/${epicId}/plan`, { plan })).status, 200);
+  assert.equal((await server.request("POST", `/v1/epics/${epicId}/approve`, { actor: "owner" })).status, 200);
+  const list = async () =>
+    (await server.request("GET", `/v1/workstreams?epicId=${encodeURIComponent(epicId)}`)).json.workstreams;
+  const ws = (await list())[0];
+  const cancelled = await server.request("POST", `/v1/workstreams/${ws.id}/cancel`, { actor: "owner", reason: "oops" });
+  assert.equal(cancelled.status, 200);
+
+  const db = new Database(join(server.dataDir, "seos-v2.sqlite"), { readonly: true });
+  t.after(() => db.close());
+  const store = { db };
+
+  // Agent credential (the shared CONTROL_PLANE_TOKEN): owner, omitted, blank and agent actors are all refused.
+  for (const body of [
+    { actor: "owner", reason: "forged owner" },
+    { reason: "omitted actor" },
+    { actor: "", reason: "blank actor" },
+    { actor: "   ", reason: "blank actor" },
+    { actor: null, reason: "null actor" },
+    { actor: "agent:bot", reason: "agent actor" },
+  ]) {
+    const denied = await server.request("POST", `/v1/workstreams/${ws.id}/restore`, body);
+    assert.equal(denied.status, 403, JSON.stringify({ body, got: denied.json }));
+    assert.equal(denied.json.code, "E08");
+  }
+  const bogus = await server.request("POST", `/v1/workstreams/${ws.id}/restore`, { reason: "x" }, { token: "nope" });
+  assert.equal(bogus.status, 401);
+  assert.equal((await list()).find((w) => w.id === ws.id).state, "cancelled");
+  assert.equal(restoreAuditRows(store, ws.id).length, 0);
+
+  // Owner credential: restored and audited as the authenticated owner with the reason, whatever the body claims.
+  const ok = await server.request(
+    "POST",
+    `/v1/workstreams/${ws.id}/restore`,
+    { actor: "agent:bot", reason: "owner restores over HTTP" },
+    { token: OWNER }
+  );
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(stateOf(ok), "waiting_human");
+  const audit = restoreAuditRows(store, ws.id);
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].actor, "owner");
+  assert.equal(audit[0].details.reason, "owner restores over HTTP");
+
+  const resumed = await server.request(
+    "POST",
+    `/v1/workstreams/${ws.id}/resume`,
+    { actor: "owner", reason: "continue after restore" },
+    { token: OWNER }
+  );
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.json));
+  assert.equal(stateOf(resumed), "ready");
+});
