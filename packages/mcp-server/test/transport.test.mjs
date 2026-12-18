@@ -60,7 +60,7 @@ test("http: needs its own bearer token, answers JSON, 202 for notifications", as
     const get = await fetch(url, { headers: { authorization: "Bearer mcp-test-token" } });
     assert.equal(get.status, 405);
     const tools = await (await post({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json();
-    assert.equal(tools.result.tools.length, 5);
+    assert.equal(tools.result.tools.length, 6);
   } finally {
     await new Promise((r) => server.close(r));
   }

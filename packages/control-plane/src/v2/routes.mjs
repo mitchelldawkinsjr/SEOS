@@ -11,13 +11,14 @@ import { createBoardSync } from "./board-sync.mjs";
 import { createNotifier } from "./notify.mjs";
 import { createPlaneIntegration } from "./plane-sync.mjs";
 import { provisionHubAfterApprove } from "./github-hub.mjs";
-import { listMilestoneIds, milestoneStatus, needsPlanSeed, seedPlanFromEpic } from "./seed-plan.mjs";
+import { editMilestoneText, listMilestoneIds, milestonesDigest, milestoneStatus, needsPlanSeed, seedPlanFromEpic } from "./seed-plan.mjs";
 import { createV2Store } from "./store.mjs";
 import { backupV2Db } from "./db.mjs";
 
 // Default: a finished milestone only PROPOSES the next plan; a human reviews
 // scopes/dependencies and approves it in the console. Opt in to auto-run with =1.
-const MILESTONE_AUTO_APPROVE = process.env.SEOS_V2_MILESTONE_AUTO_APPROVE === "1";
+// Read live: the owner can change it in Settings without a restart.
+const milestoneAutoApprove = () => process.env.SEOS_V2_MILESTONE_AUTO_APPROVE === "1";
 
 const SPEC_ROOT = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -40,6 +41,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
 
   const dbPath = process.env.SEOS_V2_DB || join(dataDir, "seos-v2.sqlite");
   const store = createV2Store(dbPath);
+  store.applySettingOverrides?.(process.env);
   const githubAdapter = github || createGithubAdapter();
   const publishOutbox = createGithubOutboxPublisher(githubAdapter);
   const autoScheduler = createAutoScheduler({ store });
@@ -85,6 +87,16 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, store.getCapabilities());
       }
 
+      if (req.method === "GET" && pathname === "/v1/settings") {
+        return send(res, 200, store.getSettings());
+      }
+      const settingMatch = pathname.match(/^\/v1\/settings\/([A-Za-z]+)$/);
+      if (req.method === "POST" && settingMatch) {
+        // One owner-changeable setting (see EDITABLE_SETTINGS in the store). value: null resets it.
+        const body = await readBody(req);
+        if (!("value" in body)) return send(res, 400, { error: "value required (null resets it)" });
+        return send(res, 200, store.setSetting(settingMatch[1], body.value, { actor: body.actor || "owner" }));
+      }
       if (req.method === "GET" && pathname === "/v1/settings/model-matrix") {
         return send(res, 200, store.getModelMatrix());
       }
@@ -196,8 +208,62 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         if (!epic) return send(res, 404, { error: "epic not found" });
         return send(res, 200, {
           epicId,
-          autoApprove: MILESTONE_AUTO_APPROVE,
+          autoApprove: milestoneAutoApprove(),
+          digest: milestonesDigest(epic.objective || ""),
+          nextPicked: store.getNextMilestone(epicId),
           ...milestoneStatus(epic, store.listWorkstreams({ epicId }), store.provenCriteria(epicId)),
+        });
+      }
+
+      // Change milestones: add, rename, reorder, rewrite a checklist, or pick the next one to plan.
+      // Owner, or a steward in the owner's name with Agent approvals on (plan item 9, option A).
+      // With dryRun the reply is the before/after preview and nothing is saved.
+      if (req.method === "POST" && msMatch) {
+        const epicId = decodeURIComponent(msMatch[1]);
+        const body = await readBody(req);
+        const input = {
+          changes: body.changes || [],
+          next: body.next,
+          expectedDigest: body.expectedDigest || null,
+          actor: body.actor || "owner",
+          onBehalfOf: body.onBehalfOf || null,
+        };
+        const checked = store.planMilestoneEdit(epicId, input);
+        const preview = { epicId, digest: checked.digest, before: checked.before, after: checked.after, added: checked.added, next: checked.next, recordedBy: checked.recordedBy };
+        if (body.dryRun) return send(res, 200, { dryRun: true, ...preview });
+
+        // The GitHub issue is where milestones live; write the change there first so the
+        // next refresh from the issue keeps it.
+        let objective = checked.objective;
+        let issueUpdated = false;
+        const epic = store.getEpic(epicId);
+        const canWriteIssue =
+          epic.githubIssueRef && typeof githubAdapter.getIssue === "function" && typeof githubAdapter.updateIssueBody === "function";
+        if (checked.changed && canWriteIssue) {
+          const issue = await githubAdapter.getIssue({ githubIssueRef: epic.githubIssueRef });
+          if (!issue?.ok) return send(res, 502, { error: issue?.message || "couldn't read the GitHub issue" });
+          if (milestonesDigest(issue.body || "") !== checked.digest) {
+            return send(res, 409, { error: "The GitHub issue's milestones differ from SEOS's copy. Refresh the epic, then try again.", code: "E_STALE" });
+          }
+          objective = editMilestoneText(issue.body || "", input.changes).objective;
+          const wrote = await githubAdapter.updateIssueBody({ githubIssueRef: epic.githubIssueRef, body: objective });
+          if (wrote && wrote.ok === false) return send(res, 502, { error: wrote.message || "couldn't update the GitHub issue" });
+          issueUpdated = true;
+        }
+        store.saveMilestoneEdit(epicId, {
+          objective,
+          next: checked.next,
+          recordedBy: checked.recordedBy,
+          reason: body.reason || null,
+          changes: input.changes,
+        });
+        const fresh = store.getEpic(epicId);
+        return send(res, 200, {
+          ...preview,
+          issueUpdated,
+          digest: milestonesDigest(fresh.objective || ""),
+          nextPicked: store.getNextMilestone(epicId),
+          ...milestoneStatus(fresh, store.listWorkstreams({ epicId }), store.provenCriteria(epicId)),
         });
       }
 
@@ -214,7 +280,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
           const usedKeys = store.listUsedWorkstreamKeys(epicId);
           const lastSeeded = store.getLatestApprovedSeed(epicId)?.milestone || null;
           plan = seedPlanFromEpic(current, {
-            milestone: body.milestone || plan.milestone,
+            milestone: body.milestone || plan.milestone || store.getNextMilestone(epicId) || undefined,
             usedKeys,
             lastSeeded,
             includeReviewers: body.includeReviewers !== false,
@@ -368,6 +434,33 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, {
           workstream: store.rerunWorkstream(decodeURIComponent(rerunMatch[1]), body),
         });
+      }
+
+      const scopeDecisionMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/scope-decision$/);
+      if (req.method === "POST" && scopeDecisionMatch) {
+        const body = await readBody(req);
+        return send(res, 200, store.scopeDecision(decodeURIComponent(scopeDecisionMatch[1]), body));
+      }
+
+      const scopeTransferMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/scope\/transfer$/);
+      if (req.method === "POST" && scopeTransferMatch) {
+        const body = await readBody(req);
+        return send(res, 200, store.transferScope(decodeURIComponent(scopeTransferMatch[1]), body));
+      }
+
+      const dependsMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/depends-on$/);
+      if (req.method === "POST" && dependsMatch) {
+        const body = await readBody(req);
+        return send(res, 200, store.addDependency(decodeURIComponent(dependsMatch[1]), body));
+      }
+
+      if (req.method === "GET" && pathname === "/v1/scope-locks") {
+        const locksUrl = new URL(req.url || "/", "http://localhost");
+        return send(res, 200, store.listScopeLocks({ epicId: locksUrl.searchParams.get("epicId") || null }));
+      }
+
+      if (req.method === "GET" && pathname === "/v1/needs-you") {
+        return send(res, 200, store.listNeedsYou());
       }
 
       const scopeMatch = pathname.match(/^\/v1\/workstreams\/([^/]+)\/scope$/);
@@ -635,7 +728,19 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         const launchHeld = body.launchId
           ? store.heartbeatRemoteLaunch(body.launchId, body.id)
           : undefined;
-        return send(res, 200, { worker, launchHeld });
+        // A waiting owner request (today only "open the Claude login") rides on the reply.
+        const command = store.takeWorkerCommand(body.id) || undefined;
+        return send(res, 200, { worker, launchHeld, command });
+      }
+
+      const claudeLoginMatch = pathname.match(/^\/v1\/workers\/v2\/([^/]+)\/claude-login$/);
+      if (req.method === "POST" && claudeLoginMatch) {
+        const body = await readBody(req);
+        const workerId = decodeURIComponent(claudeLoginMatch[1]);
+        const actor = body.actor || "owner";
+        if (body.action === "open") return send(res, 200, store.requestClaudeLogin(workerId, { actor }));
+        if (body.action === "done") return send(res, 200, store.clearClaudeLogin(workerId, { actor, reason: "owner says the login is fixed" }));
+        return send(res, 400, { error: 'action must be "open" or "done"' });
       }
 
       if (req.method === "GET" && pathname === "/v1/workers/v2") {
@@ -1130,6 +1235,7 @@ async function maybeRollForwardMilestone(store, github, mergeResult) {
   let nextPlan;
   try {
     nextPlan = seedPlanFromEpic(epic, {
+      milestone: store.getNextMilestone(resolvedEpicId) || undefined,
       usedKeys,
       lastSeeded,
       includeReviewers: true,
@@ -1153,7 +1259,7 @@ async function maybeRollForwardMilestone(store, github, mergeResult) {
     proposed?.plans?.[0]?.digest;
 
   let approved = null;
-  if (MILESTONE_AUTO_APPROVE && digest) {
+  if (milestoneAutoApprove() && digest) {
     approved = store.approvePlan(resolvedEpicId, {
       digest,
       actor: "owner",

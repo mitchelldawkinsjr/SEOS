@@ -18,7 +18,7 @@ import {
 import { reviewAttempt } from "@seos/validation";
 import { modelMatrixSettings, validateModelMatrixOverrides } from "@seos/core/scheduler";
 import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
-import { milestoneStatus, unacceptedCriteria } from "./seed-plan.mjs";
+import { describeMilestones, editMilestoneText, milestonesDigest, milestoneStatus, unacceptedCriteria } from "./seed-plan.mjs";
 import { computeIntelligence } from "./intelligence.mjs";
 import { checkPlan, MAX_PROSE_RULES } from "./learning.mjs";
 
@@ -159,6 +159,194 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     },
 
     /**
+     * Read-only view of the settings that shape how SEOS runs, with where each value
+     * comes from: a switch the owner flipped (stored in meta), the policy file, the
+     * server environment, or the built-in default. Secrets are never included.
+     */
+    getSettings({ env = process.env } = {}) {
+      const fromEnv = (key, fallback, describe = (v) => v) => {
+        const raw = env[key];
+        return raw === undefined || raw === ""
+          ? { value: fallback, source: "default", envKey: key }
+          : { value: describe(raw), source: "environment", envKey: key };
+      };
+      const fromMeta = (metaKey, fallback) => {
+        const raw = this.getMeta(metaKey);
+        return raw === null || raw === undefined
+          ? { value: fallback, source: "default" }
+          : { value: raw === "1", source: "owner" };
+      };
+      const fallbackTo = (v) => String(v).toLowerCase().trim() || "off";
+      // An owner change from the Command Center wins over the environment and policy file.
+      const owned = (key, row) => {
+        const o = this.getSettingOverride(key);
+        const spec = EDITABLE_SETTINGS[key];
+        const base = spec ? { ...row, editable: true, choices: spec.values || null, min: spec.min, max: spec.max } : row;
+        return o ? { ...base, value: o.value, source: "owner", changedBy: o.actor, changedAt: o.at } : base;
+      };
+      const rows = [
+        {
+          key: "maxConcurrentWorkstreams",
+          group: "Scheduling",
+          label: "Streams at once",
+          value: policy.maxConcurrentWorkstreams ?? 3,
+          source: "policy",
+          notes: "How many streams can run at the same time. The scheduler uses a change on its next tick.",
+        },
+        {
+          key: "schedulerAuto",
+          group: "Scheduling",
+          label: "Automatic scheduling",
+          ...fromEnv("SEOS_V2_SCHEDULER_AUTO", true, (v) => v !== "0"),
+          notes: "When off, streams only start from a manual tick.",
+        },
+        {
+          key: "schedulerIntervalMs",
+          group: "Scheduling",
+          label: "Scheduler interval (ms)",
+          ...fromEnv("SEOS_V2_SCHEDULER_INTERVAL_MS", 15000, (v) => Number(v)),
+          notes: "How often the scheduler looks for ready streams.",
+        },
+        {
+          key: "autoMerge",
+          group: "Approvals",
+          label: "Auto-merge",
+          ...fromMeta("auto_merge", false),
+          notes: "When on, review-approved PRs merge without a second click.",
+        },
+        {
+          key: "autoScope",
+          group: "Approvals",
+          label: "Auto-scope",
+          ...fromMeta("auto_scope", false),
+          notes: "When on, narrow scope-change requests are approved and the stream resumes.",
+        },
+        {
+          key: "milestoneAutoApprove",
+          group: "Approvals",
+          label: "Milestone auto-approve",
+          ...fromEnv("SEOS_V2_MILESTONE_AUTO_APPROVE", false, (v) => v === "1"),
+          notes: "When on, each new milestone plan is approved without you.",
+        },
+        {
+          key: "agentApprovals",
+          group: "Approvals",
+          label: "Agent approvals in your name",
+          value: false,
+          source: "default",
+          notes:
+            "When on, a steward agent can approve a plan or change milestones in your name, after you say yes to it. Each one is pinned to what you saw and recorded as owner via MCP.",
+        },
+        {
+          key: "codexFallback",
+          group: "Model fallbacks",
+          label: "Codex fallback",
+          ...fromEnv("SEOS_V2_CODEX_FALLBACK", "off", fallbackTo),
+          notes: "Where ChatGPT Plus work goes while its usage limit is spent.",
+        },
+        {
+          key: "reviewerFallback",
+          group: "Model fallbacks",
+          label: "Reviewer fallback",
+          ...fromEnv("SEOS_V2_REVIEWER_FALLBACK", "off", fallbackTo),
+          notes: "Where review work goes while Claude is spent.",
+        },
+        {
+          key: "opencodeFallback",
+          group: "Model fallbacks",
+          label: "OpenCode fallback",
+          ...fromEnv("SEOS_V2_OPENCODE_FALLBACK", "off", fallbackTo),
+          notes: "Where OpenCode work goes while it is unavailable.",
+        },
+        {
+          key: "meteredEnabled",
+          group: "Spend",
+          label: "Metered (paid) overflow",
+          value: Boolean(policy.meteredEnabled),
+          source: "policy",
+          notes: "When off, nothing runs on pay-per-use routes.",
+        },
+        {
+          key: "monthlyMeteredCapUsd",
+          group: "Spend",
+          label: "Monthly metered cap (USD)",
+          value: policy.monthlyMeteredCapUsd ?? null,
+          source: "policy",
+          notes: "Ceiling for pay-per-use spend in a month.",
+        },
+      ];
+      return {
+        settings: rows.map((r) => {
+          const row = { editable: false, ...r };
+          return EDITABLE_SETTINGS[row.key] ? owned(row.key, row) : row;
+        }),
+      };
+    },
+
+    /** The stream cap the scheduler uses: the owner's change, else the policy file, else 3. */
+    maxConcurrentWorkstreams() {
+      const o = this.getSettingOverride("maxConcurrentWorkstreams");
+      return Number(o?.value) || policy.maxConcurrentWorkstreams || 3;
+    },
+
+    getSettingOverride(key) {
+      const raw = this.getMeta(`setting:${key}`);
+      const v = raw ? parseJson(raw, null) : null;
+      return v && v.value !== undefined && v.value !== null ? v : null;
+    },
+
+    /**
+     * Owner change to an editable setting. `value: null` goes back to the default.
+     * Settings the scheduler reads from the environment are applied to `env` too, so the
+     * running control plane uses them at once; applySettingOverrides re-applies them on boot.
+     */
+    setSetting(key, value, { actor = "owner", env = process.env } = {}) {
+      assertOwnerOnly(actor, "change settings");
+      if (key === "autoMerge" || key === "autoScope") {
+        // These have their own endpoints, which also sweep what is already waiting.
+        throw Object.assign(new Error(`${key} has its own switch: /v1/settings/${key === "autoMerge" ? "auto-merge" : "auto-scope"}`), { status: 400, code: "E_SETTING" });
+      }
+      const spec = EDITABLE_SETTINGS[key];
+      if (!spec) throw Object.assign(new Error(`${key} can't be changed here`), { status: 400, code: "E_SETTING" });
+      let next = value;
+      if (next !== null) {
+        if (spec.type === "int") {
+          next = Number(next);
+          if (!Number.isInteger(next) || next < spec.min || next > spec.max) {
+            throw Object.assign(new Error(`${key} must be a whole number from ${spec.min} to ${spec.max}`), { status: 400, code: "E_SETTING" });
+          }
+        } else if (spec.type === "bool") {
+          if (typeof next !== "boolean") throw Object.assign(new Error(`${key} must be true or false`), { status: 400, code: "E_SETTING" });
+        } else if (spec.type === "enum") {
+          next = String(next).toLowerCase().trim();
+          if (!spec.values.includes(next)) {
+            throw Object.assign(new Error(`${key} must be one of ${spec.values.join(", ")}`), { status: 400, code: "E_SETTING" });
+          }
+        }
+      }
+      if (next === null) {
+        db.prepare("DELETE FROM meta WHERE key = ?").run(`setting:${key}`);
+      } else {
+        this.setMeta(`setting:${key}`, JSON.stringify({ value: next, actor, at: now() }));
+      }
+      if (spec.envKey) applyEnvSetting(env, spec, next);
+      return { key, value: next, actor, reset: next === null };
+    },
+
+    /** On boot: put the owner's saved changes back over the server environment. */
+    applySettingOverrides(env = process.env) {
+      const applied = [];
+      for (const [key, spec] of Object.entries(EDITABLE_SETTINGS)) {
+        if (!spec.envKey) continue;
+        const o = this.getSettingOverride(key);
+        if (!o) continue;
+        applyEnvSetting(env, spec, o.value);
+        applied.push(key);
+      }
+      return applied;
+    },
+
+    /**
      * With auto-scope on, a stream parked only for a scope change gets the paths it asked
      * for (an attempt's scope-gap paths, or paths a scope-gap review names) and goes back
      * to work: a review park through allowFixup, an attempt park through resume. Broad,
@@ -192,10 +380,19 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         if (tried) continue;
         const current = normalizeScope(parseJson(ws.scope_globs, []));
         const asked = review ? scopePathsFromReview(p) : Array.isArray(p.paths) ? p.paths : [];
-        const globs = normalizeScope(asked).filter((g) => isAutoScopeGlob(g) && !scopeCovers(current, g));
+        const missing = normalizeScope(asked).filter((g) => !scopeCovers(current, g));
+        const globs = missing.filter((g) => isAutoScopeGlob(g));
         const reason = "auto-approved scope change";
         try {
-          if (!globs.length) throw new Error("no specific, safe paths to add");
+          if (!globs.length) {
+            // Say what the owner must decide, so the park is not mistaken for a plain repair.
+            const held = missing.slice(0, 10);
+            throw new Error(
+              held.length
+                ? `only the owner can add ${held.join(", ")}`
+                : "the request names no specific paths to add"
+            );
+          }
           withTransaction(db, () => {
             this.widenScope(ws.id, { globs, actor, reason });
             if (review) this.allowFixup(ws.id, { actor, reason });
@@ -219,6 +416,254 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }
       }
       return out;
+    },
+
+    /**
+     * Everything waiting on the owner, one row each: plan approvals and every stream parked
+     * for a person (scope requests, rejected reviews, pauses, other blockers). A stream parked
+     * twice or more in a row for the same reason carries `repeat`.
+     */
+    listNeedsYou() {
+      const items = [];
+      for (const w of this.listWorkerHeartbeats()) {
+        if (!w.claudeLogin?.needed) continue;
+        items.push({
+          id: `login:${w.id}`,
+          kind: "login",
+          workerId: w.id,
+          title: `Claude isn't logged in on ${w.meta?.hostname || w.id}`,
+          summary: `Claude launches skip this worker until you log in again. ${w.claudeLogin.message || ""}`.trim(),
+          since: w.claudeLogin.since,
+        });
+      }
+      for (const e of this.listEpics().filter((x) => x.state === "awaiting_approval")) {
+        items.push({ id: `plan:${e.id}`, kind: "plan", epicId: e.id, epicTitle: e.title, title: e.title, since: e.updatedAt });
+      }
+      const parked = db
+        .prepare(
+          `SELECT w.*, e.title AS epic_title FROM workstreams w JOIN epics e ON e.id = w.epic_id
+           WHERE w.state = ? AND e.org_id = ? ORDER BY w.updated_at ASC`
+        )
+        .all(WorkstreamState.waiting_human, orgId);
+      for (const ws of parked) {
+        const parks = parkHistory(db, ws.id, 10);
+        const last = parks[0];
+        const p = last?.payload || {};
+        const reviewPark = last?.type === "review_verdict";
+        const scopeAsk = reviewPark ? Boolean(p.scopeGap) : p.code === "scope_gap";
+        const kind = scopeAsk ? "scope" : reviewPark ? "review" : p.code === "paused" ? "paused" : "parked";
+        const row = {
+          id: `ws:${ws.id}`,
+          kind,
+          epicId: ws.epic_id,
+          epicTitle: ws.epic_title,
+          workstreamId: ws.id,
+          key: ws.key,
+          title: ws.title || ws.key,
+          code: last ? parkCode(last) : null,
+          summary: String((reviewPark ? p.reviewSummary || p.summary : p.summary) || "").slice(0, 600),
+          since: last?.createdAt || ws.updated_at,
+        };
+        if (scopeAsk) {
+          const current = normalizeScope(parseJson(ws.scope_globs, []));
+          const asked = normalizeScope(reviewPark ? scopePathsFromReview(p) : Array.isArray(p.paths) ? p.paths : []);
+          row.scope = {
+            current,
+            asked: asked.filter((g) => !scopeCovers(current, g)),
+            heldBecause: autoScopeSkipReason(db, ws.id, last.id),
+            locks: asked.map((g) => this.scopeLockHolder(ws.id, g)).filter(Boolean),
+          };
+        }
+        let repeat = 0;
+        for (const ev of parks) {
+          if (parkCode(ev) !== row.code) break;
+          repeat += 1;
+        }
+        if (repeat >= 2) row.repeat = { count: repeat, code: row.code };
+        items.push(row);
+      }
+      return { items, count: items.length, asOf: now() };
+    },
+
+    /** The other stream holding `glob` in the same repo, or null. */
+    scopeLockHolder(workstreamId, glob) {
+      const row = db
+        .prepare(
+          `SELECT l.resource_key, w.id, w.key, w.state, w.epic_id,
+                  EXISTS(SELECT 1 FROM leases WHERE workstream_id = w.id) AS leased
+           FROM scope_locks l JOIN workstreams w ON w.id = l.workstream_id
+           WHERE l.resource_key = ? AND l.workstream_id <> ?
+             AND l.repo_id IS (SELECT e.repo_id FROM workstreams x JOIN epics e ON e.id = x.epic_id WHERE x.id = ?)`
+        )
+        .get(glob, workstreamId, workstreamId);
+      return row ? serializeLock(row) : null;
+    },
+
+    /** Scope locks in the repo of `epicId` (every epic in that repo), or in every repo. */
+    listScopeLocks({ epicId = null } = {}) {
+      const rows = db
+        .prepare(
+          `SELECT l.resource_key, w.id, w.key, w.state, w.epic_id,
+                  EXISTS(SELECT 1 FROM leases WHERE workstream_id = w.id) AS leased
+           FROM scope_locks l JOIN workstreams w ON w.id = l.workstream_id
+           WHERE l.org_id = ? AND (? IS NULL OR l.repo_id = (SELECT repo_id FROM epics WHERE id = ?))
+           ORDER BY l.resource_key`
+        )
+        .all(orgId, epicId, epicId);
+      return { locks: rows.map(serializeLock) };
+    },
+
+    /**
+     * Owner's answer to a scope request: add the paths, then resume the stream (blocker park)
+     * or allow its fix round (review park), in one transaction, as sweepAutoScope does.
+     */
+    scopeDecision(workstreamId, { globs = [], actor = "owner", reason = null } = {}) {
+      assertOwnerOnly(actor, "decide a scope request");
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        if (ws.state !== WorkstreamState.waiting_human) {
+          throw Object.assign(new Error(`${ws.key} is not waiting on you (state ${ws.state})`), { status: 409 });
+        }
+        const why = reason || "owner approved the scope change";
+        const { added } = this.widenScope(ws.id, { globs, actor, reason: why });
+        const park = latestParkReason(db, ws.id);
+        if (park.type === "review_verdict") this.allowFixup(ws.id, { actor, reason: why });
+        else this.resumeWorkstream(ws.id, { actor, reason: why });
+        return { workstream: this.getWorkstream(ws.id), added };
+      });
+    },
+
+    /**
+     * Move `glob` from the stream holding it to `workstreamId`. Only while the holder is not
+     * running (no lease). The holder loses the path from its scope and its lock; the target
+     * gains it in its scope and takes the lock at its next claim.
+     */
+    transferScope(workstreamId, { glob, actor = "owner", reason = null } = {}) {
+      assertOwnerOnly(actor, "move a scope path");
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        const [g] = normalizeScope([glob]);
+        if (!g) throw Object.assign(new Error("glob required"), { status: 400 });
+        const holder = this.scopeLockHolder(ws.id, g);
+        if (!holder) throw Object.assign(new Error(`no other stream holds ${g}`), { status: 409 });
+        if (holder.running) {
+          throw Object.assign(
+            new Error(`${holder.key} is running and holds ${g}; wait for it or depend on it`),
+            { status: 409, code: "E03" }
+          );
+        }
+        const from = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(holder.workstreamId);
+        db.prepare("DELETE FROM scope_locks WHERE workstream_id = ? AND resource_key = ?").run(from.id, g);
+        const left = normalizeScope(parseJson(from.scope_globs, [])).filter((x) => x !== g);
+        db.prepare("UPDATE workstreams SET scope_globs = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(left), now(), from.id);
+        appendEvent({
+          orgId,
+          epicId: from.epic_id,
+          workstreamId: from.id,
+          type: "progress",
+          payload: {
+            summary: `${from.key}: ${actor} moved ${g} to ${ws.key}${reason ? ` (${String(reason).slice(0, 300)})` : ""}`,
+            code: "scope_transferred_out",
+            actor,
+            glob: g,
+            to: ws.id,
+            scopeGlobs: left,
+          },
+        });
+        const { added } = this.widenScope(ws.id, { globs: [g], actor, reason: reason || `moved from ${from.key}` });
+        return { workstream: this.getWorkstream(ws.id), from: this.getWorkstream(from.id), added };
+      });
+    },
+
+    /** Make `workstreamId` wait for `onWorkstreamId` (same epic) to merge. */
+    addDependency(workstreamId, { onWorkstreamId, actor = "owner", condition = "merged" } = {}) {
+      assertOwnerOnly(actor, "add a dependency");
+      return withTransaction(db, () => {
+        const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+        const on = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(onWorkstreamId);
+        if (!ws || !on) throw Object.assign(new Error("not found"), { status: 404 });
+        if (ws.id === on.id) throw Object.assign(new Error("a stream cannot depend on itself"), { status: 400 });
+        if (ws.epic_id !== on.epic_id) {
+          throw Object.assign(new Error(`${on.key} is in another epic; wait for it to finish instead`), { status: 409 });
+        }
+        if (!["merged", "completed"].includes(condition)) {
+          throw Object.assign(new Error("condition must be merged or completed"), { status: 400 });
+        }
+        if (dependsOn(db, on.id, ws.id)) {
+          throw Object.assign(new Error(`${on.key} already waits on ${ws.key}; that would be a loop`), { status: 409 });
+        }
+        db.prepare(
+          `INSERT OR IGNORE INTO dependency_edges(id, epic_id, from_workstream_id, to_workstream_id, condition)
+           VALUES (?, ?, ?, ?, ?)`
+        ).run(newId("dep"), ws.epic_id, on.id, ws.id, condition);
+        if (ws.state === WorkstreamState.ready && hasUnmetDependencies(db, ws.id)) {
+          db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(WorkstreamState.blocked_dependency, now(), ws.id);
+        }
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "progress",
+          payload: { summary: `${ws.key} now waits for ${on.key} (${condition}), set by ${actor}`, code: "dependency_added", actor, on: on.id },
+        });
+        return { workstream: this.getWorkstream(ws.id) };
+      });
+    },
+
+    /** Lapsed Claude login on a worker: { needed, message, since, launchId } or null. */
+    claudeLoginState(workerId) {
+      const raw = this.getMeta(`claude_login:${workerId}`);
+      const v = raw ? parseJson(raw, null) : null;
+      return v && v.needed ? v : null;
+    },
+
+    markClaudeLoginNeeded(workerId, { message = "", launchId = null } = {}) {
+      const prev = this.claudeLoginState(workerId);
+      const v = {
+        needed: true,
+        message: String(message || "").slice(0, 500),
+        since: prev?.since || now(),
+        launchId,
+      };
+      this.setMeta(`claude_login:${workerId}`, JSON.stringify(v));
+      return v;
+    },
+
+    /** Owner says the login is fixed, or a Claude launch on that worker just succeeded. */
+    clearClaudeLogin(workerId, { actor = "owner", reason = null } = {}) {
+      if (actor !== "worker") assertOwnerOnly(actor, "clear a worker's login warning");
+      const had = Boolean(this.claudeLoginState(workerId));
+      if (had) {
+        this.setMeta(`claude_login:${workerId}`, JSON.stringify({ needed: false, clearedAt: now(), actor, reason }));
+      }
+      return { workerId, cleared: had };
+    },
+
+    /**
+     * Ask a worker to open the Claude login in Terminal on its Mac. Only this fixed
+     * command kind exists; the worker runs its own configured login command.
+     */
+    requestClaudeLogin(workerId, { actor = "owner" } = {}) {
+      assertOwnerOnly(actor, "ask a worker to open the Claude login");
+      if (!this.getWorkerHeartbeat(workerId)) {
+        throw Object.assign(new Error("worker not found"), { status: 404 });
+      }
+      const command = { id: newId("cmd"), kind: "claude_login", at: now(), actor };
+      this.setMeta(`worker_command:${workerId}`, JSON.stringify(command));
+      return { workerId, command };
+    },
+
+    /** Hand a waiting command to its worker once (delivered with the heartbeat reply). */
+    takeWorkerCommand(workerId) {
+      const key = `worker_command:${workerId}`;
+      const command = parseJson(this.getMeta(key) || "null", null);
+      if (!command) return null;
+      db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+      // A login request older than 15 minutes is stale; don't pop Terminal up long after.
+      if (Date.now() - Date.parse(command.at) > 15 * 60_000) return null;
+      return command;
     },
 
     getCapabilities() {
@@ -543,10 +988,140 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       });
     },
 
-    approvePlan(epicId, { digest, actor = "owner", authorized = true } = {}) {
+    /**
+     * A steward agent acting in the owner's name (plan item 9, option A). Allowed only when the
+     * call says so, the agent is a configured steward and the owner's Agent approvals switch is
+     * on. Returns what to record as the actor. Agents acting as themselves still get E08.
+     */
+    actingForOwner(actor, onBehalfOf, what) {
+      const e08 = (message) => Object.assign(new Error(message), { status: 403, code: "E08" });
+      if (onBehalfOf !== "owner") throw e08(`agents can't ${what}; only the owner can`);
+      if (!isStewardActor(actor)) throw e08(`only a configured steward can ${what} in the owner's name`);
+      if (!this.getSettingOverride("agentApprovals")?.value) {
+        throw e08(`Agent approvals are off. The owner can turn them on in Settings to let a steward ${what} in their name.`);
+      }
+      return `owner via MCP (${String(actor).trim().toLowerCase()})`;
+    },
+
+    /** The milestone the owner picked to plan next, if any. Cleared once a plan for it is approved. */
+    getNextMilestone(epicId) {
+      return this.getMeta(`next_milestone:${epicId}`) || null;
+    },
+
+    /**
+     * Check a milestone edit and work out the result, without saving. Owner, or a steward in
+     * the owner's name (which must pin expectedDigest). Running or finished milestones keep their
+     * checklist and place; only their title can change.
+     */
+    planMilestoneEdit(epicId, { changes = [], next, expectedDigest = null, actor = "owner", onBehalfOf = null, objective } = {}) {
+      const epic = this.getEpic(epicId);
+      if (!epic) throw Object.assign(new Error("epic not found"), { status: 404 });
+      const bad = (message, status = 400, code = "E_MILESTONE") => Object.assign(new Error(message), { status, code });
+      let recordedBy = actor;
+      if (isAgentActor(actor)) {
+        recordedBy = this.actingForOwner(actor, onBehalfOf, "change milestones");
+        if (!expectedDigest) throw bad("a change in the owner's name must name the milestones digest it was shown", 400, "E_DIGEST");
+      }
+      const base = typeof objective === "string" ? objective : epic.objective || "";
+      const digest = milestonesDigest(base);
+      if (expectedDigest && expectedDigest !== digest) {
+        throw bad("The milestones changed since they were shown. Look again before changing them.", 409, "E_STALE");
+      }
+      const status = milestoneStatus(epic, this.listWorkstreams({ epicId }), this.provenCriteria(epicId)).milestones;
+      const started = new Map(status.map((m) => [m.id, !["not_started", "draft"].includes(m.status) ? m.status : null]));
+      const up = (id) => String(id || "").toUpperCase();
+      for (const c of Array.isArray(changes) ? changes : []) {
+        if (c?.op === "setBullets" && started.get(up(c.id))) {
+          throw bad(`${up(c.id)} is ${started.get(up(c.id))}; its checklist can't change now`, 409);
+        }
+        if (c?.op === "move" && started.get(up(c.id))) {
+          throw bad(`${up(c.id)} is ${started.get(up(c.id))}; only milestones that haven't started can move`, 409);
+        }
+        const anchorAt = c?.op === "add" && c.after ? status.findIndex((m) => m.id === up(c.after)) : -1;
+        if (anchorAt !== -1) {
+          const later = status.slice(anchorAt + 1);
+          const blocked = later.find((m) => started.get(m.id));
+          if (blocked) throw bad(`a new milestone can't go before ${blocked.id}, which is ${started.get(blocked.id)}`, 409);
+        }
+      }
+      if (!(Array.isArray(changes) && changes.length) && next === undefined) throw bad("nothing to change");
+      const result = Array.isArray(changes) && changes.length ? editMilestoneText(base, changes) : { objective: base, added: [] };
+      // A moved milestone can sit next to a started one, but never ahead of one it was behind.
+      const order = (text) => describeMilestones(text).map((m) => m.id);
+      const was = order(base);
+      const now = order(result.objective);
+      for (const c of Array.isArray(changes) ? changes : []) {
+        if (c?.op !== "move") continue;
+        const id = up(c.id);
+        const passed = was.slice(0, was.indexOf(id)).find((s) => started.get(s) && now.indexOf(s) > now.indexOf(id));
+        if (passed) throw bad(`${id} can't move ahead of ${passed}, which is ${started.get(passed)}`, 409);
+      }
+      let nextPick = this.getNextMilestone(epicId);
+      if (next !== undefined) {
+        if (next === null || next === "") nextPick = null;
+        else {
+          const want = up(next);
+          const after = describeMilestones(result.objective);
+          if (!after.some((m) => m.id === want)) throw bad(`no milestone ${want}`);
+          if (started.get(want) === "done") throw bad(`${want} is done; pick one that isn't`, 409);
+          // Plans still go in milestone order, so everything before the pick must be done.
+          const before = after.slice(0, after.findIndex((m) => m.id === want));
+          const open = before.find((m) => started.get(m.id) !== "done" && !(m.bullets.length && m.bullets.every((b) => b.checked)));
+          if (open) throw bad(`${open.id} comes before ${want} and isn't done; move ${want} ahead of it first`, 409);
+          nextPick = want;
+        }
+      }
+      return {
+        epicId,
+        digest,
+        recordedBy,
+        before: describeMilestones(base),
+        after: describeMilestones(result.objective),
+        added: result.added,
+        next: nextPick,
+        objective: result.objective,
+        changed: result.objective !== base,
+      };
+    },
+
+    /** Save a checked milestone edit (see planMilestoneEdit) and record who made it. */
+    saveMilestoneEdit(epicId, { objective, next, recordedBy, reason = null, changes = [] }) {
       return withTransaction(db, () => {
-        if (!authorized || actor === "agent" || actor.startsWith("agent:")) {
-          throw Object.assign(new Error("unauthorized approval"), { status: 403 });
+        const row = db.prepare("SELECT objective FROM epics WHERE id = ?").get(epicId);
+        if (!row) throw Object.assign(new Error("epic not found"), { status: 404 });
+        if (typeof objective === "string" && objective !== row.objective) {
+          db.prepare("UPDATE epics SET objective = ?, updated_at = ? WHERE id = ?").run(objective, now(), epicId);
+        }
+        if (next) this.setMeta(`next_milestone:${epicId}`, next);
+        else db.prepare("DELETE FROM meta WHERE key = ?").run(`next_milestone:${epicId}`);
+        const ops = (changes || []).map((c) => `${c.op} ${c.id || c.title || ""}`.trim());
+        appendEvent({
+          orgId,
+          epicId,
+          type: "milestones_edited",
+          payload: {
+            summary: `Milestones changed by ${recordedBy}${ops.length ? `: ${ops.join(", ")}` : ""}${next ? `; next to plan: ${next}` : ""}`,
+            actor: recordedBy,
+            changes: changes || [],
+            next: next || null,
+            reason,
+          },
+        });
+        return this.getEpic(epicId);
+      });
+    },
+
+    approvePlan(epicId, { digest, actor = "owner", authorized = true, onBehalfOf = null, reason = null } = {}) {
+      return withTransaction(db, () => {
+        if (!authorized) throw Object.assign(new Error("unauthorized approval"), { status: 403 });
+        // Agents can't approve as themselves. A steward may approve in the owner's name only
+        // with the owner's switch on and the exact digest the owner saw (option A, plan item 9).
+        let approvedBy = actor;
+        if (isAgentActor(actor)) {
+          approvedBy = this.actingForOwner(actor, onBehalfOf, "approve plans");
+          if (!digest) {
+            throw Object.assign(new Error("an approval in the owner's name must name the plan digest"), { status: 400, code: "E_DIGEST" });
+          }
         }
         const plan = db
           .prepare(
@@ -564,7 +1139,11 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const ts = now();
         db.prepare(
           `UPDATE plan_revisions SET approved = 1, approved_by = ?, approved_at = ? WHERE id = ?`
-        ).run(actor, ts, plan.id);
+        ).run(approvedBy, ts, plan.id);
+        const planned = parseJson(plan.plan_json, {})?.seed?.milestone;
+        if (planned && this.getNextMilestone(epicId) === planned) {
+          db.prepare("DELETE FROM meta WHERE key = ?").run(`next_milestone:${epicId}`);
+        }
         db.prepare(`UPDATE epics SET state = ?, updated_at = ? WHERE id = ?`).run(
           EpicState.active,
           ts,
@@ -593,9 +1172,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           epicId,
           type: "decision_approved",
           payload: {
-            summary: `Plan digest ${plan.digest.slice(0, 12)} approved`,
+            summary: `Plan digest ${plan.digest.slice(0, 12)} approved${approvedBy !== actor ? " (owner via MCP)" : ""}`,
             digest: plan.digest,
-            actor,
+            actor: approvedBy,
+            ...(approvedBy !== actor ? { agent: actor, reason: reason || null } : {}),
           },
         });
         enqueueOutbox(
@@ -1991,7 +2571,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      * return the workstream to ready so a later tick can retry.
      * Uncertain launches must use reconcileLaunch (no runRef) instead.
      */
-    failLaunch(correlationId, { code = "launch_failed", message = "" } = {}) {
+    failLaunch(correlationId, { code = "launch_failed", message = "", countsAsFailure = true } = {}) {
       return withTransaction(db, () => {
         const attempt = db
           .prepare("SELECT * FROM attempts WHERE correlation_id = ?")
@@ -2037,6 +2617,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const prior = db
           .prepare(
             `SELECT state FROM remote_launches WHERE workstream_id = ? AND state IN ('done','failed')
+               AND COALESCE(json_extract(result_json, '$.code'), '') <> 'auth_required'
                AND created_at > COALESCE((SELECT MAX(created_at) FROM events WHERE workstream_id = ? AND type = 'unblocked'
                  AND json_extract(payload_json, '$.actor') IS NOT NULL AND json_extract(payload_json, '$.steward') IS NULL), '')
              ORDER BY created_at DESC LIMIT ?`
@@ -2044,8 +2625,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           // An owner resume starts a fresh streak; a steward resume does not, so an agent cannot loop launches.
           .all(ws.id, ws.id, maxFailures - 1);
         const firstOk = prior.findIndex((r) => r.state !== "failed");
-        const streak = 1 + (firstOk === -1 ? prior.length : firstOk);
-        const parked = streak >= maxFailures;
+        // A launch that never reached the agent (lapsed worker login) is requeued and not counted.
+        const streak = countsAsFailure ? 1 + (firstOk === -1 ? prior.length : firstOk) : 0;
+        const parked = countsAsFailure && streak >= maxFailures;
         db.prepare(
           `UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?`
         ).run(parked ? WorkstreamState.waiting_human : WorkstreamState.ready, ts, ws.id);
@@ -2222,6 +2804,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return rows.map((w) => ({
         ...w,
         healthy: Date.parse(w.lastSeenAt) >= cutoff,
+        claudeLogin: this.claudeLoginState(w.id),
       }));
     },
 
@@ -2573,7 +3156,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      * in waiting_human: the implementer re-runs with the latest findings and its
      * reviewer reviews again. Each grant buys exactly one more attempt.
      */
-    allowFixup(workstreamId, { actor = "owner", reason = null } = {}) {
+    allowFixup(workstreamId, { actor = "owner", reason = null, inScope = false } = {}) {
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
@@ -2598,6 +3181,19 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           throw Object.assign(
             new Error(`${ws.key} is not waiting on a rejected review (state ${ws.state})`),
             { status: 409 }
+          );
+        }
+        // A scope-gap review cannot be repaired inside the current scope: a plain round only
+        // re-parks it. Widen the scope first, or say the round is meant for in-scope findings.
+        if (verdict.scopeGap && !inScope && !scopeWidenedSinceReview(db, ws.id)) {
+          const current = normalizeScope(parseJson(ws.scope_globs, []));
+          const asked = normalizeScope(scopePathsFromReview(verdict)).filter((g) => !scopeCovers(current, g));
+          throw Object.assign(
+            new Error(
+              `${ws.key}'s review needs a scope change${asked.length ? ` (${asked.slice(0, 10).join(", ")})` : ""}: ` +
+                "widen the scope first, or pass inScope: true to fix only the in-scope findings"
+            ),
+            { status: 409, code: "scope_gap" }
           );
         }
         const ts = now();
@@ -2827,6 +3423,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           `SELECT workstream_id AS workstreamId, COUNT(*) AS n
            FROM remote_launches
            WHERE state = 'failed' AND updated_at >= ?
+             AND COALESCE(json_extract(result_json, '$.code'), '') <> 'auth_required'
            GROUP BY workstream_id`
         )
         .all(cutoff);
@@ -2872,10 +3469,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           )
           .get(workerId);
         if (held) return serializeRemoteLaunch(held);
+        const loginLapsed = Boolean(this.claudeLoginState(workerId)?.needed);
         const row = db
           .prepare(`SELECT r.* FROM remote_launches r JOIN workstreams w ON w.id = r.workstream_id WHERE r.state = 'queued' AND w.state NOT IN ('merged','cancelled') ORDER BY r.created_at ASC`)
           .all()
-          .find((r) => repoMatches(parseJson(r.intent_json, {})?.repo, repos));
+          .find((r) => {
+            const intent = parseJson(r.intent_json, {});
+            if (!repoMatches(intent?.repo, repos)) return false;
+            // A worker whose Claude login lapsed takes no Claude launches until it is fixed.
+            return !(loginLapsed && isClaudeIntent(intent));
+          });
         if (!row) return null;
         const ts = now();
         db.prepare(
@@ -3164,7 +3767,18 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }
       }
 
-      if (result && result.ok === false) {
+      const loginWorker = workerId || row.claimed_by || null;
+      if (result && result.ok === false && String(result.code || "") === "auth_required") {
+        bind = this.failLaunch(correlationId, {
+          code: "claude_login",
+          message: `Claude isn't logged in on ${loginWorker || "the worker"}; the launch went back in the queue. ${result.message || ""}`.trim(),
+          countsAsFailure: false,
+        });
+        db.prepare(
+          `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ?`
+        ).run(JSON.stringify(result), ts, id);
+        if (loginWorker) this.markClaudeLoginNeeded(loginWorker, { message: result.message || "", launchId: row.id });
+      } else if (result && result.ok === false) {
         bind = this.failLaunch(correlationId, {
           code: result.code || "launch_failed",
           message: result.message || result.error || "remote launch failed",
@@ -3285,6 +3899,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         db.prepare(
           `UPDATE remote_launches SET state = 'done', result_json = ?, updated_at = ? WHERE id = ?`
         ).run(JSON.stringify(result), ts, id);
+        // A Claude run that got this far proves the worker's login works again.
+        if (loginWorker && isClaudeIntent(parseJson(row.intent_json, {}))) {
+          this.clearClaudeLogin(loginWorker, { actor: "worker", reason: "Claude launch succeeded" });
+        }
       }
 
       if (workerId || row.claimed_by) {
@@ -3484,6 +4102,99 @@ function assertHumanOrSteward(actor, action, message) {
 }
 
 /** Why a waiting_human stream is parked: its newest blocker or rejected review. */
+/** Park events (blocker, or a review left for the owner), newest first. */
+function parkHistory(db, workstreamId, limit = 10) {
+  return db
+    .prepare(
+      `SELECT id, type, payload_json, created_at FROM events WHERE workstream_id = ?
+         AND (type = 'blocker'
+              OR (type = 'review_verdict' AND json_extract(payload_json, '$.repairDisposition') = 'owner_action_required'))
+       ORDER BY created_at DESC, sequence DESC LIMIT ?`
+    )
+    .all(workstreamId, limit)
+    .map((r) => ({ id: r.id, type: r.type, payload: parseJson(r.payload_json, {}), createdAt: r.created_at }));
+}
+
+/** One word for why a stream was parked, so repeats can be compared. */
+function parkCode(ev) {
+  if (ev.type === "review_verdict") return ev.payload?.scopeGap ? "scope_gap" : "review_rejected";
+  return ev.payload?.code || "blocker";
+}
+
+/** Why auto-scope left this park for the owner, if it looked at it. */
+function autoScopeSkipReason(db, workstreamId, parkEventId) {
+  const row = db
+    .prepare(
+      `SELECT payload_json FROM events WHERE workstream_id = ? AND json_extract(payload_json, '$.code') = 'auto_scope_skipped'
+         AND json_extract(payload_json, '$.parkEventId') = ? ORDER BY sequence DESC LIMIT 1`
+    )
+    .get(workstreamId, parkEventId);
+  if (!row) return null;
+  const m = String(parseJson(row.payload_json, {}).summary || "").match(/left for the owner \((.*)\)$/s);
+  return m ? m[1] : null;
+}
+
+function serializeLock(r) {
+  return {
+    glob: r.resource_key,
+    workstreamId: r.id,
+    key: r.key,
+    state: r.state,
+    epicId: r.epic_id,
+    running: Boolean(r.leased) || ["leased", "running", "validating"].includes(r.state),
+  };
+}
+
+/** True when `a` already waits (directly or through others) on `b`. */
+function dependsOn(db, a, b, seen = new Set()) {
+  if (seen.has(a)) return false;
+  seen.add(a);
+  const ups = db.prepare("SELECT from_workstream_id AS f FROM dependency_edges WHERE to_workstream_id = ?").all(a);
+  return ups.some((u) => u.f === b || dependsOn(db, u.f, b, seen));
+}
+
+/** Owner-only steps: refuse agents and stewards. */
+/**
+ * Settings the owner can change in the Command Center. Spend settings stay in the policy file.
+ * Scheduler on/off and interval need a restart, so they stay read-only too.
+ */
+const EDITABLE_SETTINGS = {
+  maxConcurrentWorkstreams: { type: "int", min: 1, max: 10 },
+  agentApprovals: { type: "bool" },
+  milestoneAutoApprove: { type: "bool", envKey: "SEOS_V2_MILESTONE_AUTO_APPROVE" },
+  codexFallback: { type: "enum", values: ["off", "claude", "opencode"], envKey: "SEOS_V2_CODEX_FALLBACK" },
+  reviewerFallback: { type: "enum", values: ["off", "codex", "opencode"], envKey: "SEOS_V2_REVIEWER_FALLBACK" },
+  opencodeFallback: { type: "enum", values: ["off", "codex", "claude"], envKey: "SEOS_V2_OPENCODE_FALLBACK" },
+};
+
+/** The environment's own value for each key, kept so a reset can put it back. */
+const envAsDeployed = new WeakMap();
+
+function applyEnvSetting(env, spec, value) {
+  if (!envAsDeployed.has(env)) envAsDeployed.set(env, {});
+  const saved = envAsDeployed.get(env);
+  if (!(spec.envKey in saved)) saved[spec.envKey] = env[spec.envKey];
+  if (value === null) {
+    if (saved[spec.envKey] === undefined) delete env[spec.envKey];
+    else env[spec.envKey] = saved[spec.envKey];
+    return;
+  }
+  if (spec.type === "bool") env[spec.envKey] = value ? "1" : "0";
+  else if (value === "off") delete env[spec.envKey];
+  else env[spec.envKey] = String(value);
+}
+
+/** Launch intent that runs on Claude (the same test the rate-limit path uses). */
+function isClaudeIntent(intent = {}) {
+  return intent.provider === "Claude Pro" || /sonnet|opus|claude/i.test(String(intent.label || ""));
+}
+
+function assertOwnerOnly(actor, what) {
+  if (isAgentActor(actor) || isStewardActor(actor)) {
+    throw Object.assign(new Error(`only the owner can ${what}`), { status: 403, code: "E08" });
+  }
+}
+
 function latestParkReason(db, workstreamId) {
   const row = db
     .prepare(
@@ -3503,7 +4214,21 @@ export function scopePathsFromReview(payload = {}) {
   const text = [payload.reviewSummary, ...findings.flatMap((f) => [f?.issue, f?.fix, f?.problem, f?.expected])]
     .filter(Boolean)
     .join("\n");
-  return [...text.matchAll(/(?<![\w@./:-])((?:[\w.-]+\/)+(?:\*\*|[\w*-]+\.[A-Za-z0-9]+))(?![\w/])/g)].map((m) => m[1]);
+  return [...text.matchAll(/(?<![\w@./:-])((?:[\w.-]+\/)+(?:\*\*|[\w*-]+\.[A-Za-z0-9]+))(?![\w/])/g)]
+    .map((m) => m[1])
+    .filter((path) => !path.startsWith(".seos/")); // SEOS's own gap note, never a scope request
+}
+
+/** True when the stream's scope was widened after its latest review verdict. */
+function scopeWidenedSinceReview(db, workstreamId) {
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM events w WHERE w.workstream_id = ? AND json_extract(w.payload_json, '$.code') = 'scope_widened'
+           AND w.sequence > (SELECT MAX(sequence) FROM events WHERE workstream_id = ? AND type = 'review_verdict')`
+      )
+      .get(workstreamId, workstreamId)
+  );
 }
 
 /** Safe to approve without the owner: no top-level wildcard, dotfiles, CI, dependencies or vendored code. */

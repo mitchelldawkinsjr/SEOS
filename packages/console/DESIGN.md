@@ -13,7 +13,7 @@ The visual style is **Obsidian Precision** — a deep charcoal-emerald dark-mode
 
 The palette is anchored in a deep obsidian-green neutral (`#0B0F0D`) paired with a calm sage-emerald primary (`#A0D1BB` in dark mode, `#2B6A54` in light mode) for active controls and healthy control-plane states. Semantic status roles — amber `warning` for `mock / no-spend` and pending human gates, crimson `error` for disconnected or failed probes, and cool `info` for contextual telemetry — are reserved strictly for state signaling and never used decoratively.
 
-- **Primary:** Calm emerald-sage for primary actions (`Open portfolio`, `Approve gate`) and active navigation indicators.
+- **Primary:** Calm emerald-sage for primary actions (`Open epics`, `Approve gate`) and active navigation indicators.
 - **Warning:** High-visibility amber for `mock / no-spend` runtime posture, budget thresholds, and human approval gates.
 - **Error:** Crisp coral-red for unsupported capabilities, failed probes, or halted workstreams.
 - **Surface Hierarchy:** Four distinct dark surface tiers (`surface` -> `surface-container-low` -> `surface-container` -> `surface-container-high`) separate the command shell, posture strip, operational panels, and interactive rows without heavy drop shadows.
@@ -237,9 +237,9 @@ motion:
 ## Voice & Content Strategy
 
 - **Tone of voice:** Direct, factual, and operator-focused. State exact system facts (`Authenticated against http://82.25.91.63:8788 with Bearer token`, `Default V2 mode — no live provider spend until budgets are authorized`). Never use marketing fluff or AI buzzwords.
-- **Capitalisation:** Sentence case for headings, labels, buttons, and table headers (`Control plane status`, `Open portfolio`, `Capability probes`); uppercase monospace/label-sm only for compact telemetry keys (`MODE`, `FRESHNESS`, `GITHUB`, `CEZAR`, `SPEND`).
-- **Button and action labels:** Action-oriented verb phrases (`Open portfolio`, `Review approvals`, `Authorize budget`, `Run probe`), never `Submit` or `OK`.
-- **Empty, loading, and error states:** Every table and panel names what is absent and why (`No active workstreams — create an epic in Portfolio to dispatch agents`, `cezar.auth — unsupported in current runtime`), with a concrete next step when actionable.
+- **Capitalisation:** Sentence case for headings, labels, buttons, and table headers (`Control plane status`, `Open epics`, `Capability probes`); uppercase monospace/label-sm only for compact telemetry keys (`MODE`, `FRESHNESS`, `GITHUB`, `CEZAR`, `SPEND`).
+- **Button and action labels:** Action-oriented verb phrases (`Open epics`, `Review approvals`, `Authorize budget`, `Run probe`), never `Submit` or `OK`.
+- **Empty, loading, and error states:** Every table and panel names what is absent and why (`No active workstreams — create an epic in Epics to dispatch agents`, `cezar.auth — unsupported in current runtime`), with a concrete next step when actionable.
 - **Numbers, dates, and units:** All timestamps, counts, and currency figures use `tabular-nums` (`Dec 2, 2026, 02:08 UTC`, `$0.00 / $250.00`).
 
 ## Components

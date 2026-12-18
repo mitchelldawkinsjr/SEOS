@@ -64,7 +64,7 @@ test("auto-scope: broad or risky requests stay parked for the owner, logged once
   try {
     store.setAutoScope(true);
     const [first] = store.sweepAutoScope();
-    assert.match(first.skipped, /no specific, safe paths/);
+    assert.equal(first.skipped, "only the owner can add src/**, .github/workflows/ci.yml", "names what the owner must decide");
     assert.equal(key("F").state, "waiting_human");
     assert.deepEqual(store.sweepAutoScope(), [], "the same park is not retried every tick");
   } finally {
@@ -90,5 +90,39 @@ test("auto-scope: an attempt's scope gap gets its paths and the stream resumes",
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("allow-fixup: a scope-gap park needs the scope widened first, or an explicit in-scope round", async () => {
+  const { store, key, cleanup } = await reviewPark([
+    {
+      id: "F-001",
+      issue: "Browser tests skip in CI; .seos/scope-gap.json asks for it.",
+      fix: "Owner widens the scope to .github/workflows/ci.yml.",
+    },
+  ]);
+  try {
+    assert.throws(
+      () => store.allowFixup(key("F").id, { actor: "owner" }),
+      (e) => e.status === 409 && e.code === "scope_gap" && /\(\.github\/workflows\/ci\.yml\)/.test(e.message),
+      "a plain round cannot clear a scope gap; .seos/ notes are not named"
+    );
+    assert.equal(key("F").state, "waiting_human", "nothing changed");
+    store.widenScope(key("F").id, { globs: [".github/workflows/ci.yml"], actor: "owner" });
+    store.allowFixup(key("F").id, { actor: "owner" });
+    assert.equal(key("F").state, "changes_requested");
+  } finally {
+    cleanup();
+  }
+});
+
+test("allow-fixup: inScope grants a round on a scope-gap park without widening", async () => {
+  const { store, key, cleanup } = await reviewPark([{ id: "F-001", issue: "Needs src/lib/state.ts, outside this scope." }]);
+  try {
+    store.allowFixup(key("F").id, { actor: "owner", inScope: true });
+    assert.equal(key("F").state, "changes_requested");
+    assert.deepEqual(key("F").scopeGlobs, ["src/timer/**"]);
+  } finally {
+    cleanup();
   }
 });

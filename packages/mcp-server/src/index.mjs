@@ -1,6 +1,7 @@
 export { createControlPlaneClient, ControlPlaneError } from "./client.mjs";
 export { buildTools, ToolError } from "./tools.mjs";
 export { createMcpHandler, serveStdio, createHttpServer, SUPPORTED_PROTOCOL_VERSIONS } from "./server.mjs";
+export { createOAuth } from "./oauth.mjs";
 export * from "./analysis.mjs";
 
 import { createControlPlaneClient } from "./client.mjs";
@@ -17,6 +18,13 @@ export function configFromEnv(env = process.env) {
     httpToken: env.SEOS_MCP_HTTP_TOKEN || "",
     httpHost: env.SEOS_MCP_HTTP_HOST || "127.0.0.1",
     httpPort: Number(env.SEOS_MCP_HTTP_PORT || 8788),
+    oauth: env.SEOS_MCP_OAUTH === "1",
+    publicUrl: env.SEOS_MCP_PUBLIC_URL || "",
+    oauthStore: env.SEOS_MCP_OAUTH_STORE || "",
+    oauthRedirectHosts: (env.SEOS_MCP_OAUTH_REDIRECT_HOSTS || "claude.ai,claude.com")
+      .split(",")
+      .map((h) => h.trim())
+      .filter(Boolean),
   };
 }
 

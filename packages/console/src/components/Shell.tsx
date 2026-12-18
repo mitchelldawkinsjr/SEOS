@@ -1,30 +1,55 @@
+import { useEffect } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { api, getApiConfig } from "../api/client";
 import { useResource } from "../hooks/useResource";
+import { WorkerStrip } from "./WorkerStrip";
 import { describeRuntimePosture } from "../lib/format";
 
-const nav = [
+type NavItem = { to: string; label: string; icon: string; end?: boolean; badge?: boolean };
+
+const nav: NavItem[] = [
   { to: "/", label: "Status", end: true, icon: "dashboard" },
-  { to: "/portfolio", label: "Portfolio", icon: "folder_managed" },
+  { to: "/epics", label: "Epics", icon: "folder_managed" },
   { to: "/economics", label: "Economics", icon: "payments" },
   { to: "/context", label: "Context", icon: "hub" },
-  { to: "/approvals", label: "Approvals", icon: "verified_user" },
+  { to: "/needs-you", label: "Needs you", icon: "notifications_active", badge: true },
   { to: "/runtime", label: "Runtime", icon: "memory" },
   { to: "/inbox", label: "Inbox", icon: "inbox" },
   { to: "/integrations/plane", label: "Plane", icon: "sync_alt" },
+  { to: "/settings", label: "Settings", icon: "settings" },
 ];
 
 /** Primary PWA bottom tabs (Stitch mobile Command Deck). */
-const mobileNav = [
+const mobileNav: NavItem[] = [
   { to: "/", label: "Status", end: true, icon: "dashboard" },
-  { to: "/portfolio", label: "Portfolio", icon: "folder_managed" },
+  { to: "/epics", label: "Epics", icon: "folder_managed" },
   { to: "/economics", label: "Economics", icon: "payments" },
-  { to: "/approvals", label: "Approvals", icon: "verified_user" },
+  { to: "/needs-you", label: "Needs you", icon: "notifications_active", badge: true },
   { to: "/runtime", label: "More", icon: "more_horiz" },
 ];
 
+/** Polls the Needs you count so the tab badge stays current. */
+function useNeedsYouCount(): number | null {
+  const { state, reload } = useResource(() => api.getNeedsYou(), []);
+  useEffect(() => {
+    const t = window.setInterval(() => void reload({ silent: true }), 60_000);
+    return () => window.clearInterval(t);
+  }, [reload]);
+  return state.status === "success" ? state.data.count : null;
+}
+
+function NavBadge({ count }: { count: number | null }) {
+  if (!count) return null;
+  return (
+    <span className="nav-badge" aria-label={`${count} waiting`}>
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
+
 export function Shell() {
   const { apiUrl, token } = getApiConfig();
+  const needsCount = useNeedsYouCount();
   const { state } = useResource(() => api.getCapabilities(), []);
   const caps = state.status === "success" ? state.data : state.status === "error" ? state.data : undefined;
   const posture = caps
@@ -70,6 +95,7 @@ export function Shell() {
                   className={({ isActive }) => (isActive ? "nav-active" : undefined)}
                 >
                   {item.label}
+                  {item.badge ? <NavBadge count={needsCount} /> : null}
                 </NavLink>
               ))}
             </nav>
@@ -110,6 +136,7 @@ export function Shell() {
             </div>
           </div>
         ) : null}
+        {posture.mock ? null : <WorkerStrip />}
       </header>
 
       <main id="main" className="main" tabIndex={-1}>
@@ -128,6 +155,7 @@ export function Shell() {
               {item.icon}
             </span>
             <span>{item.label}</span>
+            {item.badge ? <NavBadge count={needsCount} /> : null}
           </NavLink>
         ))}
       </nav>

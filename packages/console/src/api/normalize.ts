@@ -5,8 +5,8 @@ import type {
   CapabilitiesResponse,
   EpicDetail,
   PlanDigest,
-  PortfolioEpic,
-  PortfolioResponse,
+  EpicSummary,
+  EpicsOverview,
   TimelineEvent,
   TimelineResponse,
   UsageResponse,
@@ -77,7 +77,7 @@ export function unwrapEpic(payload: unknown): EpicDetail {
   } as EpicDetail & { state?: string; workstreams?: Workstream[] };
 }
 
-export function normalizePortfolioEpic(raw: unknown): PortfolioEpic {
+export function normalizeEpicSummary(raw: unknown): EpicSummary {
   const e = asRecord(raw);
   const state = String(e.state ?? e.status ?? "draft");
   return {
@@ -94,7 +94,7 @@ export function normalizePortfolioEpic(raw: unknown): PortfolioEpic {
   };
 }
 
-export function normalizePortfolio(payload: unknown): PortfolioResponse {
+export function normalizeEpicsOverview(payload: unknown): EpicsOverview {
   const root = asRecord(payload);
   const epicsRaw = Array.isArray(root.epics)
     ? root.epics
@@ -102,7 +102,7 @@ export function normalizePortfolio(payload: unknown): PortfolioResponse {
       ? root.items
       : [];
   return {
-    epics: epicsRaw.map(normalizePortfolioEpic),
+    epics: epicsRaw.map(normalizeEpicSummary),
     asOf: root.budget
       ? String(asRecord(root.budget).observedAt || "")
       : undefined,
@@ -131,6 +131,7 @@ export function normalizeWorkstream(raw: unknown): Workstream {
     githubIssueRef: w.githubIssueRef != null ? String(w.githubIssueRef) : null,
     githubIssueUrl: w.githubIssueUrl != null ? String(w.githubIssueUrl) : null,
     updatedAt: w.updatedAt != null ? String(w.updatedAt) : null,
+    scopeGlobs: Array.isArray(w.scopeGlobs) ? w.scopeGlobs.map(String) : [],
     blockedReason:
       state === "blocked_dependency"
         ? "waiting on dependency"
@@ -386,10 +387,10 @@ export function normalizeUsage(payload: unknown): UsageResponse {
   return { slices, totals };
 }
 
-export function normalizeApprovalsFromPortfolio(portfolio: PortfolioResponse): {
+export function normalizeApprovalsFromEpics(overview: EpicsOverview): {
   items: AttentionItem[];
 } {
-  const epics = portfolio.epics || [];
+  const epics = overview.epics || [];
   return {
     items: epics
       .filter((e) => e.awaitingApproval || e.status === "awaiting_approval")

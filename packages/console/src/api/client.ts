@@ -6,17 +6,17 @@ import type {
   CapabilitiesResponse,
   CreateEpicBody,
   EpicDetail,
-  PortfolioResponse,
+  EpicsOverview,
   TimelineResponse,
   UsageResponse,
   WorkstreamsResponse,
 } from "./types";
 import {
   defaultPlanBody,
-  normalizeApprovalsFromPortfolio,
+  normalizeApprovalsFromEpics,
   normalizeBudgets,
   normalizeCapabilities,
-  normalizePortfolio,
+  normalizeEpicsOverview,
   normalizeTimeline,
   normalizeUsage,
   normalizeWorkstreams,
@@ -78,6 +78,37 @@ export function clearApiToken() {
 
 function resolveApiToken(): string {
   return storedToken() || runtimeConfig().token || import.meta.env.VITE_API_TOKEN || "dev";
+}
+
+export interface ScopeLock {
+  glob: string;
+  workstreamId: string;
+  key: string;
+  state: string;
+  epicId: string;
+  running: boolean;
+}
+
+export interface NeedsYouItem {
+  id: string;
+  kind: "plan" | "scope" | "review" | "paused" | "parked" | "login";
+  epicId?: string;
+  epicTitle?: string;
+  workstreamId?: string;
+  workerId?: string;
+  key?: string;
+  title: string;
+  code?: string | null;
+  summary?: string;
+  since?: string;
+  scope?: { current: string[]; asked: string[]; heldBecause: string | null; locks: ScopeLock[] };
+  repeat?: { count: number; code: string | null };
+}
+
+export interface NeedsYouResponse {
+  items: NeedsYouItem[];
+  count: number;
+  asOf: string;
 }
 
 export class ApiError extends Error {
@@ -149,6 +180,10 @@ export type Milestone = {
 export type MilestonesResponse = {
   epicId: string;
   autoApprove: boolean;
+  /** Digest of the milestone sections; send it back as expectedDigest when editing. */
+  digest?: string;
+  /** Milestone picked to plan next, if the owner picked one. */
+  nextPicked?: string | null;
   milestones: Milestone[];
   draft: {
     milestone: string | null;
@@ -160,6 +195,20 @@ export type MilestonesResponse = {
       [k: string]: unknown;
     };
   } | null;
+};
+
+export type MilestoneChange =
+  | { op: "add"; title: string; bullets?: string[]; after?: string }
+  | { op: "rename"; id: string; title: string }
+  | { op: "setBullets"; id: string; bullets: { text: string; checked: boolean }[] }
+  | { op: "move"; id: string; before?: string; after?: string };
+export type MilestoneEditPreview = {
+  epicId: string;
+  digest: string;
+  before: { id: string; title: string; bullets: { text: string; checked: boolean }[] }[];
+  after: { id: string; title: string; bullets: { text: string; checked: boolean }[] }[];
+  next: string | null;
+  recordedBy: string;
 };
 
 export type PlaneCounts = { created: number; updated: number; unchanged: number; skipped: number; failed: number };
@@ -273,6 +322,23 @@ export type ModelMatrix = {
   cursorFallbackLabel?: string;
 };
 
+export interface SettingRow {
+  key: string;
+  group: string;
+  label: string;
+  value: string | number | boolean | null;
+  source: "owner" | "policy" | "environment" | "default";
+  envKey?: string;
+  editable: boolean;
+  notes: string;
+  /** For an editable setting with a fixed list of values. */
+  choices?: string[] | null;
+  min?: number;
+  max?: number;
+  changedBy?: string;
+  changedAt?: string;
+}
+
 export const api = {
   getPlane: () => request<PlaneStatus>("/v1/integrations/plane"),
   testPlane: () =>
@@ -292,6 +358,18 @@ export const api = {
     request<PlaneStatus>("/v1/integrations/plane/pause", { method: "POST", body: JSON.stringify({ ...target, paused }) }),
   setPlaneSchedule: (enabled: boolean, intervalMin: number) =>
     request<PlaneStatus>("/v1/integrations/plane/schedule", { method: "POST", body: JSON.stringify({ enabled, intervalMin }) }),
+  getSettings: () => request<{ settings: SettingRow[] }>("/v1/settings"),
+  /** Change one editable setting; `null` goes back to the policy file or server env. */
+  setSetting: (key: string, value: string | number | boolean | null) =>
+    request<{ key: string; value: unknown; reset: boolean }>(`/v1/settings/${encodeURIComponent(key)}`, {
+      method: "POST",
+      body: JSON.stringify({ value, actor: "owner" }),
+    }),
+  setAutoScope: (enabled: boolean) =>
+    request<{ autoScope?: boolean; approved?: unknown[] }>("/v1/settings/auto-scope", {
+      method: "POST",
+      body: JSON.stringify({ enabled, actor: "owner" }),
+    }),
   getModelMatrix: () => request<ModelMatrix>("/v1/settings/model-matrix"),
   setModelMatrix: (revision: number, overrides: Record<string, string>) =>
     request<ModelMatrix>("/v1/settings/model-matrix", {
@@ -307,13 +385,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ enabled, actor: "owner" }),
     }),
-  getPortfolio: async () => {
+  getEpicsOverview: async () => {
     const res = await request<unknown>("/v1/portfolio");
-    return { data: normalizePortfolio(res.data) as PortfolioResponse, fetchedAt: res.fetchedAt };
+    return { data: normalizeEpicsOverview(res.data) as EpicsOverview, fetchedAt: res.fetchedAt };
   },
   getEpics: async () => {
     const res = await request<unknown>("/v1/epics");
-    return { data: normalizePortfolio(res.data) as PortfolioResponse, fetchedAt: res.fetchedAt };
+    return { data: normalizeEpicsOverview(res.data) as EpicsOverview, fetchedAt: res.fetchedAt };
   },
   getEpic: async (id: string) => {
     const res = await request<unknown>(`/v1/epics/${encodeURIComponent(id)}`);
@@ -356,6 +434,16 @@ export const api = {
     const res = await request<MilestonesResponse>(`/v1/epics/${encodeURIComponent(id)}/milestones`);
     return { data: res.data, fetchedAt: res.fetchedAt };
   },
+  editMilestones: async (
+    id: string,
+    body: { changes: MilestoneChange[]; next?: string | null; expectedDigest?: string; dryRun?: boolean; reason?: string },
+  ) => {
+    const res = await request<MilestonesResponse & MilestoneEditPreview & { dryRun?: boolean; issueUpdated?: boolean }>(
+      `/v1/epics/${encodeURIComponent(id)}/milestones`,
+      { method: "POST", body: JSON.stringify({ actor: "owner", ...body }) },
+    );
+    return { data: res.data, fetchedAt: res.fetchedAt };
+  },
   approveEpic: async (id: string, body: { digest?: string; actor?: string } = {}) => {
     const res = await request<unknown>(`/v1/epics/${encodeURIComponent(id)}/approve`, {
       method: "POST",
@@ -386,6 +474,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ actor: "owner", ...body }),
     }),
+  getNeedsYou: () => request<NeedsYouResponse>("/v1/needs-you"),
+  scopeDecision: (id: string, globs: string[]) =>
+    request<{ added: string[] }>(`/v1/workstreams/${encodeURIComponent(id)}/scope-decision`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", globs }),
+    }),
+  widenScope: (id: string, globs: string[]) =>
+    request<{ added: string[] }>(`/v1/workstreams/${encodeURIComponent(id)}/scope`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", globs }),
+    }),
+  transferScope: (id: string, glob: string) =>
+    request<{ added: string[] }>(`/v1/workstreams/${encodeURIComponent(id)}/scope/transfer`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", glob }),
+    }),
+  addDependency: (id: string, onWorkstreamId: string) =>
+    request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/depends-on`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", onWorkstreamId }),
+    }),
+  getScopeLocks: (epicId?: string) =>
+    request<{ locks: ScopeLock[] }>(`/v1/scope-locks${epicId ? `?epicId=${encodeURIComponent(epicId)}` : ""}`),
   cancelWorkstream: (id: string, body: { actor?: string; reason?: string } = {}) =>
     request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/cancel`, {
       method: "POST",
@@ -496,8 +607,21 @@ export const api = {
         lastSeenAt?: string;
         capabilities?: string[];
         meta?: Record<string, unknown>;
+        claudeLogin?: { needed: boolean; message?: string; since?: string } | null;
       }>;
     }>("/v1/workers/v2"),
+  /** Ask the worker to open the Claude login in Terminal on its Mac. */
+  openClaudeLogin: (workerId: string) =>
+    request<{ workerId: string }>(`/v1/workers/v2/${encodeURIComponent(workerId)}/claude-login`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", action: "open" }),
+    }),
+  /** Owner says the worker's Claude login works again. */
+  claudeLoginDone: (workerId: string) =>
+    request<{ workerId: string; cleared: boolean }>(`/v1/workers/v2/${encodeURIComponent(workerId)}/claude-login`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", action: "done" }),
+    }),
   /** Admit ready workstreams (claim + launch). Control plane also auto-ticks by default. */
   schedulerTick: (body: { holder?: string } = {}) =>
     request<{
@@ -516,10 +640,10 @@ export const api = {
       return await request<ApprovalsResponse>("/v1/approvals");
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        const portfolio = await api.getPortfolio();
+        const overview = await api.getEpicsOverview();
         return {
-          data: normalizeApprovalsFromPortfolio(portfolio.data),
-          fetchedAt: portfolio.fetchedAt,
+          data: normalizeApprovalsFromEpics(overview.data),
+          fetchedAt: overview.fetchedAt,
         };
       }
       throw err;

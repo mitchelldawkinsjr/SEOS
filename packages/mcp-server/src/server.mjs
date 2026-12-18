@@ -111,43 +111,58 @@ function tokensMatch(given, expected) {
 
 /**
  * Streamable HTTP, stateless JSON responses: POST /mcp with one JSON-RPC message.
- * Requires a bearer token of its own (not the control-plane token).
+ * Requires a bearer token of its own (not the control-plane token). With `oauth`
+ * (see oauth.mjs) it also serves OAuth sign-in and accepts the access tokens it issues.
  */
-export function createHttpServer(handler, { token, path = "/mcp", maxBodyBytes = 1_000_000 } = {}) {
+export function createHttpServer(handler, { token, path = "/mcp", maxBodyBytes = 1_000_000, oauth = null } = {}) {
   if (!token) throw new Error("HTTP mode needs SEOS_MCP_HTTP_TOKEN");
   return createServer(async (req, res) => {
     const send = (status, body, headers = {}) => {
       res.writeHead(status, { "content-type": "application/json", ...headers });
       res.end(body === undefined ? "" : JSON.stringify(body));
     };
-    const url = new URL(req.url || "/", "http://localhost");
-    if (url.pathname === "/healthz" && req.method === "GET") return send(200, { ok: true });
-    if (url.pathname !== path) return send(404, { error: "not found" });
-    const auth = String(req.headers.authorization || "");
-    if (!auth.startsWith("Bearer ") || !tokensMatch(auth.slice(7), token)) {
-      return send(401, { error: "unauthorized" }, { "www-authenticate": "Bearer" });
-    }
-    if (req.method !== "POST") return send(405, { error: "POST only" }, { allow: "POST" });
-
-    let size = 0;
-    const chunks = [];
-    for await (const chunk of req) {
-      size += chunk.length;
-      if (size > maxBodyBytes) return send(413, { error: "body too large" });
-      chunks.push(chunk);
-    }
-    let msg;
+    const readBody = async () => {
+      let size = 0;
+      const chunks = [];
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > maxBodyBytes) throw new BodyTooLarge();
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks);
+    };
     try {
-      msg = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    } catch {
-      return send(400, rpcError(null, -32700, "parse error"));
+      const url = new URL(req.url || "/", "http://localhost");
+      if (url.pathname === "/healthz" && req.method === "GET") return send(200, { ok: true });
+      if (oauth && url.pathname !== path && (await oauth.handle(req, res, url, readBody))) return;
+      if (url.pathname !== path) return send(404, { error: "not found" });
+      const auth = String(req.headers.authorization || "");
+      const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+      if (!given || !(tokensMatch(given, token) || (oauth && oauth.verifyAccessToken(given)))) {
+        return send(401, { error: "unauthorized" }, { "www-authenticate": oauth ? oauth.challengeHeader : "Bearer" });
+      }
+      if (req.method !== "POST") return send(405, { error: "POST only" }, { allow: "POST" });
+
+      let msg;
+      try {
+        msg = JSON.parse((await readBody()).toString("utf8"));
+      } catch (err) {
+        if (err instanceof BodyTooLarge) throw err;
+        return send(400, rpcError(null, -32700, "parse error"));
+      }
+      if (Array.isArray(msg)) return send(400, rpcError(null, -32600, "batches are not supported"));
+      const result = await handler.handle(msg);
+      if (!result) {
+        res.writeHead(202);
+        return res.end();
+      }
+      return send(200, result);
+    } catch (err) {
+      if (res.headersSent) return res.end();
+      if (err instanceof BodyTooLarge) return send(413, { error: "body too large" });
+      return send(500, { error: "internal error" });
     }
-    if (Array.isArray(msg)) return send(400, rpcError(null, -32600, "batches are not supported"));
-    const result = await handler.handle(msg);
-    if (!result) {
-      res.writeHead(202);
-      return res.end();
-    }
-    return send(200, result);
   });
 }
+
+class BodyTooLarge extends Error {}

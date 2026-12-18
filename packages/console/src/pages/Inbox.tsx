@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, listField } from "../api/client";
-import type { PortfolioEpic, TimelineEvent } from "../api/types";
+import type { EpicSummary, TimelineEvent } from "../api/types";
 import { DataState } from "../components/DataState";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
@@ -17,14 +17,14 @@ const TYPES = [
 ] as const;
 
 export function InboxPage() {
-  const portfolio = useResource(() => api.getPortfolio(), []);
+  const epicsOverview = useResource(() => api.getEpicsOverview(), []);
   const [typeFilter, setTypeFilter] = useState<(typeof TYPES)[number]>("all");
   const [selectedEpic, setSelectedEpic] = useState<string>("");
 
   const epics = useMemo(() => {
-    if (portfolio.state.status !== "success") return [];
-    return listField<PortfolioEpic>(portfolio.state.data, ["epics", "items"]);
-  }, [portfolio.state]);
+    if (epicsOverview.state.status !== "success") return [];
+    return listField<EpicSummary>(epicsOverview.state.data, ["epics", "items"]);
+  }, [epicsOverview.state]);
 
   const epicId = selectedEpic || epics[0]?.id || "";
   const timeline = useResource(
@@ -84,7 +84,7 @@ export function InboxPage() {
           </div>
         </div>
 
-        <DataState state={portfolio.state} onRetry={portfolio.reload}>
+        <DataState state={epicsOverview.state} onRetry={epicsOverview.reload}>
           {() =>
             !epicId ? (
               <p className="muted">No epics yet.</p>

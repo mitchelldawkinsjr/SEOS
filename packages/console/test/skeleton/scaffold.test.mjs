@@ -59,13 +59,16 @@ test("router exposes every top-level page route", () => {
   const app = read("src/App.tsx");
   for (const path of [
     "runtime",
+    "epics",
     "portfolio",
     "epics/:id",
     "economics",
     "context",
     "inbox",
+    "needs-you",
     "approvals",
     "integrations/plane",
+    "settings",
   ]) {
     assert.ok(app.includes(`path="${path}"`), `missing route: ${path}`);
   }

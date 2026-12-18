@@ -1698,3 +1698,212 @@ tr.gate-human td:first-child,
     color: var(--primary);
   }
 }
+
+.btn.btn-inline {
+  margin-left: var(--gutter-sm);
+  padding: 2px var(--gutter-sm);
+  font-size: 12px;
+}
+
+/* Needs you: tab count badge */
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: var(--gutter-xs);
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--warning);
+  color: var(--on-warning);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  vertical-align: middle;
+}
+
+.bottom-nav a {
+  position: relative;
+}
+
+.bottom-nav a .nav-badge {
+  position: absolute;
+  top: 2px;
+  left: calc(50% + 6px);
+  margin-left: 0;
+}
+
+.needs-summary {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Scope panel (Needs you scope rows and the epic workspace) */
+.scope-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gutter-sm);
+  min-width: 0;
+}
+
+.scope-current {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gutter-xs);
+  align-items: center;
+  margin: 0;
+}
+
+.scope-path {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 6px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-sm);
+  background: var(--surface-high);
+  overflow-wrap: anywhere;
+}
+
+.scope-label {
+  font-size: 12px;
+  color: var(--on-surface-variant);
+}
+
+.scope-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-size: 13px;
+  padding: var(--gutter-sm);
+  color: var(--on-surface);
+  background: var(--surface-low);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius);
+}
+
+.scope-locks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gutter-sm);
+}
+
+.scope-locks li {
+  padding: var(--gutter-sm) var(--gutter-md);
+  border-left: 3px solid var(--warning);
+  background: var(--surface-high);
+}
+
+.scope-locks p {
+  margin: 0 0 var(--gutter-xs);
+}
+
+.scope-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gutter-sm);
+  align-items: center;
+}
+
+.scope-actions .btn.btn-inline {
+  margin-left: 0;
+}
+
+/* Worker health strip (under the top bar) */
+.worker-strip {
+  border-top: 1px solid var(--outline-variant);
+  background: var(--surface-low);
+}
+
+.worker-strip-inner {
+  max-width: var(--max);
+  margin: 0 auto;
+  padding: var(--gutter-xs) var(--gutter-xl);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gutter-xs) var(--gutter-lg);
+  align-items: center;
+  font-size: 12px;
+}
+
+.worker-chip {
+  position: relative;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gutter-xs) var(--gutter-sm);
+  min-width: 0;
+}
+
+.worker-name {
+  overflow-wrap: anywhere;
+}
+
+.worker-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  flex: none;
+}
+
+.worker-warn .worker-dot {
+  background: var(--warning);
+}
+
+.worker-danger .worker-dot {
+  background: var(--error);
+}
+
+.worker-login {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--on-error-container);
+  background: var(--error-container);
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 2px var(--gutter-sm);
+  cursor: pointer;
+}
+
+.worker-pop {
+  flex-basis: 100%;
+  padding: var(--gutter-sm) 0;
+}
+
+@media (max-width: 720px) {
+  .worker-strip-inner {
+    padding-left: var(--gutter-lg);
+    padding-right: var(--gutter-lg);
+  }
+}
+
+.setting-input {
+  margin-left: 0.5rem;
+  max-width: 6.5rem;
+  padding: 0.2rem 0.4rem;
+  font: inherit;
+}
+
+/* Milestone editor */
+.ms-edit-list {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+}
+.ms-edit-row .row {
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+.ms-edit-row .setting-input,
+#ms-next {
+  max-width: none;
+  margin-left: 0;
+}

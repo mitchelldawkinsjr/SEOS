@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, getApiConfig, listField } from "../api/client";
-import type { Agent, AttentionItem } from "../api/types";
+import type { Agent } from "../api/types";
 import { DataState } from "../components/DataState";
 import { useResource } from "../hooks/useResource";
 import { describeRuntimePosture, formatWhen } from "../lib/format";
@@ -14,16 +14,11 @@ export function OnboardingPage() {
     doctor.state.status === "success"
       ? ((doctor.state.data as { checks?: { name: string; ok: boolean; detail?: string | null }[] }).checks || [])
       : [];
-  const approvals = useResource(() => api.getApprovals(), []);
+  const needsYou = useResource(() => api.getNeedsYou(), []);
   const { apiUrl, token } = getApiConfig();
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeNote, setMergeNote] = useState<string | null>(null);
-  const pendingCount =
-    approvals.state.status === "success"
-      ? listField<AttentionItem>(approvals.state.data, ["items", "approvals"]).filter(
-          (item) => !item.status || item.status === "pending",
-        ).length
-      : null;
+  const pendingCount = needsYou.state.status === "success" ? needsYou.state.data.count : null;
   const autoMerge =
     state.status === "success"
       ? Boolean(state.data.autoMerge ?? state.data.capabilities?.autoMerge)
@@ -89,8 +84,8 @@ export function OnboardingPage() {
             </span>
             Refresh
           </button>
-          <Link className="btn btn-secondary" to="/approvals">
-            Review approvals{pendingCount != null ? ` (${pendingCount})` : ""}
+          <Link className="btn btn-secondary" to="/needs-you">
+            Needs you{pendingCount != null ? ` (${pendingCount})` : ""}
           </Link>
           <button
             type="button"
@@ -109,8 +104,8 @@ export function OnboardingPage() {
                 ? "Auto-merge ON — turn off"
                 : "Auto-merge OFF — turn on"}
           </button>
-          <Link className="btn btn-primary" to="/portfolio">
-            Open portfolio
+          <Link className="btn btn-primary" to="/epics">
+            Open epics
           </Link>
         </div>
       </header>
@@ -352,7 +347,7 @@ export function OnboardingPage() {
                         <p>
                           <strong>{posture.warning ? "Spend stays off" : "Metered spend is on"}</strong>
                           {posture.warning
-                            ? "Run dry-run epics in Portfolio, or authorize a budget in Economics before any live provider call."
+                            ? "Run dry-run epics in Epics, or authorize a budget in Economics before any live provider call."
                             : posture.detail}
                         </p>
                       </li>

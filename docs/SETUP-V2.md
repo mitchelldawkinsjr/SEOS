@@ -130,14 +130,14 @@ A steward can:
 - **Widen scope** (`POST /v1/workstreams/:id/scope` with `{ "globs": [...], "reason": "...", "actor": "agent:steward" }`). Add-only, repo-relative globs, refused while the stream is leased or running, and refused (`E03`) when another stream holds the glob's scope lock. A steward must give a reason.
 - **Rerun** a stream (`POST /v1/workstreams/:id/rerun`), as any agent already could.
 
-Every steward action is logged on the stream's events with `steward: true`, the actor and the reason. Approving plans, merging, pausing, cancelling, auto-merge and the model matrix stay owner-only. The actor is declared in the request body under the control-plane token, the same trust model as `owner`, so keep the token on trusted hosts.
+Every steward action is logged on the stream's events with `steward: true`, the actor and the reason. Merging, pausing, cancelling, auto-merge and the model matrix stay owner-only. Approving plans and changing milestones stay owner decisions too, but the owner can let a steward make them in the owner's name: turn on **Agent approvals in your name** on the Settings page (off by default; only the owner can switch it). Then a steward can approve a drafted plan (`POST /v1/epics/:id/approve` with `{ "actor": "agent:steward", "onBehalfOf": "owner", "digest": "...", "reason": "..." }`) or change milestones (`POST /v1/epics/:id/milestones` with `onBehalfOf: "owner"` and the `expectedDigest` it showed the person). Both are recorded as `owner via MCP (agent:steward)` with the reason. An agent still can't approve as itself. The actor is declared in the request body under the control-plane token, the same trust model as `owner`, so keep the token on trusted hosts.
 
 
 Re-run a completed reviewer: `POST /v1/workstreams/:id/rerun`.
 
 ### MCP server (optional)
 
-`packages/mcp-server` exposes the control plane to Claude clients as MCP tools: read-only by default (overview, stuck streams, streams needing another review), plus resume, allow-fixup, rerun and widen-scope with `SEOS_MCP_ENABLE_ACTIONS=1`. Actions preview first, need a reason, and act as `SEOS_MCP_ACTOR` (default `agent:steward`), so they work only when that name is in `SEOS_V2_STEWARD_ACTORS`. Setup: [packages/mcp-server/README.md](../packages/mcp-server/README.md).
+`packages/mcp-server` exposes the control plane to Claude clients as MCP tools: read-only by default (overview, stuck streams, streams needing another review), plus resume, allow-fixup, rerun and widen-scope with `SEOS_MCP_ENABLE_ACTIONS=1`, and approve-plan and edit-milestones when Agent approvals is also on. Actions preview first, need a reason, and act as `SEOS_MCP_ACTOR` (default `agent:steward`), so they work only when that name is in `SEOS_V2_STEWARD_ACTORS`. Setup: [packages/mcp-server/README.md](../packages/mcp-server/README.md).
 
 ### Board swimlanes (automatic)
 
