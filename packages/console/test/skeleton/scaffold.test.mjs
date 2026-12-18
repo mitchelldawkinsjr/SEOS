@@ -76,6 +76,15 @@ test("router exposes every top-level page route", () => {
   assert.match(app, /<Navigate to="\/" replace \/>/);
 });
 
+test("CI runs the console scaffold tests and type-check", () => {
+  const ci = readFileSync(
+    join(pkgDir, "..", "..", ".github", "workflows", "ci.yml"),
+    "utf8",
+  );
+  assert.match(ci, /run: npm test\s+working-directory: packages\/console/);
+  assert.match(ci, /run: npx tsc -b\s+working-directory: packages\/console/);
+});
+
 test("src and test use the area layout feature slices fill", () => {
   for (const area of ["api", "components", "hooks", "lib", "pages"]) {
     assert.ok(existsSync(join(pkgDir, "src", area)), `missing src/${area}`);
