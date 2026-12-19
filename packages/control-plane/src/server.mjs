@@ -13,6 +13,13 @@ import { createV2Router } from "./v2/routes.mjs";
 const PORT = Number(process.env.PORT || 8787);
 const DATA_DIR = process.env.SEOS_DATA_DIR || join(process.cwd(), "data");
 const TOKEN = process.env.CONTROL_PLANE_TOKEN || "";
+// Owner-only credential (console). CONTROL_PLANE_TOKEN is shared with workers
+// and the agents they spawn, so it can never prove the owner. A copy equal to
+// TOKEN proves nothing and is ignored.
+const OWNER_TOKEN =
+  process.env.SEOS_OWNER_TOKEN && process.env.SEOS_OWNER_TOKEN !== TOKEN ? process.env.SEOS_OWNER_TOKEN : "";
+// Agents launched from this process inherit process.env; keep the owner credential out of it.
+delete process.env.SEOS_OWNER_TOKEN;
 const WORKER_STALE_SECONDS = Number(process.env.WORKER_STALE_SECONDS || 90);
 const V2_ENABLED = process.env.SEOS_V2_ENABLED !== "0";
 
@@ -47,11 +54,16 @@ function unauthorized(res) {
   send(res, 401, { error: "unauthorized" });
 }
 
+/** "owner" only for the owner token; every other caller (worker/agent token, open mode) is "agent". */
+function principalOf(req) {
+  return OWNER_TOKEN && req.headers.authorization === `Bearer ${OWNER_TOKEN}` ? "owner" : "agent";
+}
+
 function authorize(req) {
   if (!TOKEN) return true; // allow open mode for local smoke tests only
   const header = req.headers.authorization || "";
   const expected = `Bearer ${TOKEN}`;
-  return header === expected;
+  return header === expected || principalOf(req) === "owner";
 }
 
 // GitHub caps webhook payloads at 25 MB; nothing SEOS accepts is larger.
@@ -231,6 +243,7 @@ const server = createServer(async (req, res) => {
       const handled = await v2.handle(req, res, {
         pathname,
         send,
+        principal: principalOf(req),
         readBody: async () => {
           try {
             return JSON.parse(rawBody.toString("utf8") || "{}");
@@ -246,7 +259,7 @@ const server = createServer(async (req, res) => {
     if (!authorize(req)) return unauthorized(res);
 
     if (v2.enabled) {
-      const handled = await v2.handle(req, res, { pathname, send, readBody });
+      const handled = await v2.handle(req, res, { pathname, send, readBody, principal: principalOf(req) });
       if (handled !== null) return handled;
     }
 

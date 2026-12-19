@@ -4191,15 +4191,19 @@ function seedIfEmpty(db, orgId, orgName, policy) {
       `INSERT INTO organizations(id, name, created_at) VALUES (?, ?, ?)`
     ).run(orgId, orgName, ts);
     ensureRepo(db, orgId, "local/sandbox");
-    db.prepare(
+    // agents.id is a global key: the first org keeps the plain ids; later orgs on the same DB get org-scoped ones.
+    const insertAgent = db.prepare(
       `INSERT INTO agents(id, org_id, role, display_name, status) VALUES (?, ?, ?, ?, ?)`
-    ).run("agent_backend", orgId, "backend", "Backend Engineer", "idle");
-    db.prepare(
-      `INSERT INTO agents(id, org_id, role, display_name, status) VALUES (?, ?, ?, ?, ?)`
-    ).run("agent_frontend", orgId, "frontend", "Frontend Engineer", "idle");
-    db.prepare(
-      `INSERT INTO agents(id, org_id, role, display_name, status) VALUES (?, ?, ?, ?, ?)`
-    ).run("agent_coordinator", orgId, "coordinator", "Coordinator", "idle");
+    );
+    const idTaken = db.prepare("SELECT 1 FROM agents WHERE id = ?");
+    for (const [role, name] of [
+      ["backend", "Backend Engineer"],
+      ["frontend", "Frontend Engineer"],
+      ["coordinator", "Coordinator"],
+    ]) {
+      const id = `agent_${role}`;
+      insertAgent.run(idTaken.get(id) ? `${orgId}:${id}` : id, orgId, role, name, "idle");
+    }
     const micros = Math.round((policy.monthlyMeteredCapUsd || 50) * 1_000_000);
     db.prepare(
       `INSERT INTO budget_ledger(org_id, metered_remaining_micros, unknown_exposure_micros, updated_at)
