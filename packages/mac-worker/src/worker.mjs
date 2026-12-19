@@ -30,6 +30,7 @@ import {
   branchHasWork,
   leftoverConflicts,
   cleanupWorktree,
+  existingScaffoldRoots,
 } from "./run-v2-launch.mjs";
 
 const slot = process.env.SEOS_WORKER_SLOT;
@@ -328,12 +329,20 @@ async function pollV2() {
             }
             throw Object.assign(new Error("agent opened its own PR"), { skipPr: true });
           }
-          result = {
-            ...result,
-            ok: false,
-            code: "no_changes",
-            message: "implementer finished without changing any files; no PR opened",
-          };
+          const present = intent.deliverable === "scaffold" ? existingScaffoldRoots(result.cwd, intent.scopeGlobs) : null;
+          result = present
+            ? {
+                ...result,
+                ok: false,
+                code: "already_scaffolded",
+                message: `nothing to scaffold: ${present.join(", ")} already exist with a package.json`,
+              }
+            : {
+                ...result,
+                ok: false,
+                code: "no_changes",
+                message: "implementer finished without changing any files; no PR opened",
+              };
           throw Object.assign(new Error("no changes"), { skipPr: true });
         }
         const { publishImplementerHandoff } = await import("./github-protocol.mjs");
