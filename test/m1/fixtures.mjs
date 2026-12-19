@@ -461,6 +461,12 @@ export function makeWorkerFixture({
   };
 }
 
+/** Build a heartbeat request without server-derived health or legacy login flags. */
+export function makeHeartbeatFixture(options = {}) {
+  const { id, capabilities, busy, meta, agentLogins } = makeWorkerFixture(options);
+  return { id, capabilities, busy, meta, agentLogins };
+}
+
 // —— HTTP / process harnesses ——
 
 function stopChild(child) {

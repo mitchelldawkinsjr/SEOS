@@ -20,6 +20,7 @@ import {
   delay,
   enqueueThroughHttp,
   launchesFor,
+  makeHeartbeatFixture,
   requireCliLoggedIn,
   secretLeaks,
   startCaptureServer,
@@ -78,24 +79,14 @@ test.skip(
       const beforeCount = capture.heartbeats().length;
       agent.setState({ claude: true, codex: false, opencode: true });
 
-      await waitFor(
-        () => {
-          const heartbeats = capture.heartbeats();
-          if (heartbeats.length <= beforeCount) return false;
-          const latest = heartbeats.at(-1)?.json || {};
-          return (
-            cliLoggedIn(latest, "claude") === true &&
-            cliLoggedIn(latest, "codex") === false &&
-            cliLoggedIn(latest, "opencode") === true
-          );
-        },
-        {
-          timeoutMs: 3_000,
-          intervalMs: 25,
-          message:
-            "a later heartbeat did not reflect the changed CLI login state within one heartbeat interval",
-        }
-      );
+      await waitFor(() => capture.heartbeats().length > beforeCount, {
+        timeoutMs: 3_000,
+        message: "no next heartbeat after login change",
+      });
+      const next = capture.heartbeats()[beforeCount].json;
+      requireCliLoggedIn(next, "claude", true);
+      requireCliLoggedIn(next, "codex", false);
+      requireCliLoggedIn(next, "opencode", true);
 
       const laterSecrets = secretLeaks(capture.requests.map((req) => req.body).join("\n"));
       assert.deepEqual(
@@ -435,3 +426,24 @@ test.skip(
     }
   }
 );
+
+test.skip("AC-001 WS1: unauthenticated heartbeat cannot replace a worker's login state", async (t) => {
+  const cp = await startControlPlane();
+  t.after(() => cp.stop());
+  const worker = makeHeartbeatFixture({ id: "mac-m1-auth", clis: { claude: false } });
+  const heartbeat = (body, authToken = cp.token) => cp.request("/v1/workers/v2/heartbeat", {
+    method: "POST", body, authToken,
+  });
+  assert.equal((await heartbeat(worker)).status, 200);
+  const before = (await workersV2(cp)).find((row) => row.id === worker.id);
+  requireCliLoggedIn(before, "claude", false);
+  const replacement = makeHeartbeatFixture({ id: worker.id, clis: { claude: true }, busy: true });
+  for (const token of ["", "wrong-token"]) {
+    assert.equal((await heartbeat(replacement, token)).status, 401);
+    assert.equal((await cp.request("/v1/workers/v2", { authToken: token })).status, 401);
+  }
+  const after = (await workersV2(cp)).find((row) => row.id === worker.id);
+  assert.deepEqual(after, before, "refused requests cannot mutate the stored heartbeat");
+  assert.equal((await heartbeat(replacement)).status, 200);
+  requireCliLoggedIn((await workersV2(cp)).find((row) => row.id === worker.id), "claude", true);
+});
