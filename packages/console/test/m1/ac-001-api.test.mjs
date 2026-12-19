@@ -11,22 +11,13 @@ test.skip(
   async () => {
     const server = await startControlPlane();
     try {
-      const unauthenticated = await server.request("/v1/epics-summary", {
-        authToken: null,
-      });
-      assert.equal(
-        unauthenticated.status,
-        401,
-        "unauthenticated callers must be refused on the new summary route",
-      );
-      const wrongToken = await server.request("/v1/portfolio", {
-        authToken: "not-the-control-plane-token",
-      });
-      assert.equal(
-        wrongToken.status,
-        401,
-        "a wrong bearer token must be refused on the legacy alias",
-      );
+      for (const path of ["/v1/epics-summary", "/v1/portfolio"]) {
+        for (const authToken of [null, "not-the-control-plane-token"]) {
+          const refused = await server.request(path, { authToken });
+          assert.equal(refused.status, 401, `${path} must refuse invalid authentication`);
+          assert.equal(refused.body?.epics, undefined, `${path} must not disclose epic data`);
+        }
+      }
 
       const first = await server.createEpic({
         title: "AC-001 first epic",

@@ -66,3 +66,40 @@ export function makeEpicsSummary(epics = [], overrides = {}) {
     ...overrides,
   };
 }
+
+/** Seed distinct running and approval-waiting epics using the public HTTP API. */
+export async function seedEpicRows(control) {
+  async function request(path, body) {
+    const response = await control.request(path, body === undefined ? {} : { method: "POST", body });
+    if (response.status !== 200) throw new Error(`${path}: ${response.status} ${JSON.stringify(response.body)}`);
+    return response.body;
+  }
+  const fixtures = [];
+  for (const [milestone, repo, approve] of [["M1", "fixture/alpha", true], ["M2", "fixture/beta", false]]) {
+    const epic = await control.createEpic({
+      title: `Epic ${repo}`,
+      repoFullName: repo,
+      objective: `Scope: src/**\n## Workstreams\n### ${milestone} — Release\n- [ ] First task\n- [ ] Second task\n`,
+    });
+    await request(`/v1/epics/${epic.id}/plan`, { milestone, includeReviewers: false });
+    if (approve) await request(`/v1/epics/${epic.id}/approve`, { actor: "owner" });
+    const path = `/v1/workstreams?epicId=${epic.id}`;
+    if (approve) {
+      const { workstreams } = await request(path);
+      const ready = workstreams.find((stream) => stream.state === "ready");
+      if (!ready) throw new Error("Expected a ready stream before pausing");
+      await request(`/v1/workstreams/${ready.id}/pause`, { actor: "owner", reason: "Owner must confirm release" });
+    }
+    const { workstreams } = await request(path);
+    const counts = {};
+    for (const stream of workstreams) counts[stream.state] = (counts[stream.state] ?? 0) + 1;
+    const { items } = await request("/v1/needs-you");
+    const attention = items.filter((item) => item.epicId === epic.id);
+    if (attention.length !== 1 || attention[0].kind !== (approve ? "paused" : "plan")) {
+      throw new Error(`Unexpected owner attention for ${epic.id}: ${JSON.stringify(attention)}`);
+    }
+    fixtures.push({ id: epic.id, title: epic.title, repo, milestone, counts,
+      ownerAttention: approve ? /paused|Owner must confirm release/i : /plan approval|awaiting approval/i });
+  }
+  return fixtures;
+}
