@@ -66,6 +66,10 @@ To set up a cloud agent:
 - **Cursor cloud agents**: add the `https://<host>/mcp` URL as a remote MCP server with an `Authorization: Bearer` header.
 - **Codex cloud**: secrets are removed before the agent runs and MCP support there is not documented, so this route may not fit it.
 
+### Posting to Slack as Wody
+
+With `SEOS_MCP_SLACK_TOKEN` and `SEOS_MCP_SLACK_CHANNELS` set, a Claude sign-in gets `seos_slack_post`: a message, or a reply in a thread, posted by the owner's own Slack app (named Wody, Claude's name to the owner) instead of the owner's account. ChatGPT's sign-in, the fixed bearer token and stdio don't see the tool and are refused if they call it. It posts at once, only in the listed channels, with person mentions but no channel-wide pings. SEOS reads nothing from Slack, so no post approves anything. Setup: [docs/WODY-SLACK.md](../../docs/WODY-SLACK.md).
+
 ## Settings
 
 All from the environment. Tokens never go through tool input.
@@ -77,6 +81,8 @@ All from the environment. Tokens never go through tool input.
 | `SEOS_MCP_ENABLE_ACTIONS` | off | `1` adds the action tools |
 | `SEOS_MCP_ENABLE_WORKER` | off | `1` adds the cloud worker tools |
 | `SEOS_MCP_ACTOR` | `agent:steward` | must match a name in `SEOS_V2_STEWARD_ACTORS` |
+| `SEOS_MCP_SLACK_TOKEN` | | bot token (`xoxb-`) of the Slack app Claude posts as; unset = no Slack tool |
+| `SEOS_MCP_SLACK_CHANNELS` | | comma-separated channel ids it may post in; the first is the default |
 | `SEOS_MCP_HTTP_TOKEN` | | required for `--http`; a separate token for MCP clients |
 | `SEOS_MCP_HTTP_HOST` / `SEOS_MCP_HTTP_PORT` | `127.0.0.1` / `8788` | `--http` listen address |
 | `SEOS_MCP_OAUTH` | off | `1` turns on OAuth sign-in for `--http` (see below) |

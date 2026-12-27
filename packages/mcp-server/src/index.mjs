@@ -2,9 +2,11 @@ export { createControlPlaneClient, ControlPlaneError } from "./client.mjs";
 export { buildTools, ToolError } from "./tools.mjs";
 export { createMcpHandler, serveStdio, createHttpServer, SUPPORTED_PROTOCOL_VERSIONS } from "./server.mjs";
 export { createOAuth } from "./oauth.mjs";
+export { slackProblem, slackTools } from "./slack-tools.mjs";
 export * from "./analysis.mjs";
 
 import { createControlPlaneClient } from "./client.mjs";
+import { slackTools } from "./slack-tools.mjs";
 import { buildTools } from "./tools.mjs";
 import { createMcpHandler } from "./server.mjs";
 
@@ -22,6 +24,11 @@ export function configFromEnv(env = process.env) {
     oauth: env.SEOS_MCP_OAUTH === "1",
     publicUrl: env.SEOS_MCP_PUBLIC_URL || "",
     oauthStore: env.SEOS_MCP_OAUTH_STORE || "",
+    slackToken: (env.SEOS_MCP_SLACK_TOKEN || "").trim(),
+    slackChannels: (env.SEOS_MCP_SLACK_CHANNELS || "")
+      .split(",")
+      .map((c) => c.trim())
+      .filter(Boolean),
     oauthRedirectHosts: (env.SEOS_MCP_OAUTH_REDIRECT_HOSTS || "claude.ai,claude.com")
       .split(",")
       .map((h) => h.trim())
@@ -35,6 +42,9 @@ export function createSeosMcp(config, { fetchImpl } = {}) {
     token: config.controlPlaneToken,
     ...(fetchImpl ? { fetchImpl } : {}),
   });
-  const tools = buildTools({ client, actor: config.actor, enableActions: config.enableActions, enableWorker: config.enableWorker });
+  const tools = [
+    ...buildTools({ client, actor: config.actor, enableActions: config.enableActions, enableWorker: config.enableWorker }),
+    ...slackTools({ token: config.slackToken, channels: config.slackChannels, ...(fetchImpl ? { fetchImpl } : {}) }),
+  ];
   return { client, tools, handler: createMcpHandler({ tools }) };
 }
