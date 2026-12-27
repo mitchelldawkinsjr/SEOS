@@ -1,0 +1,47 @@
+/**
+ * Small Vite dev-server helper for the standalone WS2 CLI and tests.
+ * Binds an ephemeral localhost port and never depends on VITE_API_URL or any
+ * control-plane environment variable (fixture data is served in-page).
+ */
+import { createServer as createNetServer } from "node:net";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const CONSOLE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+async function freePort() {
+  return new Promise((resolvePort, reject) => {
+    const server = createNetServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close(() => resolvePort(port));
+    });
+  });
+}
+
+export async function startConsoleServer({ root = CONSOLE_ROOT, port = null } = {}) {
+  const { createServer } = await import("vite");
+  const listenPort = port ?? (await freePort());
+  const vite = await createServer({
+    root,
+    configFile: join(root, "vite.config.ts"),
+    logLevel: "silent",
+    server: { host: "127.0.0.1", port: listenPort, strictPort: true },
+    optimizeDeps: {
+      include: [
+        "react",
+        "react-dom",
+        "react-dom/client",
+        "react/jsx-runtime",
+        "react/jsx-dev-runtime",
+        "react-router-dom",
+      ],
+    },
+  });
+  await vite.listen();
+  const resolved = vite.resolvedUrls?.local?.[0];
+  const url = (resolved || `http://127.0.0.1:${listenPort}/`).replace(/\/$/, "");
+  return { url, port: listenPort, close: () => vite.close() };
+}

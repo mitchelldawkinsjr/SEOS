@@ -289,7 +289,8 @@ export async function runReviewCommandOnce({
       },
     });
     for (const modules of [join(source, "node_modules"), join(source, "../../node_modules")]) {
-      if (existsSync(modules)) {
+      // Vite leaves a cache-only node_modules in the console; link the folder that holds Playwright.
+      if (existsSync(join(modules, "@playwright/test"))) {
         symlinkSync(modules, join(cwd, "node_modules"), "junction");
         break;
       }
