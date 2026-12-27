@@ -263,7 +263,7 @@ test(
 );
 
 test("F-001: review:ui rejects an undefined provider on /economics", { skip: browserMissing }, async () => {
-  const { run, controlPlaneHits } = await runReviewCommandOnce({
+  const { run, controlPlaneHits, review } = await runReviewCommandOnce({
     prepareCopy(cwd) {
       const file = join(cwd, "test/fixtures/m1-console-fixture.mjs");
       const fixture = readFileSync(file, "utf8");
@@ -278,4 +278,5 @@ test("F-001: review:ui rejects an undefined provider on /economics", { skip: bro
   assert.deepEqual(controlPlaneHits, []);
   assert.equal(run.code, 1, run.stderr);
   assert.match(run.stderr, /\/economics.*undefined/);
+  assert.ok(review.hasFindingsField, "panel failures must still produce the two-page review");
 });
