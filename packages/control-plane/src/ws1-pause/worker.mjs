@@ -15,61 +15,6 @@
  *      and skip commitAndPushBranch/cleanupWorktree; call watch.end(launch.id) last.
  */
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
-function detachedRegistryDir() {
-  const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  return join(tmpdir(), `seos-launch-detached-${uid}`);
-}
-
-function detachedRegistryPath(launchPid) {
-  return join(detachedRegistryDir(), `${Number(launchPid)}.pids`);
-}
-
-function readDetachedPids(launchPid) {
-  try {
-    return String(readFileSync(detachedRegistryPath(launchPid), "utf8"))
-      .split(/\s+/)
-      .map((token) => Number(token))
-      .filter((pid) => Number.isInteger(pid) && pid > 0);
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Track a detached verification shell / proof server under the launch (parent)
- * pid that spawned it. stopLaunchGroup cannot discover these through the
- * launch group, and spawning pgrep on the pause path is too slow to fit inside
- * one heartbeat under load.
- */
-export function registerDetachedProcess(pid, launchPid = process.pid) {
-  const child = Number(pid);
-  const owner = Number(launchPid);
-  if (!Number.isInteger(child) || child <= 0 || !Number.isInteger(owner) || owner <= 0) return;
-  try {
-    mkdirSync(detachedRegistryDir(), { recursive: true, mode: 0o700 });
-    appendFileSync(detachedRegistryPath(owner), `${child}\n`);
-  } catch {
-    /* tracking is best-effort; the launch group is still killed */
-  }
-}
-
-export function unregisterDetachedProcess(pid, launchPid = process.pid) {
-  const child = Number(pid);
-  const owner = Number(launchPid);
-  if (!Number.isInteger(child) || child <= 0 || !Number.isInteger(owner) || owner <= 0) return;
-  const file = detachedRegistryPath(owner);
-  const remaining = readDetachedPids(owner).filter((entry) => entry !== child);
-  try {
-    if (remaining.length) writeFileSync(file, `${remaining.join("\n")}\n`);
-    else rmSync(file, { force: true });
-  } catch {
-    /* best-effort */
-  }
-}
 
 function killTarget(target) {
   try {
@@ -79,25 +24,15 @@ function killTarget(target) {
   }
 }
 
-/**
- * SIGKILL the launch's process group immediately, plus any detached children
- * (verification shells and proof servers) registered under the launch pid.
- * The launch group kill is a single syscall so pause stops the agent well
- * inside one heartbeat; no process-table spawn is on this critical path.
- */
+// Snapshot before killing the launch so detached tools are still descendants.
 export function stopLaunchGroup(pid) {
   if (!pid) return;
   const owner = Number(pid);
   if (!Number.isInteger(owner) || owner <= 0) return;
-  const detached = readDetachedPids(owner);
-  try {
-    rmSync(detachedRegistryPath(owner), { force: true });
-  } catch {
-    /* already gone */
-  }
+  const descendants = collectDescendants(owner);
   killTarget(-owner);
   killTarget(owner);
-  for (const child of detached) {
+  for (const child of descendants) {
     killTarget(-child);
     killTarget(child);
   }

@@ -58,6 +58,7 @@ const REQUIRED_PATHS = [
   "packages/control-plane/migrations/005_remote_launch_heartbeat.sql",
   "packages/control-plane/test/ws1-pause/pause-store.test.mjs",
   "packages/control-plane/test/ws1-pause/pause-e2e.test.mjs",
+  "packages/control-plane/test/ws1-pause/stop-launch.test.mjs",
   "packages/control-plane/test/v2/m1-acceptance.test.mjs",
   "packages/console/src/ws2-restore/RestoreButton.tsx",
   "packages/console/src/ws2-restore/restore-controller.js",
@@ -124,6 +125,7 @@ test("M1 suites run through the existing root, package, and CI entry points", ()
   for (const ws1Test of [
     "packages/control-plane/test/ws1-pause/pause-store.test.mjs",
     "packages/control-plane/test/ws1-pause/pause-e2e.test.mjs",
+    "packages/control-plane/test/ws1-pause/stop-launch.test.mjs",
   ]) {
     assert.ok(scriptCovers(rootScripts.test, ws1Test), `root test misses ${ws1Test}`);
     assert.ok(scriptCovers(rootScripts["test:v2"], ws1Test), `root test:v2 misses ${ws1Test}`);
@@ -131,6 +133,7 @@ test("M1 suites run through the existing root, package, and CI entry points", ()
   for (const ws1Test of [
     "test/ws1-pause/pause-store.test.mjs",
     "test/ws1-pause/pause-e2e.test.mjs",
+    "test/ws1-pause/stop-launch.test.mjs",
   ]) {
     assert.ok(scriptCovers(controlPlaneScripts.test, ws1Test), `control-plane test misses ${ws1Test}`);
   }
