@@ -16,7 +16,9 @@ npm run review:ui               # one command: screenshots + Runtime/epic worksp
 (`test/fixtures/m1-console-fixture.mjs`), captures every route at desktop
 (1440px) and phone (390px) widths, and writes the Runtime + epic workspace
 review (findings with page/size/severity and axe-core violations by rule) to
-`review/out/`.
+`review/out/`. On the other routes, the same command checks horizontal
+overflow, raw values and timestamps, unnamed buttons and browser errors.
+It reports the route and viewport and exits nonzero on a failed check.
 
 ## Design and review
 
