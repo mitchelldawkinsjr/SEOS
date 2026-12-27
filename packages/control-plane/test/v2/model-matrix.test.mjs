@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { createV2Store } from "../../src/v2/store.mjs";
 import { mapRoleToMatrixIntent, escalateIntent } from "@seos/core/scheduler";
 
-test("owner matrix persists, rejects paid or unknown routes and stale edits", () => {
+test("owner matrix persists, rejects paid or unknown routes and stale edits", (t) => {
+  const previousCursorLive = process.env.SEOS_V2_CURSOR_LIVE;
+  delete process.env.SEOS_V2_CURSOR_LIVE;
+  t.after(() => {
+    if (previousCursorLive === undefined) delete process.env.SEOS_V2_CURSOR_LIVE;
+    else process.env.SEOS_V2_CURSOR_LIVE = previousCursorLive;
+  });
   const dir = mkdtempSync(join(tmpdir(), "seos-matrix-"));
   const dbPath = join(dir, "matrix.sqlite");
   let store = createV2Store(dbPath);
