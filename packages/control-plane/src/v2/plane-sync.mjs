@@ -1,12 +1,16 @@
 import { createGithubSource, createPlaneClient, importRepo, syncEpics, resolveGithubToken, redactor, isRepoName } from "@seos/plane-sync";
 
 /**
- * Command Center side of the Plane integration: enrolled repos, run ledger, manual runs and an
- * opt-in schedule. One-way GitHub → Plane; never writes GitHub, never deletes in Plane.
+ * Command Center side of the Plane integration: enrolled repos, run ledger, manual runs and two
+ * opt-in schedules, one for SEOS epics and one for GitHub issues. One-way into Plane; never writes
+ * GitHub, never deletes in Plane.
  * Credentials and the Plane host come only from server env, so the browser never sees a key
  * and cannot point the server at another host.
  */
 const TICK_MS = 60_000;
+
+/** Store keys of each schedule. They are separate, so epics can update without importing a repo's issues. */
+const SCHEDULE_KEYS = { issues: "plane_schedule", epics: "plane_epics_schedule" };
 
 export function createPlaneIntegration({ store, env = process.env, fetch, log = console, now = () => new Date() }) {
   const db = store.db;
@@ -29,17 +33,20 @@ export function createPlaneIntegration({ store, env = process.env, fetch, log = 
     };
   };
 
-  const schedule = () => ({
-    enabled: store.getMeta("plane_schedule_enabled") === "1" && env.SEOS_V2_PLANE_SYNC !== "0",
-    intervalMin: Number(store.getMeta("plane_schedule_minutes") || 15),
-    lastTickAt: store.getMeta("plane_schedule_last_tick"),
+  const schedule = (kind = "issues") => ({
+    enabled: store.getMeta(`${SCHEDULE_KEYS[kind]}_enabled`) === "1" && env.SEOS_V2_PLANE_SYNC !== "0",
+    intervalMin: Number(store.getMeta(`${SCHEDULE_KEYS[kind]}_minutes`) || 15),
+    lastTickAt: store.getMeta(`${SCHEDULE_KEYS[kind]}_last_tick`),
   });
 
+  // Epic runs share the ledger (and so the per-repo lock) with imports; the prefix tells them apart.
+  const EPICS = "epics:";
   const parseRun = (r) =>
     r && {
       id: r.id,
       repo: r.repo,
-      trigger: r.trigger,
+      kind: r.trigger.startsWith(EPICS) ? "epics" : "issues",
+      trigger: r.trigger.replace(EPICS, ""),
       status: r.status,
       startedAt: r.started_at,
       finishedAt: r.finished_at,
@@ -72,6 +79,7 @@ export function createPlaneIntegration({ store, env = process.env, fetch, log = 
       baseUrl: env.PLANE_API_BASE_URL || "https://api.plane.so",
       workspace: env.PLANE_WORKSPACE_SLUG || null,
       schedule: schedule(),
+      epicSchedule: schedule("epics"),
       repos,
       runs,
     };
@@ -134,25 +142,29 @@ export function createPlaneIntegration({ store, env = process.env, fetch, log = 
     const row = repoRow(repo);
     if (!row) throw Object.assign(new Error(`${repo} is not enrolled`), { status: 404 });
     const { plane, github } = clients();
-    return beginRun(repo, trigger, () =>
+    return beginRun(repo, `${EPICS}${trigger}`, () =>
       syncEpics({ github, plane, repo, epics: epicsForRepo(repo), includeBodies: Boolean(row.include_bodies), identifier: row.identifier || undefined })
     );
   }
 
   let ticking = false;
-  async function tick({ force = false } = {}) {
-    const s = schedule();
-    if (ticking || !configured() || (!s.enabled && !force)) return { ran: [] };
-    if (!force && s.lastTickAt && now() - new Date(s.lastTickAt) < s.intervalMin * 60_000) return { ran: [] };
+  async function tick() {
+    if (ticking || !configured()) return { ran: [] };
+    const due = Object.keys(SCHEDULE_KEYS).filter((kind) => {
+      const s = schedule(kind);
+      return s.enabled && !(s.lastTickAt && now() - new Date(s.lastTickAt) < s.intervalMin * 60_000);
+    });
     ticking = true;
-    store.setMeta("plane_schedule_last_tick", iso());
     const ran = [];
     try {
-      for (const { repo } of db.prepare("SELECT repo FROM plane_repos WHERE paused = 0 ORDER BY repo").all()) {
-        try {
-          ran.push(await startRun(repo, "scheduled").done);
-        } catch (err) {
-          log.error?.(`[plane-sync] ${repo}: ${redact(err.message)}`);
+      for (const kind of due) {
+        store.setMeta(`${SCHEDULE_KEYS[kind]}_last_tick`, iso());
+        for (const { repo } of db.prepare("SELECT repo FROM plane_repos WHERE paused = 0 ORDER BY repo").all()) {
+          try {
+            ran.push(await (kind === "epics" ? startEpicRun : startRun)(repo, "scheduled").done);
+          } catch (err) {
+            log.error?.(`[plane-sync] ${repo} ${kind}: ${redact(err.message)}`);
+          }
         }
       }
     } finally {
@@ -249,10 +261,12 @@ export function createPlaneIntegration({ store, env = process.env, fetch, log = 
 
       if (req.method === "POST" && sub === "/schedule") {
         if (typeof body.enabled !== "boolean") return send(res, 400, { error: "enabled boolean required" });
-        const minutes = body.intervalMin ?? schedule().intervalMin;
+        const kind = body.kind ?? "issues";
+        if (!Object.hasOwn(SCHEDULE_KEYS, kind)) return send(res, 400, { error: "kind must be issues or epics" });
+        const minutes = body.intervalMin ?? schedule(kind).intervalMin;
         if (!Number.isInteger(minutes) || minutes < 5 || minutes > 1440) return send(res, 400, { error: "intervalMin must be 5–1440" });
-        store.setMeta("plane_schedule_enabled", body.enabled ? "1" : "0");
-        store.setMeta("plane_schedule_minutes", String(minutes));
+        store.setMeta(`${SCHEDULE_KEYS[kind]}_enabled`, body.enabled ? "1" : "0");
+        store.setMeta(`${SCHEDULE_KEYS[kind]}_minutes`, String(minutes));
         return send(res, 200, status());
       }
 

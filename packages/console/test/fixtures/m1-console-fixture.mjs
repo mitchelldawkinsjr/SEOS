@@ -796,6 +796,7 @@ export function buildConsoleFixture({
       baseUrl: "https://api.plane.so",
       workspace: null,
       schedule: { enabled: false, intervalMin: 30, lastTickAt: null },
+      epicSchedule: { enabled: false, intervalMin: 15, lastTickAt: null },
       repos: [],
       runs: [],
     },

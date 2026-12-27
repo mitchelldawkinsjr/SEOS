@@ -97,6 +97,43 @@ test("schedule is off by default; when on it respects cadence and pause; restart
   t.cleanup();
 });
 
+test("epics have their own schedule: it follows SEOS changes, copies nothing twice and never imports issues", async () => {
+  const t = setup();
+  const repo = "me/family-hub";
+  const schedule = (body) => t.call("POST", "/v1/integrations/plane/schedule", body);
+  await t.call("POST", "/v1/integrations/plane/repos", { repo, confirmExport: true });
+  const epic = t.store.createEpic({ title: "E1", objective: "x", repoFullName: repo });
+
+  assert.equal((await schedule({ kind: "other", enabled: true })).status, 400);
+  assert.equal(t.plane.status().epicSchedule.enabled, false, "off by default");
+  assert.equal((await schedule({ kind: "epics", enabled: true, intervalMin: 15 })).data.schedule.enabled, false, "the issue schedule stays off");
+
+  const [first, ...rest] = (await t.plane.tick()).ran;
+  assert.deepEqual([first.kind, first.trigger, first.status, rest.length], ["epics", "scheduled", "ok", 0], JSON.stringify(first));
+  assert.deepEqual(t.p.db.items.map((i) => i.external_source), ["seos"], "no GitHub issue was imported");
+  t.tick(5);
+  assert.deepEqual((await t.plane.tick()).ran, [], "not due yet");
+
+  t.tick(11);
+  const writes = t.p.writes.length;
+  assert.equal((await t.plane.tick()).ran[0].status, "ok");
+  assert.equal(t.p.writes.length, writes, "nothing changed, so nothing is written");
+
+  t.store.db.prepare("UPDATE epics SET title = 'E1 renamed' WHERE id = ?").run(epic.id);
+  t.tick(15);
+  await t.plane.tick();
+  assert.deepEqual(t.p.db.items.map((i) => i.name), ["E1 renamed"], "the change arrives without a copy");
+
+  await t.call("POST", "/v1/integrations/plane/sync", { repo });
+  await waitRuns(t.plane);
+  assert.deepEqual([t.plane.status().runs[0].kind, t.plane.status().runs[0].trigger], ["issues", "manual"]);
+
+  await t.call("POST", "/v1/integrations/plane/pause", { repo, paused: true });
+  t.tick(15);
+  assert.deepEqual((await t.plane.tick()).ran, [], "paused repo skipped");
+  t.cleanup();
+});
+
 test("upstream 401 becomes 502 (console keeps its token) and secrets are redacted", async () => {
   const t = setup({ fetch: async () => json({ detail: `bad key ${PLANE_KEY}` }, 401) });
   const r = await t.call("POST", "/v1/integrations/plane/test", {});
