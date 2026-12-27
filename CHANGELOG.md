@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Epics sync to every Plane plan**: the epic sync writes regular work items labelled `epic` instead of Plane's Epic type, which needs a paid plan and made every run stop. A draft that repeats the title of an epic already under way is left out and listed as a warning.
 - **A cloud claim wakes one parked stream at most**: a cloud worker whose rescued stream is still waiting for its launch gets `rescued.pending` back instead of resuming another stream, and no rescue happens while every scheduler slot is busy (a rescue waiting for its launch counts as busy). Claiming twice while slots were full used to wake a second parked stream that then waited, unheld, for any worker.
 - **Fix rounds reach cloud workers with their findings**: a cloud claim for a fix round now carries the stream's PR and the open findings of its latest rejected review (`launch.reviewFindings`), and the brief lists them when the task text does not.
 - **Claude connector sign-in finishes**: the SEOS MCP sign-in page now lets its form redirect to the hosts allowed for registration (`SEOS_MCP_OAUTH_REDIRECT_HOSTS`). Its `form-action 'self'` rule made browsers block the return to Claude after Allow.
