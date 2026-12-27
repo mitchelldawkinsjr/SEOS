@@ -95,6 +95,10 @@ test("WS2 one row: SSR table renders one row per epic with repo, milestone, coun
   assert.match(html, />fixture\/beta</);
   assert.match(html, /M1 — Release/);
   assert.match(html, /M2 — Release/);
+  assert.match(loaded.render(buildEpicRows({
+    epics: [{ id: "alpha" }],
+    milestonesByEpic: { alpha: null },
+  })), /Unavailable/);
   assert.match(html, /waiting_human: 1/);
   assert.match(html, /blocked_dependency: 2/);
   assert.match(html, /awaiting_approval: 1/);

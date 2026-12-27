@@ -175,7 +175,7 @@ export function buildEpicRows({
       repo,
       status: String(epic.status ?? epic.state ?? "").trim() || "unknown",
       currentMilestone,
-      milestoneLabel: formatMilestone(currentMilestone) || "—",
+      milestoneLabel: milestones === null ? "Unavailable" : formatMilestone(currentMilestone) || "—",
       streamCounts,
       stateEntries: stateEntries(streamCounts),
       attention,
@@ -268,7 +268,7 @@ export async function loadEpicRows({
           : milestonesFromObjective(epic.objective);
       } catch (error) {
         if (error?.status === 401 || error?.status === 403) throw error;
-        milestonesByEpic[epic.id] = milestonesFromObjective(epic.objective);
+        milestonesByEpic[epic.id] = null;
       }
     }),
   );

@@ -5,9 +5,21 @@ import {
   countWorkstreamsByState,
   describeNeedsYouItem,
   formatMilestone,
+  loadEpicRows,
   pickCurrentMilestone,
   stateEntries,
 } from "../../src/ws2-one/epic-rows.js";
+
+test("WS2 one row: milestone HTTP 500 leaves the current milestone unavailable", async () => {
+  const [row] = await loadEpicRows({
+    epics: [{ id: "alpha", objective: "### M1 — Done\n- [x] Ship\n### M2 — Open\n- [ ] Review" }],
+    fetchImpl: async (url) => url.endsWith("/milestones")
+      ? new Response(null, { status: 500 })
+      : new Response("[]"),
+  });
+  assert.equal(row.milestoneLabel, "Unavailable");
+  assert.equal(row.currentMilestone, null);
+});
 
 test("WS2 one row: counts match stream states and ignore other epics", () => {
   const workstreams = [

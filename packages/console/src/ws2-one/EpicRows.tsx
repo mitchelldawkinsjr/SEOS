@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { getApiConfig } from "../api/client";
 import { DataState } from "../components/DataState";
 import { useResource } from "../hooks/useResource";
-import { formatMilestone, loadEpicRows } from "./epic-rows.js";
+import { loadEpicRows } from "./epic-rows.js";
 import type { EpicRow } from "./epic-rows.js";
 import "./one-row.css";
 
@@ -55,7 +55,7 @@ export function EpicRowsTable({ rows }: { rows: EpicRow[] }) {
             <td className="epic-rows-cell epic-rows-repo-cell mono">{row.repo || "—"}</td>
             <td className="epic-rows-cell epic-rows-milestone-cell">
               {" "}
-              {row.currentMilestone ? formatMilestone(row.currentMilestone) : "—"}
+              {row.milestoneLabel}
             </td>
             <td className="epic-rows-cell epic-rows-streams-cell">
               {row.stateEntries.length ? (
