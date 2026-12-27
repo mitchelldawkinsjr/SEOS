@@ -228,7 +228,7 @@ test(
   },
 );
 
-test.skip(
+test(
   "AC-001: npm test at the repository root discovers and runs the console acceptance suite",
   () => {
     const rootManifest = JSON.parse(
