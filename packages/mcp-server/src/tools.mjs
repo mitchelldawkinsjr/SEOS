@@ -533,12 +533,18 @@ function workerTools(client) {
       name: "seos_worker_claim",
       title: "Take a SEOS work stream",
       description:
-        "Take the next SEOS launch this session can do. Fix work comes first: fix rounds after rejected reviews (most rounds first), streams whose runs failed, and parked streams SEOS lets you unstick; new work only when nothing needs fixing. " +
+        "Take the next SEOS work this session can do. Fix work comes first: fix rounds after rejected reviews (most rounds first), streams whose runs failed, and parked streams SEOS lets you unstick. " +
+        "Then, when the owner turned it on, one task that improves SEOS itself (launch.kind is improvement); new work only after that. " +
         "Returns the launch and a brief to follow step by step. If launch is null, wait retryAfterSeconds and claim again. Calling it again while you hold a launch returns that launch.",
       inputSchema: {
         type: "object",
         properties: {
-          agent: { type: "string", enum: ["claude-code", "codex", "cursor", "other"], description: "Which cloud agent you are." },
+          agent: {
+            type: "string",
+            enum: ["claude-code", "codex", "chatgpt", "cursor", "other"],
+            description: "Which cloud agent you are: claude-code, codex (a Codex cloud task), chatgpt (ChatGPT's agent), cursor, or other.",
+          },
+          model: { type: "string", description: "The model you run on, if you know it (recorded for model performance)." },
           session: { type: "string", description: "A short id that stays the same for this agent session." },
           repos: { type: "array", items: { type: "string" }, minItems: 1, description: "owner/repo names this session can push to." },
           branchPrefix: { type: "string", description: 'Set when you can only push branches with a prefix, e.g. "claude/".' },
@@ -547,7 +553,8 @@ function workerTools(client) {
         additionalProperties: false,
       },
       annotations: work,
-      handler: (input = {}) => client.cloudClaim(pick(input, ["agent", "session", "repos", "branchPrefix"])),
+      handler: (input = {}, ctx = {}) =>
+        client.cloudClaim({ ...pick(input, ["agent", "session", "repos", "branchPrefix", "model"]), ...(ctx.via ? { via: ctx.via } : {}) }),
     },
     {
       name: "seos_worker_heartbeat",

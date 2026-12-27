@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Cloud work queue improves SEOS when nothing needs fixing**: after fix rounds and parked streams, and before new work, a cloud worker can take one SEOS improvement task built from the Learning proposals waiting on the owner and the model-performance numbers. It ends in a draft PR and a Learning item, never a merge or deploy. Off until `SEOS_V2_CLOUD_IMPROVEMENTS_REPO` is set; one at a time, at most one per `SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H` hours (default 24).
+- **Cloud agents are told apart**: new agent name `chatgpt` beside `codex`; the public MCP server names the app that signed in (`via`) on claims and at the end of every steering reason, and refuses a claim whose agent name doesn't fit that sign-in.
 - **A cloud claim wakes one parked stream at most**: a cloud worker whose rescued stream is still waiting for its launch gets `rescued.pending` back instead of resuming another stream, and no rescue happens while every scheduler slot is busy (a rescue waiting for its launch counts as busy). Claiming twice while slots were full used to wake a second parked stream that then waited, unheld, for any worker.
 - **Fix rounds reach cloud workers with their findings**: a cloud claim for a fix round now carries the stream's PR and the open findings of its latest rejected review (`launch.reviewFindings`), and the brief lists them when the task text does not.
 - **Claude connector sign-in finishes**: the SEOS MCP sign-in page now lets its form redirect to the hosts allowed for registration (`SEOS_MCP_OAUTH_REDIRECT_HOSTS`). Its `form-action 'self'` rule made browsers block the return to Claude after Allow.
