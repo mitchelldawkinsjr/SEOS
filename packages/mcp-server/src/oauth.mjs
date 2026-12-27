@@ -201,6 +201,20 @@ export function createOAuth({
     return bad("unsupported_grant_type");
   }
 
+  /** The app behind an access token, by the host it signed in from ("claude.ai", "chatgpt.com"). */
+  function callerOf(tok) {
+    const entry = tok ? state.access[sha256(tok)] : null;
+    const client = entry && entry.expiresAt > now() ? state.clients[entry.clientId] : null;
+    if (!client) return null;
+    let via = null;
+    try {
+      via = new URL(client.redirectUris[0]).hostname.toLowerCase();
+    } catch {
+      via = null;
+    }
+    return { via, name: client.name || null };
+  }
+
   function verifyAccessToken(tok) {
     if (!tok) return false;
     const entry = state.access[sha256(tok)];
@@ -275,6 +289,7 @@ export function createOAuth({
   return {
     handle,
     verifyAccessToken,
+    callerOf,
     challengeHeader: `Bearer resource_metadata="${resourceMetadataUrl}"`,
     metadata: { protectedResource, authServer },
   };

@@ -4,6 +4,7 @@
  *
  * Auth: Authorization: Bearer $CONTROL_PLANE_TOKEN
  */
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { createStore } from "./store.mjs";
@@ -13,6 +14,21 @@ import { createV2Router } from "./v2/routes.mjs";
 const PORT = Number(process.env.PORT || 8787);
 const DATA_DIR = process.env.SEOS_DATA_DIR || join(process.cwd(), "data");
 const TOKEN = process.env.CONTROL_PLANE_TOKEN || "";
+// Owner-only credential (console). CONTROL_PLANE_TOKEN is shared with workers and the
+// agents they spawn, so it can never prove the owner. The server is given only the SHA-256
+// of the owner token: a local agent can read this process's environment (/proc/<pid>/environ
+// keeps it even after a delete), and a digest there cannot be sent back as the token.
+// A digest of TOKEN proves nothing and is ignored, as is anything that is not a SHA-256.
+const sha256 = (value) => createHash("sha256").update(value).digest();
+const OWNER_TOKEN_HASH = (() => {
+  const hex = String(process.env.SEOS_OWNER_TOKEN_SHA256 || "").trim();
+  if (!/^[0-9a-f]{64}$/i.test(hex)) return null;
+  const digest = Buffer.from(hex, "hex");
+  return timingSafeEqual(digest, sha256(TOKEN)) ? null : digest;
+})();
+// Node opens a debugger on SIGUSR1, which a local agent could send to read a presented owner
+// token from memory; having a listener turns that off.
+process.on("SIGUSR1", () => {});
 const WORKER_STALE_SECONDS = Number(process.env.WORKER_STALE_SECONDS || 90);
 const V2_ENABLED = process.env.SEOS_V2_ENABLED !== "0";
 
@@ -47,11 +63,17 @@ function unauthorized(res) {
   send(res, 401, { error: "unauthorized" });
 }
 
+/** "owner" only for the owner token; every other caller (worker/agent token, open mode) is "agent". */
+function principalOf(req) {
+  const token = /^Bearer (.+)$/.exec(req.headers.authorization || "")?.[1];
+  return OWNER_TOKEN_HASH && token && timingSafeEqual(sha256(token), OWNER_TOKEN_HASH) ? "owner" : "agent";
+}
+
 function authorize(req) {
   if (!TOKEN) return true; // allow open mode for local smoke tests only
   const header = req.headers.authorization || "";
   const expected = `Bearer ${TOKEN}`;
-  return header === expected;
+  return header === expected || principalOf(req) === "owner";
 }
 
 // GitHub caps webhook payloads at 25 MB; nothing SEOS accepts is larger.
@@ -231,6 +253,7 @@ const server = createServer(async (req, res) => {
       const handled = await v2.handle(req, res, {
         pathname,
         send,
+        principal: principalOf(req),
         readBody: async () => {
           try {
             return JSON.parse(rawBody.toString("utf8") || "{}");
@@ -246,7 +269,7 @@ const server = createServer(async (req, res) => {
     if (!authorize(req)) return unauthorized(res);
 
     if (v2.enabled) {
-      const handled = await v2.handle(req, res, { pathname, send, readBody });
+      const handled = await v2.handle(req, res, { pathname, send, readBody, principal: principalOf(req) });
       if (handled !== null) return handled;
     }
 

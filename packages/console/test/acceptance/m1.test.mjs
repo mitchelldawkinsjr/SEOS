@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -6,12 +9,18 @@ const epicId = "epic-m1";
 const streamId = "ws-cancelled-target";
 const reason = "Cancelled by mistake";
 
-test.skip("AC-001: Restore on the cancelled stream sends its reason and makes it resumable", async (t) => {
+test("AC-001: Restore on the cancelled stream sends its reason and makes it resumable", async (t) => {
   const { createServer } = await import("vite");
   const { chromium, expect } = await import("@playwright/test");
+  // Other test servers run at the same time: keep off 5174 (the Playwright review reuses whatever
+  // listens there) and off their shared Vite cache, whose rebuild reloads the page mid-test.
+  const cacheDir = mkdtempSync(join(tmpdir(), "seos-m1-vite-"));
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
   const server = await createServer({
     root: fileURLToPath(new URL("../../", import.meta.url)),
-    server: { host: "127.0.0.1", port: 0 },
+    cacheDir,
+    server: { host: "127.0.0.1", port: 5290 },
+    optimizeDeps: { include: ["react", "react-dom/client", "react/jsx-dev-runtime", "react-router-dom"] },
   });
   t.after(() => server.close());
   await server.listen();
