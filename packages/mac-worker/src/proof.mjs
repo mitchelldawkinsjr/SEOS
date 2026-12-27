@@ -105,7 +105,9 @@ export async function runFeatureProof(worktree, { featureMap, env, launch = defa
   };
   server.stdout.on("data", keep);
   server.stderr.on("data", keep);
-  server.on("exit", (code) => (exit = code ?? -1));
+  server.on("exit", (code) => {
+    exit = code ?? -1;
+  });
   const stop = () => {
     try {
       process.kill(-server.pid, "SIGKILL");

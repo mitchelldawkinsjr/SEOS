@@ -63,7 +63,8 @@ one regular work item labelled `epic` per SEOS epic and never one per workstream
 - Repeated drafts: a `draft` epic with the same title as an epic in that repo that is under way or completed is left
   out, so the same epic does not show twice. The run counts it as skipped and lists it as a warning. Other drafts sync to Backlog.
   A draft that was already in Plane stays there as it is.
-- **Not yet run against live Plane.** Try one repo first.
+- Live check (`360ws`, SEOS repo, 2026-12-27): the first run created 7 items and 2 labels, left 3 repeated drafts out and
+  did not touch the two items already there. A rerun has only been checked against the fake Plane.
 - Objective: copied into the description only when the repo is enrolled with bodies included; otherwise the
   description is just "Synced from SEOS epic <id>". Turning bodies off later does not remove text already in Plane.
 - Label names are one per project: if the repo already has a GitHub label (or a hand-made Plane label) named
@@ -104,11 +105,14 @@ point the server anywhere else. `SEOS_V2_PLANE_SYNC=0` is a kill switch for the 
 
 - **Test connection** checks GitHub and Plane auth.
 - **Add a repository**: discover by owner (forks/archived hidden), preview (no writes, shows counts and the private
-  target), tick the export confirmation, enroll. Enrolling does not import; press **Import**.
-- **Sync now / Retry / Pause / Pause all**: runs go to a ledger (`plane_runs`) with counts, warnings and errors.
+  target), tick the export confirmation, enroll. Enrolling copies nothing; press **Sync epics** or **Import issues**.
+- **Sync epics / Import issues / Pause / Pause all**: runs go to a ledger (`plane_runs`) with counts, warnings and errors.
   One running sync per repo, across manual and scheduled runs (unique index); a restart marks a stuck run `interrupted`.
-- **Schedule**: off by default. When on, every N minutes (default 15, 5–1440) each enrolled, unpaused repo is
-  fully reconciled (it rereads everything and writes only differences, so no separate daily full pass is needed).
+- **Schedule**: two, both off by default: one for SEOS epics and one for GitHub issues. When one is on, every N minutes
+  (default 15, 5–1440) each enrolled, unpaused repo is fully reconciled (it rereads everything and writes only
+  differences, so no separate daily full pass is needed). Turning on epics never imports issues, which matters for a repo
+  with one GitHub issue per workstream. API: `POST /v1/integrations/plane/schedule` with
+  `{ "kind": "epics", "enabled": true, "intervalMin": 15 }`; without `kind` it sets the issue schedule.
 - Pausing, turning the schedule off or removing env never deletes anything in Plane.
 
 Uses the Plane v2 upsert API. If the plan does not include it, Plane answers `402` and doctor/import report it.
@@ -135,13 +139,14 @@ Each step that writes to live Plane, deploys, or turns on the schedule needs the
 3. **Deploy.** Merge #46 → #47 → #48 → this PR, rebuild the control-plane image (`Dockerfile.v2`), set the `PLANE_*`
    env, restart. Migration 008 applies itself on start. Nothing syncs yet: no repos are enrolled and the schedule is off.
 4. **Verify in the console.** Settings → Integrations → Plane → Test connection. Enroll `dawkins-family-hub`
-   (preview first); press Sync now and expect `ok · =56`.
+   (preview first); press Import issues and expect `ok · =56`.
 5. **Enroll the rest** after discovering real names (`seos plane discover --owner mitchelldawkinsjr`), e.g.
-   launch-and-own, little-sprouts, dawkins-social-studio, dawkins-demo-engine: preview → confirm → enroll → Import.
-6. **Schedule.** Turn it on (default every 15 min) once step 4–5 look right. Watch the run history for a day.
+   launch-and-own, little-sprouts, dawkins-social-studio, dawkins-demo-engine: preview → confirm → enroll → Sync epics, and Import issues only where
+   you want the repo's GitHub issues in Plane too.
+6. **Schedule.** Turn on epics, issues or both (default every 15 min) once step 4–5 look right. Watch the run history for a day.
 
-**Pause / rollback exercise** (do once after step 4): Pause the repo → Sync now is still allowed by hand, the schedule
-skips it → Resume. Then Turn schedule off → no scheduled runs appear → back on. Emergency stop without the console:
+**Pause / rollback exercise** (do once after step 4): Pause the repo → a sync is still allowed by hand, the schedules
+skip it → Resume. Then turn a schedule off → no scheduled runs appear → back on. Emergency stop without the console:
 set `SEOS_V2_PLANE_SYNC=0` and restart. None of these delete anything in Plane; imported projects stay until someone
 removes them in Plane by hand. To remove the feature entirely, unset `PLANE_API_KEY` (page shows "not configured").
 

@@ -16,21 +16,25 @@
  */
 import { spawnSync } from "node:child_process";
 
-/**
- * SIGKILL the launch's process group plus every descendant and its group:
- * verification shells and proof servers are spawned detached (own group), so
- * the launch group alone misses them. Descendants are listed before any kill,
- * while they are still parented to the launch tree.
- */
+function killTarget(target) {
+  try {
+    process.kill(target, "SIGKILL");
+  } catch (err) {
+    if (err.code !== "ESRCH" && err.code !== "EPERM") throw err;
+  }
+}
+
+// Snapshot before killing the launch so detached tools are still descendants.
 export function stopLaunchGroup(pid) {
   if (!pid) return;
-  const descendants = collectDescendants(pid);
-  for (const target of [-pid, ...descendants.flatMap((d) => [-d, d])]) {
-    try {
-      process.kill(target, "SIGKILL");
-    } catch (err) {
-      if (err.code !== "ESRCH" && err.code !== "EPERM") throw err;
-    }
+  const owner = Number(pid);
+  if (!Number.isInteger(owner) || owner <= 0) return;
+  const descendants = collectDescendants(owner);
+  killTarget(-owner);
+  killTarget(owner);
+  for (const child of descendants) {
+    killTarget(-child);
+    killTarget(child);
   }
 }
 
@@ -43,7 +47,38 @@ function childPids(ppid) {
     .filter((pid) => Number.isInteger(pid) && pid > 0);
 }
 
-function collectDescendants(ppid) {
+/** One process-table snapshot; pgrep per level is slow when the machine is busy. */
+function processTable() {
+  const result = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
+  if (result.error || result.status !== 0) return null;
+  const rows = [];
+  for (const line of String(result.stdout || "").split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]) });
+  }
+  // `ps` itself is a transient child of this process; never treat it as a target.
+  return result.pid ? rows.filter((row) => row.pid !== result.pid) : rows;
+}
+
+function descendantsFromTable(rows, ppid) {
+  const children = new Map();
+  for (const { pid, ppid: parent } of rows) {
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(pid);
+  }
+  const all = [];
+  const walk = (parent) => {
+    for (const child of children.get(parent) || []) {
+      all.push(child);
+      walk(child);
+    }
+  };
+  walk(Number(ppid));
+  return all;
+}
+
+function collectDescendants(ppid, table = processTable()) {
+  if (table) return descendantsFromTable(table, ppid);
   const all = [];
   const walk = (parent) => {
     for (const child of childPids(parent)) {
@@ -64,13 +99,16 @@ export function stopAgentProcesses(
   { signal = "SIGTERM", killAfterMs = 50 } = {}
 ) {
   const parent = Number(ppid);
-  const probe = spawnSync("pgrep", ["-P", String(parent)], { encoding: "utf8" });
-  if (probe.error?.code === "ENOENT") {
-    // Minimal hosts without pgrep still have pkill alongside the worker's shutdown path.
-    spawnSync("pkill", ["-TERM", "-P", String(parent)]);
-    return [];
+  const table = processTable();
+  if (!table) {
+    const probe = spawnSync("pgrep", ["-P", String(parent)], { encoding: "utf8" });
+    if (probe.error?.code === "ENOENT") {
+      // Minimal hosts without pgrep still have pkill alongside the worker's shutdown path.
+      spawnSync("pkill", ["-TERM", "-P", String(parent)]);
+      return [];
+    }
   }
-  const pids = collectDescendants(parent);
+  const pids = collectDescendants(parent, table);
   if (!pids.length) return [];
   const signalAll = (pidsToSignal, sig) => {
     for (const pid of pidsToSignal) {

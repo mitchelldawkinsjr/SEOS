@@ -156,6 +156,8 @@ npm run validate
 npm test
 ```
 
+M1 (Pause / Restore) wiring map: [docs/M1-WIRING.md](docs/M1-WIRING.md).
+
 ## Learn more
 
 - **[Interactive explainer](https://mitchelldawkinsjr.github.io/SEOS/)** — how SEOS works in the browser

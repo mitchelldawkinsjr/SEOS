@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { PlaneDiscovered, PlanePreview, PlaneRun, PlaneStatus } from "../api/client";
+import type { PlaneDiscovered, PlanePreview, PlaneRun, PlaneSchedule, PlaneStatus } from "../api/client";
 import { DataState } from "../components/DataState";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
@@ -11,7 +11,7 @@ function counts(run: PlaneRun | null) {
   return `+${c.created} ~${c.updated} =${c.unchanged}${c.failed ? ` ✗${c.failed}` : ""}`;
 }
 
-/** Settings → Integrations → Plane. One-way GitHub → Plane; credentials live on the server only. */
+/** Settings → Integrations → Plane. One-way SEOS epics and GitHub issues → Plane; credentials live on the server only. */
 export function PlaneIntegrationPage() {
   const { state, reload } = useResource(() => api.getPlane(), []);
   const [msg, setMsg] = useState<string | null>(null);
@@ -49,7 +49,8 @@ export function PlaneIntegrationPage() {
         </p>
         <h1>Plane</h1>
         <p>
-          One-way copy of selected GitHub repos into Plane projects. Nothing is written to GitHub and nothing is deleted
+          One-way copy of selected repos' SEOS epics and GitHub issues into Plane projects. Nothing is written to GitHub and
+          nothing is deleted
           in Plane. Pausing or disabling keeps everything already imported.
         </p>
       </header>
@@ -62,7 +63,14 @@ export function PlaneIntegrationPage() {
               <>
                 <Repos data={data} busy={busy} act={act} />
                 <AddRepo data={data} busy={busy} act={act} />
-                <Schedule data={data} busy={busy} act={act} />
+                <section className="panel" aria-labelledby="plane-sched">
+                  <h2 id="plane-sched">Schedule</h2>
+                  <p className="muted">
+                    For enrolled, unpaused repos. Each run rereads everything and writes only differences.
+                  </p>
+                  <Schedule kind="epics" title="SEOS epics" s={data.epicSchedule} busy={busy} act={act} />
+                  <Schedule kind="issues" title="GitHub issues" s={data.schedule} busy={busy} act={act} />
+                </section>
                 <History runs={data.runs} />
               </>
             ) : null}
@@ -138,7 +146,7 @@ function Repos({ data, busy, act }: Props) {
           </thead>
           <tbody>
             {data.repos.map((r) => {
-              const failed = r.lastRun && ["failed", "partial", "interrupted"].includes(r.lastRun.status);
+              const isRunning = r.lastRun?.status === "running";
               return (
                 <tr key={r.repo}>
                   <td>
@@ -148,13 +156,16 @@ function Repos({ data, busy, act }: Props) {
                   <td>{r.url ? <a href={r.url} target="_blank" rel="noreferrer">{r.identifier || "open"}</a> : "—"}</td>
                   <td>{formatWhen(r.lastSuccessAt)}</td>
                   <td title={[...(r.lastRun?.errors || []), ...(r.lastRun?.warnings || [])].join("\n")}>
-                    {r.lastRun ? `${r.lastRun.status} · ${counts(r.lastRun)}` : "never"}
+                    {r.lastRun ? `${r.lastRun.kind} · ${r.lastRun.status} · ${counts(r.lastRun)}` : "never"}
                     {r.lastRun?.warnings.length ? ` · ${r.lastRun.warnings.length} warnings` : ""}
                   </td>
                   <td>{r.includeBodies ? "on" : "off"}</td>
                   <td>
-                    <button className="btn btn-primary" disabled={busy || r.lastRun?.status === "running"} onClick={() => void act(`Sync ${r.repo}`, () => api.syncPlane(r.repo))}>
-                      {failed ? "Retry" : r.lastRun ? "Sync now" : "Import"}
+                    <button className="btn btn-primary" disabled={busy || isRunning} onClick={() => void act(`Sync epics of ${r.repo}`, () => api.syncPlaneEpics(r.repo))}>
+                      Sync epics
+                    </button>{" "}
+                    <button className="btn btn-secondary" disabled={busy || isRunning} onClick={() => void act(`Import issues of ${r.repo}`, () => api.syncPlane(r.repo))}>
+                      Import issues
                     </button>{" "}
                     <button className="btn btn-secondary" disabled={busy} onClick={() => void act(r.paused ? "Resume" : "Pause", () => api.pausePlane({ repo: r.repo }, !r.paused))}>
                       {r.paused ? "Resume" : "Pause"}
@@ -266,7 +277,7 @@ function AddRepo({ data, busy, act }: Props) {
             >
               Enroll {repo}
             </button>{" "}
-            <span className="muted">Enrolling does not import yet; use Import in the table above.</span>
+            <span className="muted">Enrolling does not import yet; use Sync epics or Import issues in the table above.</span>
           </p>
         </div>
       ) : null}
@@ -274,27 +285,27 @@ function AddRepo({ data, busy, act }: Props) {
   );
 }
 
-function Schedule({ data, busy, act }: Props) {
-  const [minutes, setMinutes] = useState(data.schedule.intervalMin);
-  const s = data.schedule;
+type ScheduleProps = Omit<Props, "data"> & { kind: PlaneRun["kind"]; title: string; s: PlaneSchedule };
+
+function Schedule({ kind, title, s, busy, act }: ScheduleProps) {
+  const [minutes, setMinutes] = useState(s.intervalMin);
   return (
-    <section className="panel" aria-labelledby="plane-sched">
-      <h2 id="plane-sched">Schedule</h2>
+    <div role="group" aria-label={`${title} schedule`}>
       <p>
-        {s.enabled ? `On: every ${s.intervalMin} min for enrolled, unpaused repos.` : "Off: syncs run only when you press Sync now."} Each run is a
-        full reconcile (it rereads everything and writes only differences). Last tick: {formatWhen(s.lastTickAt)}.
+        <strong>{title}:</strong> {s.enabled ? `on, every ${s.intervalMin} min.` : "off, runs only when you press the button above."} Last
+        tick: {formatWhen(s.lastTickAt)}.
       </p>
       <label>
         Every{" "}
         <input type="number" min={5} max={1440} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} style={{ width: "5em" }} /> minutes
       </label>{" "}
-      <button className="btn btn-secondary" disabled={busy} onClick={() => void act("Schedule", () => api.setPlaneSchedule(s.enabled, minutes))}>
+      <button className="btn btn-secondary" disabled={busy} onClick={() => void act(`${title} schedule`, () => api.setPlaneSchedule(kind, s.enabled, minutes))}>
         Save cadence
       </button>{" "}
-      <button className="btn btn-primary" disabled={busy} onClick={() => void act(s.enabled ? "Schedule off" : "Schedule on", () => api.setPlaneSchedule(!s.enabled, minutes))}>
-        {s.enabled ? "Turn schedule off" : "Turn schedule on"}
+      <button className="btn btn-primary" disabled={busy} onClick={() => void act(`${title} schedule ${s.enabled ? "off" : "on"}`, () => api.setPlaneSchedule(kind, !s.enabled, minutes))}>
+        {s.enabled ? "Turn off" : "Turn on"}
       </button>
-    </section>
+    </div>
   );
 }
 
@@ -310,6 +321,7 @@ function History({ runs }: { runs: PlaneRun[] }) {
             <tr>
               <th>Started</th>
               <th>Repository</th>
+              <th>What</th>
               <th>Trigger</th>
               <th>Status</th>
               <th>Changes</th>
@@ -321,6 +333,7 @@ function History({ runs }: { runs: PlaneRun[] }) {
               <tr key={r.id}>
                 <td>{formatWhen(r.startedAt)}</td>
                 <td>{r.repo}</td>
+                <td>{r.kind}</td>
                 <td>{r.trigger}</td>
                 <td>{r.status}</td>
                 <td>{counts(r)}</td>
