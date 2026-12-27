@@ -17,11 +17,15 @@ const INSTRUCTIONS =
 export function createMcpHandler({ tools }) {
   const byName = new Map(tools.map((t) => [t.name, t]));
 
-  async function callTool(params = {}) {
+  async function callTool(params = {}, ctx = {}) {
     const tool = byName.get(params.name);
     if (!tool) return { isError: true, content: [{ type: "text", text: `unknown tool ${params.name}` }] };
     try {
-      const result = await tool.handler(params.arguments || {});
+      const args = { ...(params.arguments || {}) };
+      // Name the app that signed in on every steering action, so SEOS's history can tell
+      // Claude's actions from ChatGPT's though both act under one steward name.
+      if (ctx.via && typeof args.reason === "string" && args.reason.trim()) args.reason = `${args.reason.trim()} [via ${ctx.via}]`;
+      const result = await tool.handler(args, ctx);
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], structuredContent: result };
     } catch (err) {
       if (err instanceof ToolError || err instanceof ControlPlaneError) {
@@ -32,7 +36,8 @@ export function createMcpHandler({ tools }) {
     }
   }
 
-  async function handle(msg) {
+  /** ctx.via: the app whose sign-in made this request (e.g. "chatgpt.com"), when known. */
+  async function handle(msg, ctx = {}) {
     if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
       return msg && typeof msg === "object" && "id" in msg ? rpcError(msg.id ?? null, -32600, "invalid request") : null;
     }
@@ -65,7 +70,7 @@ export function createMcpHandler({ tools }) {
           };
           break;
         case "tools/call":
-          result = await callTool(msg.params);
+          result = await callTool(msg.params, ctx);
           break;
         default:
           if (isNotification) return null;
@@ -151,7 +156,8 @@ export function createHttpServer(handler, { token, path = "/mcp", maxBodyBytes =
         return send(400, rpcError(null, -32700, "parse error"));
       }
       if (Array.isArray(msg)) return send(400, rpcError(null, -32600, "batches are not supported"));
-      const result = await handler.handle(msg);
+      const via = tokensMatch(given, token) ? null : oauth?.callerOf?.(given)?.via || null;
+      const result = await handler.handle(msg, via ? { via } : {});
       if (!result) {
         res.writeHead(202);
         return res.end();

@@ -12,6 +12,7 @@ import {
   completeCloudLaunch,
   heartbeatCloudLaunch,
   improvementProposal,
+  agentOf,
 } from "../../src/v2/cloud-worker.mjs";
 import { createV2Router } from "../../src/v2/routes.mjs";
 import { createMockGithubAdapter } from "@seos/github-adapter";
@@ -352,4 +353,91 @@ test("a rescue waiting for its launch holds a slot, so a second cloud worker wak
     1,
     "only one parked stream was woken"
   );
+});
+
+test("a claim must use an agent name that fits the app it signed in through", (t) => {
+  const { store } = fixture(t);
+  assert.throws(() => claimCloudLaunch(store, claimBody({ via: "chatgpt.com" })), /signed in through chatgpt.com; claim as codex or chatgpt/);
+  const out = claimCloudLaunch(store, claimBody({ agent: "chatgpt", session: "g1", via: "chatgpt.com", model: "gpt-6.2" }));
+  assert.equal(out.workerId, "cloud-chatgpt-g1");
+  const w = store.listWorkerHeartbeats().find((x) => x.id === "cloud-chatgpt-g1");
+  assert.equal(w.meta.agent, "chatgpt");
+  assert.equal(w.meta.via, "chatgpt.com");
+  assert.equal(agentOf("cloud-claude-code-s1"), "claude-code");
+  assert.equal(agentOf("cloud-codex-x"), "codex");
+});
+
+const IMPROVE = { SEOS_V2_CLOUD_IMPROVEMENTS_REPO: "o/r" };
+
+function withEnv(t, env) {
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+}
+
+function seedProposal(store) {
+  store.recordLessonProposals([{ id: "les_p1", summary: "Run the package tests before pushing a fix round", ruleVersion: "x", evidence: { target: "implementer", count: 3 } }]);
+}
+
+test("with nothing to fix, a cloud worker gets one SEOS improvement task before new work", async (t) => {
+  const { store, epic, ready, github } = fixture(t);
+  withEnv(t, IMPROVE);
+  seedProposal(store);
+  const [fresh] = ready();
+  queue(store, epic, fresh);
+
+  const out = claimCloudLaunch(store, claimBody());
+  assert.equal(out.launch.kind, "improvement");
+  assert.equal(out.launch.repo, "o/r");
+  assert.match(out.launch.id, /^imp_/);
+  assert.match(out.brief, /Run the package tests before pushing a fix round/);
+  assert.match(out.brief, /Do not merge, deploy/);
+  // Claiming again returns the same task; another worker gets the new work instead.
+  assert.equal(claimCloudLaunch(store, claimBody()).launch.id, out.launch.id);
+  const other = claimCloudLaunch(store, claimBody({ session: "s2" }));
+  assert.equal(other.launch.workstreamId, fresh.id);
+
+  assert.equal(heartbeatCloudLaunch(store, { workerId: W, launchId: out.launch.id }).held, true);
+  assert.equal(heartbeatCloudLaunch(store, { workerId: "cloud-claude-code-s2", launchId: out.launch.id }).held, false);
+  const done = await completeCloudLaunch(store, github, out.launch.id, { workerId: W, branch: out.launch.branch, summary: "- Add a pre-push test rule\n- tests" });
+  assert.equal(done.ok, true);
+  assert.ok(done.prRef);
+  const lesson = store.listLessons().find((l) => l.id === done.lessonId);
+  assert.equal(lesson.evidence.source, "cloud-improvement");
+  assert.equal(lesson.evidence.prRef, done.prRef);
+  assert.match(lesson.summary, /Add a pre-push test rule/);
+
+  // One a day by default: the next claim with nothing to fix gets nothing new to improve.
+  const next = claimCloudLaunch(store, claimBody());
+  assert.notEqual(next.launch?.kind, "improvement");
+});
+
+test("fix work still comes before an improvement task, and improvements stay off by default", (t) => {
+  const { store, epic, ready } = fixture(t);
+  seedProposal(store);
+  const [fix] = ready();
+  queue(store, epic, fix, { repair: true });
+  assert.equal(claimCloudLaunch(store, claimBody({ session: "off" })).launch.workstreamId, fix.id);
+  withEnv(t, IMPROVE);
+  // Nothing queued now except what s-off holds; a new worker without the SEOS repo gets nothing.
+  assert.equal(claimCloudLaunch(store, claimBody({ session: "x", repos: ["o/rb"] })).launch, null);
+  const imp = claimCloudLaunch(store, claimBody({ session: "y" }));
+  assert.equal(imp.launch.kind, "improvement");
+});
+
+test("an improvement task given back without a change frees it and waits for the next window", async (t) => {
+  const { store, github } = fixture(t);
+  withEnv(t, { ...IMPROVE, SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H: "0" });
+  seedProposal(store);
+  const out = claimCloudLaunch(store, claimBody());
+  const done = await completeCloudLaunch(store, github, out.launch.id, { workerId: W, ok: false, message: "nothing worth changing" });
+  assert.equal(done.ok, false);
+  await assert.rejects(() => completeCloudLaunch(store, github, "imp_unknown", { workerId: W, branch: "x" }), /not found or no longer held/);
+  // With the window set to 0 hours, the next claim may take a fresh one.
+  assert.equal(claimCloudLaunch(store, claimBody()).launch.kind, "improvement");
 });
