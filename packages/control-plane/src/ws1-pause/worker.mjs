@@ -15,22 +15,91 @@
  *      and skip commitAndPushBranch/cleanupWorktree; call watch.end(launch.id) last.
  */
 import { spawnSync } from "node:child_process";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function detachedRegistryDir() {
+  const uid = typeof process.getuid === "function" ? process.getuid() : "user";
+  return join(tmpdir(), `seos-launch-detached-${uid}`);
+}
+
+function detachedRegistryPath(launchPid) {
+  return join(detachedRegistryDir(), `${Number(launchPid)}.pids`);
+}
+
+function readDetachedPids(launchPid) {
+  try {
+    return String(readFileSync(detachedRegistryPath(launchPid), "utf8"))
+      .split(/\s+/)
+      .map((token) => Number(token))
+      .filter((pid) => Number.isInteger(pid) && pid > 0);
+  } catch {
+    return [];
+  }
+}
 
 /**
- * SIGKILL the launch's process group plus every descendant and its group:
- * verification shells and proof servers are spawned detached (own group), so
- * the launch group alone misses them. Descendants are listed before any kill,
- * while they are still parented to the launch tree.
+ * Track a detached verification shell / proof server under the launch (parent)
+ * pid that spawned it. stopLaunchGroup cannot discover these through the
+ * launch group, and spawning pgrep on the pause path is too slow to fit inside
+ * one heartbeat under load.
+ */
+export function registerDetachedProcess(pid, launchPid = process.pid) {
+  const child = Number(pid);
+  const owner = Number(launchPid);
+  if (!Number.isInteger(child) || child <= 0 || !Number.isInteger(owner) || owner <= 0) return;
+  try {
+    mkdirSync(detachedRegistryDir(), { recursive: true, mode: 0o700 });
+    appendFileSync(detachedRegistryPath(owner), `${child}\n`);
+  } catch {
+    /* tracking is best-effort; the launch group is still killed */
+  }
+}
+
+export function unregisterDetachedProcess(pid, launchPid = process.pid) {
+  const child = Number(pid);
+  const owner = Number(launchPid);
+  if (!Number.isInteger(child) || child <= 0 || !Number.isInteger(owner) || owner <= 0) return;
+  const file = detachedRegistryPath(owner);
+  const remaining = readDetachedPids(owner).filter((entry) => entry !== child);
+  try {
+    if (remaining.length) writeFileSync(file, `${remaining.join("\n")}\n`);
+    else rmSync(file, { force: true });
+  } catch {
+    /* best-effort */
+  }
+}
+
+function killTarget(target) {
+  try {
+    process.kill(target, "SIGKILL");
+  } catch (err) {
+    if (err.code !== "ESRCH" && err.code !== "EPERM") throw err;
+  }
+}
+
+/**
+ * SIGKILL the launch's process group immediately, plus any detached children
+ * (verification shells and proof servers) registered under the launch pid.
+ * The launch group kill is a single syscall so pause stops the agent well
+ * inside one heartbeat; no process-table spawn is on this critical path.
  */
 export function stopLaunchGroup(pid) {
   if (!pid) return;
-  const descendants = collectDescendants(pid);
-  for (const target of [-pid, ...descendants.flatMap((d) => [-d, d])]) {
-    try {
-      process.kill(target, "SIGKILL");
-    } catch (err) {
-      if (err.code !== "ESRCH" && err.code !== "EPERM") throw err;
-    }
+  const owner = Number(pid);
+  if (!Number.isInteger(owner) || owner <= 0) return;
+  const detached = readDetachedPids(owner);
+  try {
+    rmSync(detachedRegistryPath(owner), { force: true });
+  } catch {
+    /* already gone */
+  }
+  killTarget(-owner);
+  killTarget(owner);
+  for (const child of detached) {
+    killTarget(-child);
+    killTarget(child);
   }
 }
 
@@ -43,7 +112,38 @@ function childPids(ppid) {
     .filter((pid) => Number.isInteger(pid) && pid > 0);
 }
 
-function collectDescendants(ppid) {
+/** One process-table snapshot; pgrep per level is slow when the machine is busy. */
+function processTable() {
+  const result = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
+  if (result.error || result.status !== 0) return null;
+  const rows = [];
+  for (const line of String(result.stdout || "").split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]) });
+  }
+  // `ps` itself is a transient child of this process; never treat it as a target.
+  return result.pid ? rows.filter((row) => row.pid !== result.pid) : rows;
+}
+
+function descendantsFromTable(rows, ppid) {
+  const children = new Map();
+  for (const { pid, ppid: parent } of rows) {
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(pid);
+  }
+  const all = [];
+  const walk = (parent) => {
+    for (const child of children.get(parent) || []) {
+      all.push(child);
+      walk(child);
+    }
+  };
+  walk(Number(ppid));
+  return all;
+}
+
+function collectDescendants(ppid, table = processTable()) {
+  if (table) return descendantsFromTable(table, ppid);
   const all = [];
   const walk = (parent) => {
     for (const child of childPids(parent)) {
@@ -64,13 +164,16 @@ export function stopAgentProcesses(
   { signal = "SIGTERM", killAfterMs = 50 } = {}
 ) {
   const parent = Number(ppid);
-  const probe = spawnSync("pgrep", ["-P", String(parent)], { encoding: "utf8" });
-  if (probe.error?.code === "ENOENT") {
-    // Minimal hosts without pgrep still have pkill alongside the worker's shutdown path.
-    spawnSync("pkill", ["-TERM", "-P", String(parent)]);
-    return [];
+  const table = processTable();
+  if (!table) {
+    const probe = spawnSync("pgrep", ["-P", String(parent)], { encoding: "utf8" });
+    if (probe.error?.code === "ENOENT") {
+      // Minimal hosts without pgrep still have pkill alongside the worker's shutdown path.
+      spawnSync("pkill", ["-TERM", "-P", String(parent)]);
+      return [];
+    }
   }
-  const pids = collectDescendants(parent);
+  const pids = collectDescendants(parent, table);
   if (!pids.length) return [];
   const signalAll = (pidsToSignal, sig) => {
     for (const pid of pidsToSignal) {

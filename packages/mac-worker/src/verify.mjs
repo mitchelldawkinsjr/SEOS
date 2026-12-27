@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readBaseJson, runPolicy, runtimeChange } from "./policy.mjs";
 import { describeArtifact, dropUntracked, filesMatching, runFeatureProof } from "./proof.mjs";
+import { registerDetachedProcess, unregisterDetachedProcess } from "../../control-plane/src/ws1-pause/worker.mjs";
 
 const ENV_ALLOW = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL", "NVM_DIR", "VOLTA_HOME"];
 const TAIL = 4000;
@@ -86,6 +87,7 @@ function runCommand(command, { cwd, env, timeoutMs }) {
       resolve({ status: null, signal: null, error, timedOut, out: "" });
       return;
     }
+    registerDetachedProcess(child.pid);
     child.stdout.on("data", keep);
     child.stderr.on("data", keep);
     const timer = setTimeout(() => {
@@ -98,10 +100,12 @@ function runCommand(command, { cwd, env, timeoutMs }) {
     }, timeoutMs);
     child.on("error", (error) => {
       clearTimeout(timer);
+      unregisterDetachedProcess(child.pid);
       resolve({ status: null, signal: null, error, timedOut, out });
     });
     child.on("close", (status, signal) => {
       clearTimeout(timer);
+      unregisterDetachedProcess(child.pid);
       resolve({ status, signal: timedOut ? null : signal, error: null, timedOut, out });
     });
   });

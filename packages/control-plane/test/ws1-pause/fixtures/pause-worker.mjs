@@ -18,6 +18,9 @@ const baseUrl = process.env.CONTROL_PLANE_URL;
 const token = process.env.CONTROL_PLANE_TOKEN || "";
 const workerId = process.env.SEOS_WORKER_ID || "pause-worker";
 const heartbeatMs = Number(process.env.SEOS_HEARTBEAT_MS || 300);
+// Mirror the production worker: probe twice per configured heartbeat while a
+// launch is held so a pause is seen inside one heartbeat under load.
+const heartbeatIntervalMs = Math.max(50, Math.floor(heartbeatMs / 2));
 const pollMs = Number(process.env.SEOS_POLL_MS || 80);
 const capabilities = ["v2-remote"];
 const client = createControlPlaneClient({ baseUrl, token });
@@ -126,7 +129,7 @@ async function loop() {
   await heartbeat();
   setInterval(() => {
     heartbeat().catch((err) => console.error("heartbeat error:", err.message));
-  }, heartbeatMs);
+  }, heartbeatIntervalMs);
   setInterval(() => {
     if (polling) return;
     polling = true;

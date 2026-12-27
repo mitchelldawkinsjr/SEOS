@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { globMatch } from "./policy.mjs";
+import { registerDetachedProcess, unregisterDetachedProcess } from "../../control-plane/src/ws1-pause/worker.mjs";
 
 const MAX_FILES = 40;
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -100,18 +101,23 @@ export async function runFeatureProof(worktree, { featureMap, env, launch = defa
   let exit = null;
   let log = "";
   const server = spawn("/bin/sh", ["-c", featureMap.start.run], { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  registerDetachedProcess(server.pid);
   const keep = (d) => {
     log = (log + d).slice(-8000);
   };
   server.stdout.on("data", keep);
   server.stderr.on("data", keep);
-  server.on("exit", (code) => (exit = code ?? -1));
+  server.on("exit", (code) => {
+    unregisterDetachedProcess(server.pid);
+    exit = code ?? -1;
+  });
   const stop = () => {
     try {
       process.kill(-server.pid, "SIGKILL");
     } catch {
       /* already gone */
     }
+    unregisterDetachedProcess(server.pid);
   };
 
   let browser = null;
