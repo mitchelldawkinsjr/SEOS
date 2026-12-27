@@ -5,6 +5,7 @@ import { createServer } from "vite";
 import { chromium } from "@playwright/test";
 import { buildReviewFixture, installFixtureRoutes } from "../../src/ws2-review/fixture.mjs";
 import { CONSOLE_ROOT, startConsoleServer } from "../../src/ws2-review/server.mjs";
+import { browserMissing } from "../fixtures/browser.mjs";
 
 const at = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
 const mac = (n, over = {}) => ({ id: `mac-pro-${n}`, busy: false, healthy: true, lastSeenAt: at(0), meta: { hostname: `Mitchells-MacBook-Pro-${n}` }, claudeLogin: null, cloud: false, work: null, ...over });
@@ -77,7 +78,7 @@ test("cloud wording covers working, waiting, none now and none ever", () => {
   assert.equal(lib.workerStatus({ ...CLOUD, status: "quiet" }), "no word");
 });
 
-test("on a phone the strip is one line until it is opened", async () => {
+test("on a phone the strip is one line until it is opened", { skip: browserMissing }, async () => {
   const { page, strip, close } = await openConsole({ width: 390, height: 844, workers: [...MACS, CLOUD], cloud: { ...NONE, working: 1 } });
   try {
     const summary = strip.getByRole("button", { name: /1 needs login/ });
@@ -97,7 +98,7 @@ test("on a phone the strip is one line until it is opened", async () => {
   }
 });
 
-test("on a desktop every worker shows without a tap, and no cloud agents is said in words", async () => {
+test("on a desktop every worker shows without a tap, and no cloud agents is said in words", { skip: browserMissing }, async () => {
   const { page, strip, close } = await openConsole({ width: 1440, height: 900, workers: MACS, cloud: { ...NONE, last: { agent: "claude-code", lastSeenAt: at(660) } } });
   try {
     assert.equal(await strip.getByRole("button", { name: /1 busy/ }).isVisible(), false);

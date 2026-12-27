@@ -30,6 +30,7 @@ import {
   reportSignature,
   runReviewCommandOnce,
 } from "../fixtures/m1-review.mjs";
+import { browserMissing } from "../fixtures/browser.mjs";
 
 const EXPECTED_REVIEW_COVERAGE = REVIEW_PAGES.flatMap((page) =>
   VIEWPORTS.map((viewport) => ({ page, size: viewport.name })),
@@ -108,6 +109,7 @@ test(
 
 test(
   "AC-001: the same one command records the Runtime and epic workspace review findings with page, size and severity",
+  { skip: browserMissing },
   async () => {
     assertOneCommandWired();
     const run = await firstRun();
@@ -156,6 +158,7 @@ test(
 
 test(
   "AC-001: the two-page review lists axe-core accessibility violations by axe rule",
+  { skip: browserMissing },
   async () => {
     assertOneCommandWired();
     const run = await firstRun();
@@ -199,6 +202,7 @@ test(
 
 test(
   "AC-001: re-running the one command reproduces the same review findings and axe rule list",
+  { skip: browserMissing },
   async () => {
     assertOneCommandWired();
     const first = await firstRun();
