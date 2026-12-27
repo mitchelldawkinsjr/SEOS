@@ -25,7 +25,8 @@ import {
   SEVERITIES,
   VIEWPORTS,
   assertOneCommandWired,
-  formatCommandFailure,
+  assertCleanRun,
+  assertAxeCoverage,
   readConsoleManifest,
   reportSignature,
   runReviewCommandOnce,
@@ -40,19 +41,6 @@ let firstRunPromise;
 function firstRun() {
   firstRunPromise ??= runReviewCommandOnce();
   return firstRunPromise;
-}
-
-function assertCleanRun(run) {
-  assert.equal(
-    run.result.code,
-    0,
-    formatCommandFailure({ ...run.result, controlPlaneHits: run.controlPlaneHits }),
-  );
-  assert.deepEqual(
-    run.controlPlaneHits,
-    [],
-    "the command must serve fixture data itself and never contact a live control plane",
-  );
 }
 
 function wildcardToRegExp(pattern) {
@@ -180,18 +168,7 @@ test.skip(
       "no machine-readable review report found under packages/console/review/out",
     );
 
-    for (const { page, size } of EXPECTED_REVIEW_COVERAGE) {
-      const axeRun = review.axeRuns.find(
-        (entry) => entry.page === page && entry.size === size,
-      );
-      assert.ok(
-        axeRun,
-        `the review report must include an axe-core run (violations array, possibly empty) for ${page} at ${size}`,
-      );
-      assert.ok(
-        Array.isArray(axeRun.violations),
-        `axe results for ${page} at ${size} must list violations`,
-      );
+    for (const axeRun of assertAxeCoverage(review)) {
       for (const violation of axeRun.violations) {
         assert.ok(
           typeof violation.rule === "string" &&
