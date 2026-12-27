@@ -15,6 +15,7 @@ import {
   OTHER_REPO,
   WAITING_LABEL,
   assertEpicIdentities,
+  assertEpicLabels,
   assertWaitingLabels,
   createFakePlane,
   createPlaneHarness,
@@ -118,11 +119,10 @@ test(
       [waitingPlan, waitingPaused, activeOne, activeTwo, draft].map((seeded) => seeded.epic)
     );
 
-    // Each one is a Plane epic: a work item of the project's "Epic" type.
-    const epicType = h.fake.db.types.find((type) => type.name === "Epic");
-    for (const item of items) assert.equal(item.type_id, epicType.id, `${item.name} must be a Plane epic`);
+    // Each one is a regular work item labelled "epic".
+    assertEpicLabels(h.fake);
 
-    // Waiting label: exactly one managed label, applied only to epics with something waiting on the owner.
+    // Waiting label: exactly one, applied only to epics with something waiting on the owner.
     assertWaitingLabels(h.fake, [waitingPlan.epic, waitingPaused.epic]);
 
     // Rerunning the same sync changes nothing and performs no writes.
@@ -160,7 +160,8 @@ test(
     assert.ok(original, "epic must be present before tampering");
     assert.ok(original.description_html, "initial create should carry a description");
     const originalId = original.id;
-    const waitingIds = new Set(h.fake.waitingLabels(original).map((label) => label.id));
+    const managedIds = new Set(h.fake.labelsFor(original).map((label) => label.id));
+    assert.equal(managedIds.size, 2, "a waiting epic carries both managed labels");
     const projectId = original.project || h.fake.db.projects[0].id;
 
     // Simulate a Plane user editing SEOS-owned fields and a Plane-owned field.
@@ -170,11 +171,9 @@ test(
       name: "priority-high",
       color: "#123456",
     });
-    const epicTypeId = original.type_id;
-    original.type_id = h.fake.db.types.find((type) => type.name === "Task").id;
     original.name = "Renamed in Plane";
     original.label_ids = [
-      ...(original.label_ids || []).filter((id) => !waitingIds.has(id)),
+      ...(original.label_ids || []).filter((id) => !managedIds.has(id)),
       "plane-only-priority",
     ];
     original.description_html = "<p>Plane-owned notes</p>";
@@ -186,8 +185,7 @@ test(
     const restored = h.fake.itemsNamed("Owned by SEOS")[0];
     assert.ok(restored, "SEOS-owned title must be restored in Plane");
     assert.equal(restored.id, originalId, "repair updates the existing Plane item");
-    assert.ok(epicTypeId, "the item was created with a type");
-    assert.equal(restored.type_id, epicTypeId, "the Epic type is restored in Plane");
+    assertEpicLabels(h.fake);
     assert.equal(h.fake.itemsNamed("Renamed in Plane").length, 0, "no duplicate created for the old name");
     assert.equal(h.fake.waitingLabels(restored).length, 1, "SEOS-owned waiting label is restored");
     assert.equal(
@@ -498,7 +496,7 @@ for (const order of [["runGithubImport", "runEpicSync"], ["runEpicSync", "runGit
       const { run } = await h[sync](REPO);
       assert.equal(run.status, "ok", `${sync}: ${JSON.stringify(run)}`);
     }
-    const { projects, items, types } = h.fake.db;
+    const { projects, items } = h.fake.db;
     assert.equal(projects.length, 1, "one Plane project per repo");
     assert.equal(projects[0].identifier, "WDG", "the enrolled identifier is honored");
     assert.deepEqual(items.map((item) => item.project), [projects[0].id, projects[0].id]);
@@ -509,8 +507,7 @@ for (const order of [["runGithubImport", "runEpicSync"], ["runEpicSync", "runGit
     const issueItem = h.fake.itemsNamed("GitHub issue")[0];
     assert.equal(h.fake.waitingLabels(epicItem).length, 1);
     assert.equal(h.fake.waitingLabels(issueItem).length, 1);
-    assert.equal(epicItem.type_id, types.find((type) => type.name === "Epic").id);
-    assert.equal(issueItem.type_id, null, "GitHub issues do not become epics");
+    assertEpicLabels(h.fake); // GitHub issues are not tagged as epics
 
     const snapshot = h.fake.snapshot();
     const writesBefore = h.fake.writes.length;
@@ -527,21 +524,39 @@ for (const order of [["runGithubImport", "runEpicSync"], ["runEpicSync", "runGit
   });
 }
 
-test("AC-001: a project without an Epic type fails the run and writes no plain work items", async (t) => {
-  const h = await createPlaneHarness(t, { epicType: false });
+test("AC-001: a workspace without work item types gets regular items, and hand-imported items stay as they are", async (t) => {
+  const h = await createPlaneHarness(t);
   await h.enroll(REPO);
-  await h.seedEpic({ title: "Needs Epic type", state: "awaiting_approval" });
-  const { run } = await h.runEpicSync(REPO);
-  assert.equal(run.status, "failed", JSON.stringify(run));
-  assert.match(run.errors[0], /"Epic" work item type/);
-  assert.equal(h.fake.db.items.length, 0);
-  assert.ok(!h.fake.writes.some((write) => /work-items|labels/.test(write.path)), "no label or item write was attempted");
+  assert.equal((await h.runGithubImport(REPO)).run.status, "ok");
+  const project = h.fake.db.projects[0].id;
+  h.fake.db.items.push({ id: "by-hand", project, name: "Made in Plane", label_ids: [], module_ids: [], parent_id: null });
+  const others = structuredClone(h.fake.db.items);
 
-  // The owner turns epics on in Plane; the retry completes in the same project.
-  h.fake.db.types.push({ id: "type-epic", project: h.fake.db.projects[0].id, name: "Epic" });
-  assert.equal((await h.runEpicSync(REPO)).run.status, "ok");
-  assert.equal(h.fake.db.projects.length, 1);
-  assert.equal(h.fake.itemsNamed("Needs Epic type")[0].type_id, "type-epic");
+  await h.seedEpic({ title: "Regular item", state: "awaiting_approval" });
+  for (const created of [1, 0]) {
+    const { run } = await h.runEpicSync(REPO);
+    assert.equal(run.status, "ok", JSON.stringify(run));
+    assert.equal(h.fake.itemsNamed("Regular item").length, 1);
+    if (!created) assert.equal(run.counts.created + run.counts.updated, 0, "the second run writes nothing");
+  }
+  assertEpicLabels(h.fake);
+  assert.deepEqual(h.fake.db.items.filter((item) => item.external_source !== "seos"), others);
+  assert.ok(!h.fake.requests.some((r) => /work-item-types/.test(r.path) || r.body?.type_id), "no paid-plan call");
+});
+
+test("AC-001: a draft that repeats an epic under way is left out and reported", async (t) => {
+  const h = await createPlaneHarness(t);
+  await h.enroll(REPO);
+  const live = await h.seedEpic({ title: "Epic: E1 — Stream controls", state: "approved" });
+  const repeat = await h.seedEpic({ title: "epic: E1 —  Stream controls ", state: "draft" });
+  const only = await h.seedEpic({ title: "Epic: E7 — Not started", state: "draft" });
+
+  const { run } = await h.runEpicSync(REPO);
+  assert.equal(run.status, "ok", JSON.stringify(run));
+  assertEpicIdentities(h.fake.db.items, [live.epic, only.epic]);
+  assert.equal(run.counts.skipped, 1);
+  assert.equal(run.warnings.length, 1);
+  assert.ok(run.warnings[0].startsWith(repeat.epic.id));
 });
 
 test("AC-001: epic sync never contacts Plane when the repo's GitHub identity cannot be read", async (t) => {

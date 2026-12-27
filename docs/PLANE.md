@@ -50,27 +50,27 @@ Exit codes: `0` ok/no changes · `1` some items failed (rerun is safe) · `2` co
 ## SEOS epics → Plane
 
 `POST /v1/integrations/plane/epics/sync` with `{ "repo": "owner/name" }` writes that repo's SEOS epics to Plane,
-one Plane epic (a work item of the project's `Epic` type) per SEOS epic and never one per workstream. Identity is
-`(external_source=seos, external_id=<epic id>)`; the only managed label is named exactly `waiting`.
+one regular work item labelled `epic` per SEOS epic and never one per workstream. Identity is
+`(external_source=seos, external_id=<epic id>)`; the managed labels are named exactly `epic` and `waiting`.
 
 - Project: the repo's one Plane project, the same one the GitHub import uses, identified by the GitHub repo id
   (`external_source=github`). Either sync may run first and create it; each touches only items of its own source. The
   enrolled identifier applies to both. The server therefore needs `GITHUB_TOKEN` here too; if the repo cannot be read
   on GitHub, the run fails before contacting Plane.
-- Epic type: must exist in the Plane project. If it does not, the run fails with that message and writes no labels or
-  work items, never plain work items instead. A first sync may create the project, so turn epics on in that project's
-  settings in Plane and run the sync again. If Plane refuses the type list (e.g. `402`, not in the plan), the run
-  fails with that status. The type is repaired if someone changes it.
-- **Not yet verified against live Plane:** the type list route (`GET …/projects/{id}/work-item-types/`), `type_id` on
-  the v2 work-item upsert, and whether the workspace's plan includes epics. Check with one repo before relying on it. If
-  Plane cannot do this, the sync keeps failing until the owner decides whether plain work items are acceptable.
+- No Epic type: Plane's own epics (a work item type) need a paid plan, and workspace `360ws` answered that work item
+  types are not in its plan (2026-12-27). The owner chose regular items labelled `epic`, so the sync never reads or
+  writes a type and works on every plan. To see the epics in Plane, filter the project by the `epic` label.
+- Repeated drafts: a `draft` epic with the same title as an epic in that repo that is under way or completed is left
+  out, so the same epic does not show twice. The run counts it as skipped and lists it as a warning. Other drafts sync to Backlog.
+  A draft that was already in Plane stays there as it is.
+- **Not yet run against live Plane.** Try one repo first.
 - Objective: copied into the description only when the repo is enrolled with bodies included; otherwise the
   description is just "Synced from SEOS epic <id>". Turning bodies off later does not remove text already in Plane.
 - Label names are one per project: if the repo already has a GitHub label (or a hand-made Plane label) named
-  `waiting`, both syncs use that one label.
+  `epic` or `waiting`, both syncs use that one label.
 - Waiting label: applied iff the epic's plan is `awaiting_approval` or any workstream is `waiting_human`; removed
   again on plan approval or stream resume.
-- Ownership: SEOS owns the title, type, state, waiting label and initial description. Plane owns priority/other labels
+- Ownership: SEOS owns the title, state, its two labels and the initial description. Plane owns priority/other labels
   and description edits after create. Editing a SEOS-owned field in Plane is repaired on the next sync and never
   copied back into SEOS.
 - Reruns are idempotent (no writes when nothing changed); a run uses the same durable per-repo lock and redacted

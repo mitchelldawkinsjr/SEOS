@@ -25,9 +25,10 @@ export const REPO = "acme/widgets";
 export const OTHER_REPO = "acme/other";
 
 // The Plane contract AC-001 pins, stated here rather than read from the implementation:
-// an epic's work item is identified by (EPIC_SOURCE, SEOS epic id), and one managed label,
-// named exactly WAITING_LABEL, marks epics with something waiting on the owner.
+// an epic's work item is identified by (EPIC_SOURCE, SEOS epic id) and carries the managed label
+// named exactly EPIC_LABEL; WAITING_LABEL marks epics with something waiting on the owner.
 export const EPIC_SOURCE = "seos";
+export const EPIC_LABEL = "epic";
 export const WAITING_LABEL = "waiting";
 
 const jsonResponse = (data, status = 200, headers = {}) =>
@@ -74,9 +75,17 @@ export function assertWaitingLabels(fake, waitingEpics) {
   }
 }
 
+/** Every SEOS epic item, and no other item, carries exactly one label named "epic". */
+export function assertEpicLabels(fake) {
+  for (const item of fake.db.items) {
+    const tagged = fake.labelsFor(item).filter((label) => label.name === EPIC_LABEL).length;
+    assert.equal(tagged, item.external_source === EPIC_SOURCE ? 1 : 0, `${item.name}: "${EPIC_LABEL}" label`);
+  }
+}
+
 /** In-memory Plane v2 API double for SEOS epics. Identity is (external_source, external_id). */
-export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPACE, epicType = true } = {}) {
-  const db = { projects: [], states: [], labels: [], items: [], modules: [], types: [] };
+export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPACE } = {}) {
+  const db = { projects: [], states: [], labels: [], items: [], modules: [] };
   const writes = [];
   const requests = [];
   const failures = [];
@@ -89,12 +98,6 @@ export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPAC
     { id: `st-prog-${projectId}`, project: projectId, group: "started", name: "In Progress" },
     { id: `st-done-${projectId}`, project: projectId, group: "completed", name: "Done" },
     { id: `st-canc-${projectId}`, project: projectId, group: "cancelled", name: "Cancelled" },
-  ];
-
-  const makeTypes = (projectId) => [
-    { id: `type-task-${projectId}`, project: projectId, name: "Task" },
-    { id: `type-bug-${projectId}`, project: projectId, name: "Bug" },
-    ...(epicType ? [{ id: `type-epic-${projectId}`, project: projectId, name: "Epic" }] : []),
   ];
 
   /** Read-only GitHub: every repo has one issue and a label that is also named "waiting". */
@@ -188,10 +191,7 @@ export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPAC
       }
       if (table === db.labels && taken("name")) return jsonResponse({ detail: "label name already exists" }, 409);
       table.push(row);
-      if (table === db.projects) {
-        db.states.push(...makeStates(row.id));
-        db.types.push(...makeTypes(row.id));
-      }
+      if (table === db.projects) db.states.push(...makeStates(row.id));
       return jsonResponse(row, 201, { "x-plane-upsert": "created" });
     };
 
@@ -199,9 +199,13 @@ export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPAC
     if (method === "GET" && path === "/projects/") return page(db.projects);
     if (method === "POST" && path === "/projects/upsert/") return upsert(db.projects, body, {});
 
-    if ((match = path.match(/^\/projects\/([^/]+)\/(states|labels|work-items|modules|work-item-types)\/$/)) && method === "GET") {
-      const table = { states: db.states, labels: db.labels, "work-items": db.items, modules: db.modules, "work-item-types": db.types }[match[2]];
+    if ((match = path.match(/^\/projects\/([^/]+)\/(states|labels|work-items|modules)\/$/)) && method === "GET") {
+      const table = { states: db.states, labels: db.labels, "work-items": db.items, modules: db.modules }[match[2]];
       return page(table.filter((row) => row.project === match[1]));
+    }
+    // Work item types are a paid Plane feature; the workspace SEOS syncs to does not have it.
+    if (/\/work-item-types\//.test(path) || body?.type_id) {
+      return jsonResponse({ detail: "Work item types is not available on this workspace's plan" }, 402);
     }
     if ((match = path.match(/^\/projects\/([^/]+)\/labels\/upsert\/$/)) && method === "POST") {
       return upsert(db.labels, body, { project: match[1] });
@@ -210,10 +214,7 @@ export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPAC
       return upsert(db.modules, body, { project: match[1] });
     }
     if ((match = path.match(/^\/projects\/([^/]+)\/work-items\/upsert\/$/)) && method === "POST") {
-      if (body?.type_id && !db.types.some((type) => type.id === body.type_id && type.project === match[1])) {
-        return jsonResponse({ detail: "type_id is not a work item type of this project" }, 400);
-      }
-      return upsert(db.items, body, { project: match[1], module_ids: [], parent_id: null, type_id: null });
+      return upsert(db.items, body, { project: match[1], module_ids: [], parent_id: null });
     }
     if ((match = path.match(/^\/projects\/([^/]+)\/modules\/([^/]+)\/work-items\/$/)) && method === "POST") {
       writes.push({ path, body: clone(body) });
@@ -307,9 +308,9 @@ export async function startFakePlaneHttpServer(t, fake) {
 }
 
 /** Create the shared control-plane router plus an injected Plane integration using the fake. */
-export async function createPlaneHarness(t, { env = {}, apiKey = PLANE_KEY, ghToken = GH_TOKEN, epicType = true } = {}) {
+export async function createPlaneHarness(t, { env = {}, apiKey = PLANE_KEY, ghToken = GH_TOKEN } = {}) {
   const m1 = await createM1Router(t);
-  const fake = createFakePlane({ apiKey, epicType });
+  const fake = createFakePlane({ apiKey });
   const logs = [];
   const log = {
     log: (...args) => logs.push(args.map(String).join(" ")),
