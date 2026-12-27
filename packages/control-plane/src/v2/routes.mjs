@@ -15,6 +15,7 @@ import { editMilestoneText, listMilestoneIds, milestonesDigest, milestoneStatus,
 import { installPauseSupport } from "../ws1-pause/store.mjs";
 import { createV2Store, isCloudWorkerId } from "./store.mjs";
 import { backupV2Db } from "./db.mjs";
+import { claimLimitMs, rosterBoard, workerBoard } from "./worker-board.mjs";
 
 // Default: a finished milestone only PROPOSES the next plan; a human reviews
 // scopes/dependencies and approves it in the console. Opt in to auto-run with =1.
@@ -486,7 +487,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
 
       if (req.method === "GET" && pathname === "/v1/agents") {
         return send(res, 200, {
-          agents: store.agentRoster(),
+          ...rosterBoard(store), // agents, plus cloud totals
           identities: store.listAgents(), // logical roles (messaging), not live workers
           asOf: new Date().toISOString(),
         });
@@ -710,7 +711,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, {
           ...autoScheduler.status(),
           execution: executionTarget(),
-          workers: store.listWorkerHeartbeats(),
+          workers: workerBoard(store).workers,
         });
       }
 
@@ -761,7 +762,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
       }
 
       if (req.method === "GET" && pathname === "/v1/workers/v2") {
-        return send(res, 200, { workers: store.listWorkerHeartbeats() });
+        return send(res, 200, workerBoard(store));
       }
 
       if (req.method === "GET" && pathname === "/v1/remote-launches") {
@@ -973,7 +974,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
             (() => {
               const exec = String(process.env.SEOS_V2_EXECUTION || "local").toLowerCase();
               const remote = exec === "remote" || exec === "worker";
-              const workers = store.listWorkerHeartbeats();
+              const { workers } = workerBoard(store);
               const anyHealthy = workers.some((w) => w.healthy);
               const claimed = remote
                 ? store.listRemoteLaunches({ state: "claimed", limit: 50 })
@@ -983,7 +984,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
                 const w = row.claimedBy ? byWorker[row.claimedBy] : null;
                 if (!w || !w.healthy) return true;
                 const ageMs = Date.now() - Date.parse(row.claimedAt || row.createdAt || 0);
-                return Number.isFinite(ageMs) && ageMs > 30 * 60 * 1000;
+                return Number.isFinite(ageMs) && ageMs > claimLimitMs(row.claimedBy);
               });
               return {
                 name: "execution_target",
