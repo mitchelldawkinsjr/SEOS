@@ -364,6 +364,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const gateFixup = isReviewer ? null : verificationFixup(store, ws);
   const reviewFixup = !isReviewer && (ws.state === "changes_requested" || gateFixup) ? reviewFindings(store, ws) : null;
   const fixup = [reviewFixup, gateFixup].filter(Boolean).join("\n\n");
+  const retryNote = isReviewer ? null : noChangesNote(store.workstreamHistory?.(ws.id));
   const basePrompt = isReviewer && reviewTarget?.prRef
     ? reviewerPrompt(ws, reviewTarget, epic, objective, planContext(store, { ...ws, key: reviewTarget.key, title: reviewTarget.title }, epic))
     : ws.prompt ||
@@ -403,7 +404,8 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const selfCheck = isReviewer ? null : "Before committing, check the diff against each explicit requirement. Match each requirement to a changed path and a test or direct inspection that would catch it if missing. Run the relevant checks and report the results and any remaining gaps. If an integration reuses an existing route, config or migration, trace it to the exact file and verify the links or wiring called for by the task.";
   const taskPrompt = [basePrompt, riskBrief, selfCheck].filter(Boolean).join("\n\n");
   const stable = [lessons, taskPrompt].filter(Boolean).join("\n\n");
-  const prompt = fixup ? `${stable}\n\n${fixup}` : stable;
+  const delta = [fixup, retryNote].filter(Boolean).join("\n\n");
+  const prompt = delta ? `${stable}\n\n${delta}` : stable;
 
   // P4: a fix-up continues the provider session that wrote the code, if the model is unchanged,
   // sending only the delta. The worker falls back to the full prompt when it can't resume.
@@ -411,7 +413,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const resumeSession =
     last?.sessionRef && last.label === matrixIntent.label ? { sessionRef: last.sessionRef, workerId: last.workerId || null } : null;
   const resumePrompt = resumeSession
-    ? `${fixup}\n\nYou are continuing your earlier session on branch ${workstreamBranch(ws)}: same task and scope. Commit on this branch; do not push or open a PR. ${selfCheck}`
+    ? `${delta}\n\nYou are continuing your earlier session on branch ${workstreamBranch(ws)}: same task and scope. Commit on this branch; do not push or open a PR. ${selfCheck}`
     : null;
 
   // P6: what this launch's context is made of, by digest, so reuse and drift are measurable.
@@ -427,7 +429,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
       segments: [
         lessons ? { kind: "S0", content: lessons } : null,
         { kind: "S1", content: taskPrompt },
-        fixup ? { kind: "D1", content: fixup } : null,
+        delta ? { kind: "D1", content: delta } : null,
       ].filter(Boolean),
       sourceRefs: [ws.id],
     });
@@ -620,6 +622,24 @@ function verificationFixup(store, ws) {
   return [
     `FIXUP: the previous attempt's changes are on this branch${v.headSha ? ` (${String(v.headSha).slice(0, 12)})` : ""} but fail the repository checks. Fix the code (not the checks) and stay within scope.`,
     ...failed.map((r) => `$ ${r.command} (exit ${r.exitCode})\n${String(r.tail || "").slice(-1500)}`),
+  ].join("\n");
+}
+
+/**
+ * An earlier attempt ended without changing a file and nothing has been checked or reviewed since:
+ * say so, or the retry gets the same prompt and tends to end the same way.
+ */
+export function noChangesNote(history = []) {
+  let empty = false;
+  for (const e of history) {
+    if (e.type === "verification" || e.type === "review_verdict") empty = false;
+    else if (e.type === "blocker" && (e.payload?.code === "no_changes" || e.payload?.cause === "no_changes")) empty = true;
+  }
+  if (!empty) return null;
+  return [
+    "RETRY: an earlier attempt at this task finished without changing any file, so there was nothing to review. A plan or a description is not a result: edit the files.",
+    "If the requirement needs a file outside the scope globs, report the scope gap instead of finishing empty.",
+    "If the base branch already meets the requirement, add or extend a test in scope that proves it, and name the existing code in your summary. If no such test fits the scope, say exactly what already meets it.",
   ].join("\n");
 }
 
