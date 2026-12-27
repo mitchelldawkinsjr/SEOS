@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Cursor cloud agents claim under their own name**: a SEOS MCP sign-in from cursor.com may only claim as `cursor`, like the claude.ai and chatgpt.com sign-ins. Cursor also needs `cursor.com` in `SEOS_MCP_OAUTH_REDIRECT_HOSTS` on the MCP server.
 - **Deploy keeps the live .env when a value is missing**: `scripts/deploy-v2-control-plane.sh` now passes the two cloud improvement settings to the server and writes the new `.env` beside the old one, swapping it in only once it is complete. Since the improvement settings were added, the server's `set -u` stopped the script after `.env` had been emptied.
 - **Blank improvement pace keeps the daily limit**: an empty `SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H` (how docker-compose passes a missing setting) now means the default 24 hours, not 0.
 - **Worker strip fits a phone, and shows cloud agents**: at phone width the strip under the top bar is one line (busy, idle and offline workers, logins needed, cloud agents) that opens the list on a tap. A cloud agent shows its name and the stream it holds, and reads as working through the cloud silence window instead of turning "offline" after 90 seconds between calls. When its session ends it leaves the strip, which then says that no cloud agent is working and when one was last here. The Status roster, the Runtime page and the doctor's `execution_target` check follow the same rules (`worker-board.mjs`).

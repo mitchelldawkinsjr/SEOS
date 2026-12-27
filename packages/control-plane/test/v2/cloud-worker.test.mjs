@@ -450,3 +450,12 @@ test("a blank improvement pace, as docker-compose passes a missing setting, keep
   assert.equal(improvementSettings({ SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H: "6" }).everyHours, 6);
   assert.equal(improvementSettings({ SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H: "0" }).everyHours, 0);
 });
+
+test("a Cursor sign-in may only claim as cursor, so its work is recorded under its own name", (t) => {
+  const { store } = fixture(t);
+  assert.throws(() => claimCloudLaunch(store, claimBody({ via: "www.cursor.com" })), /signed in through www.cursor.com; claim as cursor/);
+  const out = claimCloudLaunch(store, claimBody({ agent: "cursor", session: "auto1", via: "www.cursor.com" }));
+  assert.equal(out.workerId, "cloud-cursor-auto1");
+  assert.equal(store.listWorkerHeartbeats().find((w) => w.id === "cloud-cursor-auto1").meta.agent, "cursor");
+  assert.equal(agentOf("cloud-cursor-auto1"), "cursor");
+});

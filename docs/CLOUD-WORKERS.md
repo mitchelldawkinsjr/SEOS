@@ -46,7 +46,7 @@ SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H=24                     # at most one task per 
 
 ## Telling agents apart
 
-Agent names are `claude-code`, `codex` (a Codex cloud task), `chatgpt` (ChatGPT's agent), `cursor` and `other`; the worker id and the recorded model carry the name, so model performance can compare them. Through the public MCP server, a session that signed in through chatgpt.com may only claim as `codex` or `chatgpt`, and one that signed in through claude.ai only as `claude-code`. Every steering action's reason ends with `[via <host>]` for the app that signed in, though all of them act under the one steward name. Sessions using the static token (Cursor, scripts) are not checked.
+Agent names are `claude-code`, `codex` (a Codex cloud task), `chatgpt` (ChatGPT's agent), `cursor` and `other`; the worker id and the recorded model carry the name, so model performance can compare them. Through the public MCP server, a session that signed in through chatgpt.com may only claim as `codex` or `chatgpt`, one that signed in through claude.ai only as `claude-code`, and one that signed in through cursor.com (Cursor's cloud agents and automations) only as `cursor`. For Cursor, the MCP server's `SEOS_MCP_OAUTH_REDIRECT_HOSTS` must include `cursor.com`; its callback is `https://www.cursor.com/agents/mcp/oauth/callback`. Every steering action's reason ends with `[via <host>]` for the app that signed in, though all of them act under the one steward name. Sessions using the static token (Cursor, scripts) are not checked.
 
 ## Suggestions back to SEOS
 
