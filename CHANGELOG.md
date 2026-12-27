@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Deploy keeps the live .env when a value is missing**: `scripts/deploy-v2-control-plane.sh` now passes the two cloud improvement settings to the server and writes the new `.env` beside the old one, swapping it in only once it is complete. Since the improvement settings were added, the server's `set -u` stopped the script after `.env` had been emptied.
+- **Blank improvement pace keeps the daily limit**: an empty `SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H` (how docker-compose passes a missing setting) now means the default 24 hours, not 0.
 - **Cloud work queue improves SEOS when nothing needs fixing**: after fix rounds and parked streams, and before new work, a cloud worker can take one SEOS improvement task built from the Learning proposals waiting on the owner and the model-performance numbers. It ends in a draft PR and a Learning item, never a merge or deploy. Off until `SEOS_V2_CLOUD_IMPROVEMENTS_REPO` is set; one at a time, at most one per `SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H` hours (default 24).
 - **Cloud agents are told apart**: new agent name `chatgpt` beside `codex`; the public MCP server names the app that signed in (`via`) on claims and at the end of every steering reason, and refuses a claim whose agent name doesn't fit that sign-in.
 - **A cloud claim wakes one parked stream at most**: a cloud worker whose rescued stream is still waiting for its launch gets `rescued.pending` back instead of resuming another stream, and no rescue happens while every scheduler slot is busy (a rescue waiting for its launch counts as busy). Claiming twice while slots were full used to wake a second parked stream that then waited, unheld, for any worker.
