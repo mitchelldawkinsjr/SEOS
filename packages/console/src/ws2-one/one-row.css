@@ -1,0 +1,131 @@
+/* WS2 — one row per epic. Real table semantics at every width; phone cells wrap in place. */
+
+.epic-rows-table {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.epic-rows-table th,
+.epic-rows-table td {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.epic-rows-table .epic-rows-col-title {
+  width: 25%;
+}
+
+.epic-rows-table .epic-rows-col-repo {
+  width: 16%;
+}
+
+.epic-rows-table .epic-rows-col-milestone {
+  width: 15%;
+}
+
+.epic-rows-table .epic-rows-col-streams {
+  width: 22%;
+}
+
+.epic-rows-table .epic-rows-col-attention {
+  width: 22%;
+}
+
+.epic-rows-title-link {
+  display: inline-block;
+  overflow-wrap: anywhere;
+}
+
+.epic-rows-token-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gutter-xs);
+  align-items: flex-start;
+}
+
+.epic-rows-token-list > li {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.epic-rows-table .pill {
+  margin-left: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.epic-rows-attention-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gutter-xs);
+}
+
+.epic-rows-attention-detail {
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  /* Override the generic data-table mobile scroll: the row stays a table and wraps cells. */
+  .data-table.epic-rows-table {
+    display: table;
+    overflow: visible;
+    font-size: 12px;
+  }
+
+  .epic-rows-table th,
+  .epic-rows-table td {
+    padding: 8px 5px;
+  }
+
+  .epic-rows-table th {
+    font-size: 10px;
+    letter-spacing: 0.03em;
+  }
+
+  .epic-rows-table .epic-rows-col-title {
+    width: 25%;
+  }
+
+  .epic-rows-table .epic-rows-col-repo {
+    width: 15%;
+  }
+
+  .epic-rows-table .epic-rows-col-milestone {
+    width: 14%;
+  }
+
+  .epic-rows-table .epic-rows-col-streams {
+    width: 23%;
+  }
+
+  .epic-rows-table .epic-rows-col-attention {
+    width: 23%;
+  }
+
+  .epic-rows-table .pill {
+    font-size: 10px;
+    padding: 2px 4px;
+    line-height: 14px;
+  }
+
+  .epic-rows-attention-detail {
+    font-size: 11px;
+    line-height: 15px;
+  }
+
+  .epic-rows-title-link {
+    min-height: 24px;
+  }
+}
