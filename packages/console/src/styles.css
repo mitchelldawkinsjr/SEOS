@@ -1929,4 +1929,8 @@ tr.gate-human td:first-child,
   .hero-actions select {
     max-width: 100%;
   }
+
+  code.mono {
+    overflow-wrap: anywhere;
+  }
 }

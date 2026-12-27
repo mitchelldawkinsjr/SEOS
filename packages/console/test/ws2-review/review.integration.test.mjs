@@ -175,24 +175,6 @@ test("WS2 review covers Runtime and epic workspace at both sizes with reproducib
     "neither page may scroll sideways at desktop or phone width",
   );
 
-  const runtimeOverflow = assertFinding(
-    report,
-    "runtime",
-    "phone",
-    "blocker",
-    "layout-horizontal-overflow",
-  );
-  assert.match(runtimeOverflow.detail, /Remote launch queue/);
-  const epicOverflow = assertFinding(
-    report,
-    "epic-workspace",
-    "phone",
-    "blocker",
-    "layout-horizontal-overflow",
-  );
-  assert.match(epicOverflow.detail, /Plan digest/);
-  assert.match(epicOverflow.detail, /Workstreams/);
-
   // axe-core results are exposed both as runs (by rule) and as findings with rule ids.
   assert.deepEqual(
     report.axe.map((run) => `${run.page}:${run.size}`).sort(),
