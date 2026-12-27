@@ -58,7 +58,7 @@ for (const vp of VIEWPORTS) {
           .evaluateAll((els) => els.filter((b) => !(b.innerText.trim() || b.getAttribute("aria-label"))).length);
         expect(unnamedButtons, "buttons with no name").toBe(0);
 
-        expect(consoleErrors, "console errors").toEqual([]);
+        expect(consoleErrors, `console errors on ${pg.path} (${vp.name}): ${consoleErrors.join("\n")}`).toEqual([]);
       });
     }
   });
