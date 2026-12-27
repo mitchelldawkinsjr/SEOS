@@ -76,10 +76,24 @@ let polling = false;
 let stopping = false;
 let currentLaunchId = null;
 let launchProcess = null;
+let hbTimer = null;
 function stopLaunchProcess() {
   stopLaunchGroup(launchProcess?.pid);
 }
 const pauseWatch = createPauseWatch({ stop: stopLaunchProcess });
+
+// While a launch is held, probe at half the configured heartbeat so a pause is
+// seen well inside one heartbeat even with timer jitter and load.
+function launchHeartbeatMs() {
+  return Math.max(100, Math.floor(heartbeatMs / 2));
+}
+
+function scheduleHeartbeat(ms) {
+  if (hbTimer) clearInterval(hbTimer);
+  hbTimer = setInterval(() => {
+    heartbeat().catch((err) => console.error("heartbeat error:", err.message));
+  }, ms);
+}
 
 function runLaunchProcess(launch, onLog) {
   return new Promise((resolve, reject) => {
@@ -199,6 +213,7 @@ async function pollV2() {
   busy = true;
   const launch = data.launch;
   currentLaunchId = launch.id;
+  scheduleHeartbeat(launchHeartbeatMs());
   pauseWatch.begin(launch.id);
   const intent = launch.intent || {};
   const wsKey = intent.workstreamKey || launch.workstreamId;
@@ -403,6 +418,7 @@ async function pollV2() {
     busy = false;
     pauseWatch.end(launch.id);
     currentLaunchId = null;
+    scheduleHeartbeat(heartbeatMs);
     try {
       await heartbeat();
     } catch {
@@ -468,9 +484,7 @@ async function loop() {
   console.log(`SEOS mac-worker ${workerId} → ${baseUrl} (v2=${v2Enabled}, legacy=${legacyEnabled})`);
   await heartbeat();
 
-  const hb = setInterval(() => {
-    heartbeat().catch((err) => console.error("heartbeat error:", err.message));
-  }, heartbeatMs);
+  scheduleHeartbeat(heartbeatMs);
 
   const poll = setInterval(() => {
     pollOnce().catch((err) => console.error("poll error:", err.message));
@@ -481,7 +495,7 @@ async function loop() {
   const shutdown = async (signal) => {
     if (stopping) process.exit(1);
     stopping = true;
-    clearInterval(hb);
+    if (hbTimer) clearInterval(hbTimer);
     clearInterval(poll);
     console.log(`Shutting down mac-worker (${signal})`);
     const launchId = currentLaunchId;

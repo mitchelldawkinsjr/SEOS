@@ -3,9 +3,8 @@
  * "screenshots and the two-page review run from one command; full suite green
  * (gate runs `npm test`)".
  *
- * Verification-first: every test is skipped until WS1/WS2/E implement the
- * fixture-backed screenshot + review command and wire the console suite into
- * the root npm test gate. Feature streams enable these tests as they land.
+ * Enabled after WS1/WS2 implemented the fixture-backed screenshot + review
+ * command and E wired the console suite into the root npm test gate.
  *
  * The public entry point is the existing console command `npm run review:ui`
  * (from packages/console). It must serve the console against fixture data,
@@ -79,7 +78,7 @@ function testScriptCovers(script, relativeFile) {
   );
 }
 
-test.skip(
+test(
   "AC-001: one command captures every console route at desktop and phone sizes without a live control plane",
   async () => {
     assertOneCommandWired();
