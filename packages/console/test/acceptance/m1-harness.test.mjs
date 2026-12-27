@@ -76,15 +76,25 @@ test("AC-001 F-003 requires violations arrays and the independently observed axe
   const root = temporaryDirectory(t);
   // axe-core 4.11.4, axe.run(document, {runOnly: ["button-name"]}) on <button></button>.
   const expected = ["button-name"];
-  function report(results) {
+  function report(results, omitPhoneRule = false) {
     const axe = ["runtime", "epic-workspace"].flatMap((page) =>
-      ["desktop", "phone"].map((size) => ({ page, size, ...results })));
+      ["desktop", "phone"].map((size) => {
+        if (omitPhoneRule && page === "epic-workspace" && size === "phone") {
+          return { page, size, violations: [] };
+        }
+        return { page, size, ...results };
+      }));
     writeFileSync(join(root, "report.json"), JSON.stringify({ axe }));
     return loadReviewArtifacts({ root });
   }
   assert.throws(() => assertAxeCoverage(report({ checks: [{ id: "color-contrast" }] })), /missing axe/);
   assert.throws(() => assertAxeCoverage(report({ violations: [] }), expected), /missing button-name/);
-  assertAxeCoverage(report({ violations: [{ id: "button-name" }] }), expected);
+  const failingFixture = { violations: [{ id: "button-name" }] };
+  assert.throws(
+    () => assertAxeCoverage(report(failingFixture, true), expected),
+    /missing button-name for epic-workspace at phone/,
+  );
+  assertAxeCoverage(report(failingFixture), expected);
 });
 
 test("AC-001 F-004 concurrent commands preserve existing review files and isolate results", async (t) => {
