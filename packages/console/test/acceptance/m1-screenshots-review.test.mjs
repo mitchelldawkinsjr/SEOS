@@ -78,7 +78,7 @@ function testScriptCovers(script, relativeFile) {
   );
 }
 
-test.skip(
+test(
   "AC-001: one command captures every console route at desktop and phone sizes without a live control plane",
   async () => {
     assertOneCommandWired();

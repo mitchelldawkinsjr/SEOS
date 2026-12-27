@@ -25,6 +25,14 @@ function tempDir(t) {
   return dir;
 }
 
+test("WS1: fixture routes cover every page declared in App.tsx", () => {
+  const app = readFileSync(join(PACKAGE_ROOT, "src/App.tsx"), "utf8");
+  const pages = [...app.matchAll(/<Route (index|path="([^"]+)") element=\{<(\w+Page)\b/g)]
+    .map(([, , path]) => path ? `/${path}` : "/");
+  const captured = CONSOLE_ROUTES.map(({ path }) => path.replace(/\/epics\/[^/]+$/, "/epics/:id"));
+  assert.deepEqual(captured.sort(), pages.sort());
+});
+
 function readPngSize(file) {
   const bytes = readFileSync(file);
   assert.equal(bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", `${file} is not a PNG`);

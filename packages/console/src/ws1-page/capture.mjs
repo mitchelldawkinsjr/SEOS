@@ -31,8 +31,6 @@ export const DEFAULT_OUT_DIR = join(PACKAGE_ROOT, "review", "out");
 export const FIXTURE_TOKEN = "seos-m1-fixture-token";
 export const PAGE_LOADING_TEXT = "Fetching control-plane state…";
 
-const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
-
 function trimTrailingSlash(url) {
   return String(url).replace(/\/+$/, "");
 }
@@ -185,6 +183,13 @@ async function captureRoute(page, { baseUrl, route, viewport, outDir }) {
     );
   }
   await waitForRouteReady(page, route, viewport);
+  if (new URL(page.url()).pathname !== route.path) {
+    throw new Error(`Expected ${route.path}, rendered ${page.url()}`);
+  }
+  const failure = page.locator(".state-error:visible").first();
+  if (await failure.count()) {
+    throw new Error(`Fixture failed for ${route.path}: ${await failure.innerText()}`);
+  }
 
   const metrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
@@ -224,7 +229,9 @@ async function captureRoute(page, { baseUrl, route, viewport, outDir }) {
     });
     bytes = await readFile(file);
     size = pngSize(bytes);
-    if (!size) throw new Error(`Screenshot ${relativeFile} is not a valid PNG.`);
+    if (!size || size.width !== viewport.width) {
+      throw new Error(`Screenshot ${relativeFile} must be a ${viewport.width}px wide PNG.`);
+    }
   }
 
   return {
@@ -279,7 +286,7 @@ export async function captureConsolePages({
         // local fixture console (external font CDNs are aborted).
         await context.route("**/*", (route) => {
           const requestUrl = new URL(route.request().url());
-          if (LOCAL_HOSTS.has(requestUrl.hostname)) return route.continue();
+          if (requestUrl.origin === runtime.baseUrl) return route.continue();
           return route.abort();
         });
 
