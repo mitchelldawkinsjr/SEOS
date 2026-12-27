@@ -107,7 +107,7 @@ test(
   },
 );
 
-test.skip(
+test(
   "AC-001: the same one command records the Runtime and epic workspace review findings with page, size and severity",
   async () => {
     assertOneCommandWired();
@@ -155,7 +155,7 @@ test.skip(
   },
 );
 
-test.skip(
+test(
   "AC-001: the two-page review lists axe-core accessibility violations by axe rule",
   async () => {
     assertOneCommandWired();
@@ -198,7 +198,7 @@ test.skip(
   },
 );
 
-test.skip(
+test(
   "AC-001: re-running the one command reproduces the same review findings and axe rule list",
   async () => {
     assertOneCommandWired();

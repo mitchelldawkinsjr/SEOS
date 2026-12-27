@@ -8,7 +8,9 @@
  *
  * The in-memory Plane fake is an independent provider double: it enforces
  * (external_source, external_id) upserts and the API key, records every write,
- * and can fail or block one write to exercise partial and concurrent retries.
+ * and can fail or block one write to exercise partial and concurrent retries. It refuses a
+ * second project with the same name or identifier and a second label with the same name.
+ * The same fetch also answers read-only GitHub repo lookups (/repos/...), kept out of `requests`.
  */
 import assert from "node:assert/strict";
 import { createServer as createHttpServer } from "node:http";
@@ -73,8 +75,8 @@ export function assertWaitingLabels(fake, waitingEpics) {
 }
 
 /** In-memory Plane v2 API double for SEOS epics. Identity is (external_source, external_id). */
-export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPACE } = {}) {
-  const db = { projects: [], states: [], labels: [], items: [], modules: [] };
+export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPACE, epicType = true } = {}) {
+  const db = { projects: [], states: [], labels: [], items: [], modules: [], types: [] };
   const writes = [];
   const requests = [];
   const failures = [];
@@ -89,12 +91,37 @@ export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPAC
     { id: `st-canc-${projectId}`, project: projectId, group: "cancelled", name: "Cancelled" },
   ];
 
+  const makeTypes = (projectId) => [
+    { id: `type-task-${projectId}`, project: projectId, name: "Task" },
+    { id: `type-bug-${projectId}`, project: projectId, name: "Bug" },
+    ...(epicType ? [{ id: `type-epic-${projectId}`, project: projectId, name: "Epic" }] : []),
+  ];
+
+  /** Read-only GitHub: every repo has one issue and a label that is also named "waiting". */
+  function github(path, method, headers) {
+    if (headers.authorization !== `Bearer ${GH_TOKEN}`) return jsonResponse({ message: "Bad credentials" }, 401);
+    const [, fullName, list] = path.match(/^\/repos\/([^/]+\/[^/]+)(?:\/(\w+))?$/) || [];
+    if (method !== "GET" || !fullName) return jsonResponse({ message: "Not Found" }, 404);
+    const html_url = `https://github.com/${fullName}`;
+    const labels = [{ id: 11, name: WAITING_LABEL, color: "ededed" }];
+    if (!list) {
+      return jsonResponse({ id: `gh-${fullName}`, name: fullName.split("/")[1], full_name: fullName, html_url, private: true });
+    }
+    if (list === "labels") return jsonResponse(labels);
+    if (list === "milestones") return jsonResponse([]);
+    if (list === "issues") {
+      return jsonResponse([{ id: 101, number: 1, title: "GitHub issue", state: "open", labels, html_url: `${html_url}/issues/1` }]);
+    }
+    return jsonResponse({ message: "Not Found" }, 404);
+  }
+
   async function fetch(url, init = {}) {
     const u = new URL(url);
     const method = String(init.method || "GET").toUpperCase();
     const headers = Object.fromEntries(
       Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)])
     );
+    if (u.pathname.startsWith("/repos/")) return github(u.pathname, method, headers);
     const parsedBody = init.body ? JSON.parse(init.body) : null;
     requests.push({ method, path: `${u.pathname}${u.search}`, body: parsedBody ? clone(parsedBody) : null });
 
@@ -155,8 +182,16 @@ export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPAC
         return jsonResponse(hit, 200, { "x-plane-upsert": "updated" });
       }
       const row = { id: `id${++nextId}`, ...extra, ...record };
+      const taken = (field) => table.some((other) => other.project === row.project && other[field] === row[field]);
+      if (table === db.projects && (taken("name") || taken("identifier"))) {
+        return jsonResponse({ detail: "project name or identifier already exists" }, 409);
+      }
+      if (table === db.labels && taken("name")) return jsonResponse({ detail: "label name already exists" }, 409);
       table.push(row);
-      if (table === db.projects) db.states.push(...makeStates(row.id));
+      if (table === db.projects) {
+        db.states.push(...makeStates(row.id));
+        db.types.push(...makeTypes(row.id));
+      }
       return jsonResponse(row, 201, { "x-plane-upsert": "created" });
     };
 
@@ -164,8 +199,8 @@ export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPAC
     if (method === "GET" && path === "/projects/") return page(db.projects);
     if (method === "POST" && path === "/projects/upsert/") return upsert(db.projects, body, {});
 
-    if ((match = path.match(/^\/projects\/([^/]+)\/(states|labels|work-items|modules)\/$/)) && method === "GET") {
-      const table = { states: db.states, labels: db.labels, "work-items": db.items, modules: db.modules }[match[2]];
+    if ((match = path.match(/^\/projects\/([^/]+)\/(states|labels|work-items|modules|work-item-types)\/$/)) && method === "GET") {
+      const table = { states: db.states, labels: db.labels, "work-items": db.items, modules: db.modules, "work-item-types": db.types }[match[2]];
       return page(table.filter((row) => row.project === match[1]));
     }
     if ((match = path.match(/^\/projects\/([^/]+)\/labels\/upsert\/$/)) && method === "POST") {
@@ -175,7 +210,10 @@ export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPAC
       return upsert(db.modules, body, { project: match[1] });
     }
     if ((match = path.match(/^\/projects\/([^/]+)\/work-items\/upsert\/$/)) && method === "POST") {
-      return upsert(db.items, body, { project: match[1], module_ids: [], parent_id: null });
+      if (body?.type_id && !db.types.some((type) => type.id === body.type_id && type.project === match[1])) {
+        return jsonResponse({ detail: "type_id is not a work item type of this project" }, 400);
+      }
+      return upsert(db.items, body, { project: match[1], module_ids: [], parent_id: null, type_id: null });
     }
     if ((match = path.match(/^\/projects\/([^/]+)\/modules\/([^/]+)\/work-items\/$/)) && method === "POST") {
       writes.push({ path, body: clone(body) });
@@ -269,9 +307,9 @@ export async function startFakePlaneHttpServer(t, fake) {
 }
 
 /** Create the shared control-plane router plus an injected Plane integration using the fake. */
-export async function createPlaneHarness(t, { env = {}, apiKey = PLANE_KEY, ghToken = GH_TOKEN } = {}) {
+export async function createPlaneHarness(t, { env = {}, apiKey = PLANE_KEY, ghToken = GH_TOKEN, epicType = true } = {}) {
   const m1 = await createM1Router(t);
-  const fake = createFakePlane({ apiKey });
+  const fake = createFakePlane({ apiKey, epicType });
   const logs = [];
   const log = {
     log: (...args) => logs.push(args.map(String).join(" ")),
@@ -309,10 +347,11 @@ export async function createPlaneHarness(t, { env = {}, apiKey = PLANE_KEY, ghTo
     return out;
   }
 
-  async function enroll(repo = REPO) {
+  async function enroll(repo = REPO, options = {}) {
     const res = await callPlane("POST", "/v1/integrations/plane/repos", {
       repo,
       confirmExport: true,
+      ...options,
     });
     if (res.status !== 200) {
       throw new Error(`enroll failed (${res.status}): ${JSON.stringify(res.data)}`);
@@ -346,6 +385,12 @@ export async function createPlaneHarness(t, { env = {}, apiKey = PLANE_KEY, ghTo
     const res = await startEpicSync(repo);
     const run = await finishSync(res);
     return { ...res, run };
+  }
+
+  /** The existing GitHub issue import, through its public route. */
+  async function runGithubImport(repo = REPO) {
+    const res = await callPlane("POST", "/v1/integrations/plane/sync", { repo });
+    return { ...res, run: await finishSync(res) };
   }
 
   async function createEpic({ title, repo = REPO, objective = "M1 acceptance objective" } = {}) {
@@ -467,6 +512,7 @@ export async function createPlaneHarness(t, { env = {}, apiKey = PLANE_KEY, ghTo
     startEpicSync,
     finishSync,
     runEpicSync,
+    runGithubImport,
     createEpic,
     seedEpic,
     pauseWorkstream,

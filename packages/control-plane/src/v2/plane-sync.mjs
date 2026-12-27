@@ -1,4 +1,4 @@
-import { createGithubSource, createPlaneClient, importRepo, resolveGithubToken, redactor, isRepoName } from "@seos/plane-sync";
+import { createGithubSource, createPlaneClient, importRepo, syncEpics, resolveGithubToken, redactor, isRepoName } from "@seos/plane-sync";
 
 /**
  * Command Center side of the Plane integration: enrolled repos, run ledger, manual runs and an
@@ -77,14 +77,10 @@ export function createPlaneIntegration({ store, env = process.env, fetch, log = 
     };
   }
 
-  /**
-   * Start applying one repo. The ledger row (and so the lock) is taken synchronously;
-   * `done` resolves with the finished run. Refuses if that repo is already running.
-   */
-  function startRun(repo, trigger) {
+  /** Ledger row + durable per-repo lock, shared by GitHub import and epic sync runs. */
+  function beginRun(repo, trigger, work) {
     const row = repoRow(repo);
     if (!row) throw Object.assign(new Error(`${repo} is not enrolled`), { status: 404 });
-    const { plane, github } = clients();
     let id;
     try {
       id = db
@@ -97,12 +93,50 @@ export function createPlaneIntegration({ store, env = process.env, fetch, log = 
     const finish = (st, r = {}) =>
       db
         .prepare("UPDATE plane_runs SET status = ?, finished_at = ?, counts_json = ?, warnings_json = ?, errors_json = ?, url = ? WHERE id = ?")
-        .run(st, iso(), JSON.stringify(r.counts || null), JSON.stringify(r.warnings || []), JSON.stringify((r.errors || []).map(redact)), r.url || null, id);
-    const done = importRepo({ github, plane, repo, apply: true, includeBodies: Boolean(row.include_bodies), identifier: row.identifier || undefined })
-      .then((r) => finish(r.counts.failed ? "partial" : "ok", r))
+        .run(st, iso(), JSON.stringify(r.counts || null), JSON.stringify((r.warnings || []).map(redact)), JSON.stringify((r.errors || []).map(redact)), r.url || null, id);
+    const done = Promise.resolve()
+      .then(work)
+      .then((r) => finish(r.counts?.failed ? "partial" : "ok", r))
       .catch((err) => finish("failed", { errors: [err.message] }))
       .then(() => parseRun(db.prepare("SELECT * FROM plane_runs WHERE id = ?").get(id)));
     return { id: Number(id), done };
+  }
+
+  /**
+   * Start applying one repo. The ledger row (and so the lock) is taken synchronously;
+   * `done` resolves with the finished run. Refuses if that repo is already running.
+   */
+  function startRun(repo, trigger) {
+    const row = repoRow(repo);
+    if (!row) throw Object.assign(new Error(`${repo} is not enrolled`), { status: 404 });
+    const { plane, github } = clients();
+    return beginRun(repo, trigger, () =>
+      importRepo({ github, plane, repo, apply: true, includeBodies: Boolean(row.include_bodies), identifier: row.identifier || undefined })
+    );
+  }
+
+  /** Epics for one repo in this tenant, with each epic's workstream states for the waiting label. */
+  function epicsForRepo(repo) {
+    const rows = db
+      .prepare(
+        `SELECT e.id, e.title, e.objective, e.state
+         FROM epics e JOIN repositories r ON r.id = e.repo_id
+         WHERE e.org_id = ? AND lower(r.full_name) = lower(?)
+         ORDER BY e.created_at ASC, e.id ASC`
+      )
+      .all(store.orgId, repo);
+    const streams = db.prepare("SELECT id, state FROM workstreams WHERE epic_id = ? AND org_id = ? ORDER BY key ASC");
+    return rows.map((epic) => ({ ...epic, workstreams: streams.all(epic.id, store.orgId) }));
+  }
+
+  /** One-way epic sync for one repo: one Plane epic per SEOS epic, no per-stream items. */
+  function startEpicRun(repo, trigger = "manual") {
+    const row = repoRow(repo);
+    if (!row) throw Object.assign(new Error(`${repo} is not enrolled`), { status: 404 });
+    const { plane, github } = clients();
+    return beginRun(repo, trigger, () =>
+      syncEpics({ github, plane, repo, epics: epicsForRepo(repo), includeBodies: Boolean(row.include_bodies), identifier: row.identifier || undefined })
+    );
   }
 
   let ticking = false;
@@ -208,6 +242,11 @@ export function createPlaneIntegration({ store, env = process.env, fetch, log = 
         return send(res, 202, { runId: id, status: status() });
       }
 
+      if (req.method === "POST" && sub === "/epics/sync") {
+        const { id } = startEpicRun(needRepo(), "manual");
+        return send(res, 202, { runId: id, status: status() });
+      }
+
       if (req.method === "POST" && sub === "/schedule") {
         if (typeof body.enabled !== "boolean") return send(res, 400, { error: "enabled boolean required" });
         const minutes = body.intervalMin ?? schedule().intervalMin;
@@ -225,5 +264,5 @@ export function createPlaneIntegration({ store, env = process.env, fetch, log = 
     }
   }
 
-  return { status, startRun, tick, start, stop, handle };
+  return { status, startRun, startEpicRun, tick, start, stop, handle };
 }

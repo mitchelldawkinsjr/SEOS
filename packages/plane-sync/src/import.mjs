@@ -40,6 +40,15 @@ export function describeIssue(issue, includeBodies) {
 
 const milestoneStatus = (m) => (m.state === "closed" ? "completed" : "planned");
 
+/** The one Plane project of a GitHub repo, shared by the issue import and the epic sync. */
+export const repoProject = (repo) => ({
+  source: SOURCE,
+  key: repo.id,
+  name: repo.name,
+  identifier: deriveIdentifier(repo.name),
+  description: `Imported from ${repo.html_url}`,
+});
+
 /** GitHub repo → canonical spec for reconcile(). Pure; exported for tests. */
 export function githubSpec({ repo, labels, milestones, issues, includeBodies }) {
   const warnings = [];
@@ -66,7 +75,7 @@ export function githubSpec({ repo, labels, milestones, issues, includeBodies }) 
     warnings,
     spec: {
       source: SOURCE,
-      project: { key: repo.id, name: repo.name, identifier: deriveIdentifier(repo.name), description: `Imported from ${repo.html_url}` },
+      project: repoProject(repo),
       labels: labels.map((l) => ({ key: l.id, name: l.name, color: `#${l.color}` })),
       modules: milestones.map((m) => ({ key: m.id, name: m.title, status: milestoneStatus(m), target_date: m.due_on?.slice(0, 10) || null })),
       items,

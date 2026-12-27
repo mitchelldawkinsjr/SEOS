@@ -69,7 +69,7 @@ test("AC-001 checks: a waiting label with another name, or on the wrong epics, f
   assert.throws(() => assertWaitingLabels(syncedPlane(), EPICS.slice(0, 3)), assert.AssertionError);
 });
 
-test.skip(
+test(
   "AC-001: one repo's epics appear in Plane once each with the waiting label",
   async (t) => {
     const h = await createPlaneHarness(t);
@@ -118,6 +118,10 @@ test.skip(
       [waitingPlan, waitingPaused, activeOne, activeTwo, draft].map((seeded) => seeded.epic)
     );
 
+    // Each one is a Plane epic: a work item of the project's "Epic" type.
+    const epicType = h.fake.db.types.find((type) => type.name === "Epic");
+    for (const item of items) assert.equal(item.type_id, epicType.id, `${item.name} must be a Plane epic`);
+
     // Waiting label: exactly one managed label, applied only to epics with something waiting on the owner.
     assertWaitingLabels(h.fake, [waitingPlan.epic, waitingPaused.epic]);
 
@@ -139,7 +143,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: editing a SEOS-owned field in Plane is corrected on sync and never copied back",
   async (t) => {
     const h = await createPlaneHarness(t);
@@ -166,6 +170,8 @@ test.skip(
       name: "priority-high",
       color: "#123456",
     });
+    const epicTypeId = original.type_id;
+    original.type_id = h.fake.db.types.find((type) => type.name === "Task").id;
     original.name = "Renamed in Plane";
     original.label_ids = [
       ...(original.label_ids || []).filter((id) => !waitingIds.has(id)),
@@ -180,6 +186,8 @@ test.skip(
     const restored = h.fake.itemsNamed("Owned by SEOS")[0];
     assert.ok(restored, "SEOS-owned title must be restored in Plane");
     assert.equal(restored.id, originalId, "repair updates the existing Plane item");
+    assert.ok(epicTypeId, "the item was created with a type");
+    assert.equal(restored.type_id, epicTypeId, "the Epic type is restored in Plane");
     assert.equal(h.fake.itemsNamed("Renamed in Plane").length, 0, "no duplicate created for the old name");
     assert.equal(h.fake.waitingLabels(restored).length, 1, "SEOS-owned waiting label is restored");
     assert.equal(
@@ -205,7 +213,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: waiting label follows owner-waiting across plan approval, pause and resume",
   async (t) => {
     const h = await createPlaneHarness(t);
@@ -265,7 +273,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: waiting label is applied iff the epic has a plan awaiting approval or a stream waiting_human",
   async (t) => {
     // Exhaustive property over the reachable owner-waiting inputs:
@@ -318,7 +326,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: a partial sync leaves no duplicates and a retry fills the missing epic exactly once",
   async (t) => {
     const h = await createPlaneHarness(t);
@@ -364,7 +372,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: concurrent sync retries for one repo keep the durable lock and never duplicate epics",
   async (t) => {
     const h = await createPlaneHarness(t);
@@ -404,7 +412,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: epic sync requires the control-plane token and unauthorized calls never touch Plane",
   async (t) => {
     const fake = createFakePlane();
@@ -414,6 +422,7 @@ test.skip(
         PLANE_API_KEY: PLANE_KEY,
         PLANE_WORKSPACE_SLUG: PLANE_WORKSPACE,
         PLANE_API_BASE_URL: planeServer.url,
+        GITHUB_API_URL: planeServer.url,
         GITHUB_TOKEN: GH_TOKEN,
         SEOS_V2_PLANE_SYNC: "0",
       },
@@ -479,7 +488,85 @@ test.skip(
   }
 );
 
-test.skip(
+for (const order of [["runGithubImport", "runEpicSync"], ["runEpicSync", "runGithubImport"]]) {
+  test(`AC-001: ${order.join(" then ")} share one Plane project and rerun without writes`, async (t) => {
+    const h = await createPlaneHarness(t);
+    await h.enroll(REPO, { identifier: "WDG" });
+    const seeded = await h.seedEpic({ title: "Shared project epic", state: "awaiting_approval" });
+
+    for (const sync of order) {
+      const { run } = await h[sync](REPO);
+      assert.equal(run.status, "ok", `${sync}: ${JSON.stringify(run)}`);
+    }
+    const { projects, items, types } = h.fake.db;
+    assert.equal(projects.length, 1, "one Plane project per repo");
+    assert.equal(projects[0].identifier, "WDG", "the enrolled identifier is honored");
+    assert.deepEqual(items.map((item) => item.project), [projects[0].id, projects[0].id]);
+    assertEpicIdentities(items.filter((item) => item.external_source === "seos"), [seeded.epic]);
+
+    // The repo's own GitHub label "waiting" and the managed one are one label, not a name clash.
+    const epicItem = h.fake.itemsNamed("Shared project epic")[0];
+    const issueItem = h.fake.itemsNamed("GitHub issue")[0];
+    assert.equal(h.fake.waitingLabels(epicItem).length, 1);
+    assert.equal(h.fake.waitingLabels(issueItem).length, 1);
+    assert.equal(epicItem.type_id, types.find((type) => type.name === "Epic").id);
+    assert.equal(issueItem.type_id, null, "GitHub issues do not become epics");
+
+    const snapshot = h.fake.snapshot();
+    const writesBefore = h.fake.writes.length;
+    for (const sync of order) assert.equal((await h[sync](REPO)).run.status, "ok");
+    assert.equal(h.fake.writes.length, writesBefore, "reruns of both syncs write nothing");
+    assert.deepEqual(h.fake.db, snapshot);
+
+    // Clearing the wait touches the epic only; the issue keeps its GitHub label.
+    const approved = await h.call("POST", `/v1/epics/${seeded.epic.id}/approve`, { actor: "owner" });
+    assert.equal(approved.status, 200, JSON.stringify(approved.json));
+    for (const sync of order) assert.equal((await h[sync](REPO)).run.status, "ok");
+    assert.equal(h.fake.waitingLabels(epicItem).length, 0);
+    assert.equal(h.fake.waitingLabels(issueItem).length, 1);
+  });
+}
+
+test("AC-001: a project without an Epic type fails the run and writes no plain work items", async (t) => {
+  const h = await createPlaneHarness(t, { epicType: false });
+  await h.enroll(REPO);
+  await h.seedEpic({ title: "Needs Epic type", state: "awaiting_approval" });
+  const { run } = await h.runEpicSync(REPO);
+  assert.equal(run.status, "failed", JSON.stringify(run));
+  assert.match(run.errors[0], /"Epic" work item type/);
+  assert.equal(h.fake.db.items.length, 0);
+  assert.ok(!h.fake.writes.some((write) => /work-items|labels/.test(write.path)), "no label or item write was attempted");
+
+  // The owner turns epics on in Plane; the retry completes in the same project.
+  h.fake.db.types.push({ id: "type-epic", project: h.fake.db.projects[0].id, name: "Epic" });
+  assert.equal((await h.runEpicSync(REPO)).run.status, "ok");
+  assert.equal(h.fake.db.projects.length, 1);
+  assert.equal(h.fake.itemsNamed("Needs Epic type")[0].type_id, "type-epic");
+});
+
+test("AC-001: epic sync never contacts Plane when the repo's GitHub identity cannot be read", async (t) => {
+  const h = await createPlaneHarness(t, { ghToken: "ghp_not_accepted_by_github" });
+  await h.enroll(REPO);
+  await h.seedEpic({ title: "Unidentified repo", state: "approved" });
+  const { run } = await h.runEpicSync(REPO);
+  assert.equal(run.status, "failed", JSON.stringify(run));
+  assert.equal(h.fake.requests.length, 0);
+});
+
+for (const includeBodies of [false, true]) {
+  test(`AC-001: epic objective is ${includeBodies ? "" : "not "}sent to Plane with includeBodies ${includeBodies}`, async (t) => {
+    const marker = "OBJECTIVE-MARKER-41c7";
+    const h = await createPlaneHarness(t);
+    await h.enroll(REPO, { includeBodies });
+    const epic = await h.createEpic({ title: "Private objective", objective: `Plan ${marker}` });
+    for (let i = 0; i < 2; i++) assert.equal((await h.runEpicSync(REPO)).run.status, "ok");
+    const item = h.fake.itemsNamed("Private objective")[0];
+    assert.ok(item.description_html.includes(epic.id));
+    assert.equal(JSON.stringify(h.fake.requests).includes(marker), includeBodies);
+  });
+}
+
+test(
   "AC-001: Plane and GitHub secrets never appear in logs, API responses or the run ledger",
   async (t) => {
     const fake = createFakePlane();
@@ -489,6 +576,7 @@ test.skip(
         PLANE_API_KEY: PLANE_KEY,
         PLANE_WORKSPACE_SLUG: PLANE_WORKSPACE,
         PLANE_API_BASE_URL: planeServer.url,
+        GITHUB_API_URL: planeServer.url,
         GITHUB_TOKEN: GH_TOKEN,
         SEOS_V2_PLANE_SYNC: "0",
       },
