@@ -45,6 +45,10 @@ Send `Authorization: Bearer $CONTROL_PLANE_TOKEN` on all `/v1/*` routes. `/healt
 ## See also
 
 - [Local-First Runtime](../../docs/02-architecture/LOCAL_FIRST_RUNTIME.md)
+- [WS1 Epics rename wiring](../console/src/ws1-rename/WIRING.md)
+- [WS2 one row per epic integration](../console/src/ws2-one/INTEGRATION.md)
+- [WS1 page screenshots](../console/src/ws1-page/README.md)
+- [WS2 Runtime and epic workspace review](../console/src/ws2-review/README.md)
 - [WS1 waiting feed wiring](src/ws1-server/WIRING.md)
 - [WS2 scope-gap card wiring](src/ws2-scope/WIRING.md)
 - [M1 pause wiring](src/ws1-pause/WIRING.md)

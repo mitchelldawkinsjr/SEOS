@@ -63,4 +63,4 @@ One heavy local AI task at a time (`busy` heartbeat).
 
 - [Local-First Runtime](../../docs/02-architecture/LOCAL_FIRST_RUNTIME.md)
 - [M1 pause wiring](../control-plane/src/ws1-pause/WIRING.md)
-- [M1 Pause / Restore wiring map](../../docs/M1-WIRING.md)
+- [M1 wiring map](../../docs/M1-WIRING.md)

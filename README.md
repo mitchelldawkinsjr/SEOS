@@ -156,7 +156,7 @@ npm run validate
 npm test
 ```
 
-M1 wiring map (waiting feed, scope-gap card, Pause / Restore): [docs/M1-WIRING.md](docs/M1-WIRING.md).
+M1 wiring map (Epics rename, one row per epic, screenshots/review, waiting feed, scope-gap, Pause / Restore): [docs/M1-WIRING.md](docs/M1-WIRING.md).
 
 ## Learn more
 
