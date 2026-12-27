@@ -3484,6 +3484,14 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      */
     rescueParkedForCloud(workerId, { repos, actor, maxRescues = cloudTimings().maxRescues } = {}) {
       if (!isCloudWorkerId(workerId) || !actor || !isStewardActor(actor)) return null;
+      // One rescue at a time per worker: claiming again before its launch arrives waits for it
+      // instead of waking another parked stream.
+      const pending = this.pendingCloudRescues();
+      const mine = pending.find((r) => r.workerId === workerId);
+      if (mine) return { ...mine, pending: true };
+      // A rescue only helps when its launch can start: with every slot busy (or promised to an
+      // earlier rescue) the woken stream would wait and could go to another worker instead.
+      if (this.activeWorkstreamCount() + pending.length >= this.maxConcurrentWorkstreams()) return null;
       const rows = db
         .prepare(
           `SELECT w.id, w.key, w.role, r.full_name AS repo,
@@ -3548,6 +3556,43 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         return { workstreamId: ws.id, key: ws.key, how, reviewRounds: Number(ws.review_rounds) || 0 };
       }
       return null;
+    },
+
+    /** Streams holding a scheduler slot (the same states the scheduler counts as active). */
+    activeWorkstreamCount() {
+      return db
+        .prepare(`SELECT COUNT(*) AS n FROM workstreams WHERE org_id = ? AND state IN ('leased','running','validating','review')`)
+        .get(orgId).n;
+    },
+
+    /**
+     * Cloud rescues still waiting for their launch: within the hold, the stream is ready or has a
+     * fix round, and the rescuing worker has not claimed a launch for it since the rescue.
+     */
+    pendingCloudRescues({ holdSeconds = cloudTimings().rescueHoldSeconds } = {}) {
+      const since = new Date(Date.now() - holdSeconds * 1000).toISOString();
+      const rows = db
+        .prepare(
+          `SELECT e.workstream_id, e.created_at, json_extract(e.payload_json, '$.workerId') AS worker_id,
+                  json_extract(e.payload_json, '$.how') AS how, w.key, w.state
+           FROM events e JOIN workstreams w ON w.id = e.workstream_id
+           WHERE e.org_id = ? AND json_extract(e.payload_json, '$.code') = 'cloud_rescue' AND e.created_at > ?
+           ORDER BY e.created_at DESC, e.sequence DESC`
+        )
+        .all(orgId, since);
+      const seen = new Set();
+      const out = [];
+      for (const r of rows) {
+        if (seen.has(r.workstream_id)) continue; // the newest rescue of a stream is the one that counts
+        seen.add(r.workstream_id);
+        if (![WorkstreamState.ready, WorkstreamState.changes_requested].includes(r.state)) continue;
+        const taken = db
+          .prepare(`SELECT 1 FROM remote_launches WHERE workstream_id = ? AND claimed_by = ? AND claimed_at >= ? LIMIT 1`)
+          .get(r.workstream_id, r.worker_id, r.created_at);
+        if (taken) continue;
+        out.push({ workstreamId: r.workstream_id, key: r.key, how: r.how, workerId: r.worker_id, rescuedAt: r.created_at });
+      }
+      return out;
     },
 
     claimRemoteLaunch(workerId, { repos, accept, rank } = {}) {
