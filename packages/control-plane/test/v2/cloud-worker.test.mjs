@@ -15,6 +15,7 @@ import {
   agentOf,
 } from "../../src/v2/cloud-worker.mjs";
 import { createV2Router } from "../../src/v2/routes.mjs";
+import { improvementSettings } from "../../src/v2/cloud-improvement.mjs";
 import { createMockGithubAdapter } from "@seos/github-adapter";
 
 const W = "cloud-claude-code-s1";
@@ -440,4 +441,12 @@ test("an improvement task given back without a change frees it and waits for the
   await assert.rejects(() => completeCloudLaunch(store, github, "imp_unknown", { workerId: W, branch: "x" }), /not found or no longer held/);
   // With the window set to 0 hours, the next claim may take a fresh one.
   assert.equal(claimCloudLaunch(store, claimBody()).launch.kind, "improvement");
+});
+
+test("a blank improvement pace, as docker-compose passes a missing setting, keeps the daily default", () => {
+  assert.equal(improvementSettings({ SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H: "" }).everyHours, 24);
+  assert.equal(improvementSettings({ SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H: "  " }).everyHours, 24);
+  assert.equal(improvementSettings({}).everyHours, 24);
+  assert.equal(improvementSettings({ SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H: "6" }).everyHours, 6);
+  assert.equal(improvementSettings({ SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H: "0" }).everyHours, 0);
 });
