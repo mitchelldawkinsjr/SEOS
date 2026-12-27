@@ -175,6 +175,31 @@ test("oauth: refuses other redirect hosts, wrong PKCE verifier, wrong secret, an
   }
 });
 
+test("oauth: the sign-in page's form may only end on this server or the allowed redirect hosts", async () => {
+  const { base, close } = await start();
+  try {
+    const { client_id } = await (await register(base)).json();
+    const { challenge } = pkce();
+    const query = new URLSearchParams({
+      response_type: "code", client_id, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: "S256",
+    });
+    const formAction = (res) => /form-action ([^;]*)/.exec(res.headers.get("content-security-policy"))[1].split(" ");
+    const allowed = ["'self'", "https://claude.ai", "https://*.claude.ai", "https://claude.com", "https://*.claude.com"];
+    const first = await fetch(`${base}/authorize?${query}`);
+    assert.equal(first.status, 200);
+    assert.deepEqual(formAction(first), allowed);
+    // The page shown again after a wrong secret must also be able to finish.
+    const retry = await signIn(base, client_id, challenge, "wrong");
+    assert.match(await retry.text(), /<form/);
+    assert.deepEqual(formAction(retry), allowed);
+    // Error pages have no form to submit, so they allow nothing extra.
+    const error = await fetch(`${base}/authorize?client_id=nope`);
+    assert.deepEqual(formAction(error), ["'self'"]);
+  } finally {
+    await close();
+  }
+});
+
 test("oauth: codes and access tokens expire; tokens survive a restart via the store file", async () => {
   const clock = { t: 1_000_000 };
   const storePath = join(dir, "oauth.json");
