@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -564,7 +565,8 @@ test(
 
 test("AC-001 F-001: over real HTTP only the owner token can Restore; the shared worker/agent token gets E08 whatever actor it claims", async (t) => {
   const OWNER = "m1-owner-token";
-  const server = await startM1Server(t, { env: { SEOS_OWNER_TOKEN: OWNER } });
+  const OWNER_SHA256 = createHash("sha256").update(OWNER).digest("hex");
+  const server = await startM1Server(t, { env: { SEOS_OWNER_TOKEN_SHA256: OWNER_SHA256 } });
   const created = await server.request("POST", "/v1/epics", {
     title: "Restore auth",
     objective: "restore auth",
@@ -604,6 +606,9 @@ test("AC-001 F-001: over real HTTP only the owner token can Restore; the shared 
   }
   const bogus = await server.request("POST", `/v1/workstreams/${ws.id}/restore`, { reason: "x" }, { token: "nope" });
   assert.equal(bogus.status, 401);
+  // All an agent on this host can read from the server's environment is the digest, which is not a credential.
+  const digest = await server.request("POST", `/v1/workstreams/${ws.id}/restore`, { reason: "x" }, { token: OWNER_SHA256 });
+  assert.equal(digest.status, 401);
   assert.equal((await list()).find((w) => w.id === ws.id).state, "cancelled");
   assert.equal(restoreAuditRows(store, ws.id).length, 0);
 
@@ -629,6 +634,16 @@ test("AC-001 F-001: over real HTTP only the owner token can Restore; the shared 
   );
   assert.equal(resumed.status, 200, JSON.stringify(resumed.json));
   assert.equal(stateOf(resumed), "ready");
+});
+
+test("AC-001 F-001: a digest of the shared worker token never makes it the owner", async (t) => {
+  const TOKEN = "m1-shared-token";
+  const server = await startM1Server(t, {
+    env: { CONTROL_PLANE_TOKEN: TOKEN, SEOS_OWNER_TOKEN_SHA256: createHash("sha256").update(TOKEN).digest("hex") },
+  });
+  const denied = await server.request("POST", "/v1/workstreams/ws_any/restore", { reason: "x" }, { token: TOKEN });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.json.code, "E08");
 });
 
 // WS2 Restore at the routes.mjs layer (moved from packages/console: the console must not import server code).

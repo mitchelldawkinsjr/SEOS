@@ -4,6 +4,7 @@
  *
  * Auth: Authorization: Bearer $CONTROL_PLANE_TOKEN
  */
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { createStore } from "./store.mjs";
@@ -13,13 +14,18 @@ import { createV2Router } from "./v2/routes.mjs";
 const PORT = Number(process.env.PORT || 8787);
 const DATA_DIR = process.env.SEOS_DATA_DIR || join(process.cwd(), "data");
 const TOKEN = process.env.CONTROL_PLANE_TOKEN || "";
-// Owner-only credential (console). CONTROL_PLANE_TOKEN is shared with workers
-// and the agents they spawn, so it can never prove the owner. A copy equal to
-// TOKEN proves nothing and is ignored.
-const OWNER_TOKEN =
-  process.env.SEOS_OWNER_TOKEN && process.env.SEOS_OWNER_TOKEN !== TOKEN ? process.env.SEOS_OWNER_TOKEN : "";
-// Agents launched from this process inherit process.env; keep the owner credential out of it.
-delete process.env.SEOS_OWNER_TOKEN;
+// Owner-only credential (console). CONTROL_PLANE_TOKEN is shared with workers and the
+// agents they spawn, so it can never prove the owner. The server is given only the SHA-256
+// of the owner token: a local agent can read this process's environment (/proc/<pid>/environ
+// keeps it even after a delete), and a digest there cannot be sent back as the token.
+// A digest of TOKEN proves nothing and is ignored, as is anything that is not a SHA-256.
+const sha256 = (value) => createHash("sha256").update(value).digest();
+const OWNER_TOKEN_HASH = (() => {
+  const hex = String(process.env.SEOS_OWNER_TOKEN_SHA256 || "").trim();
+  if (!/^[0-9a-f]{64}$/i.test(hex)) return null;
+  const digest = Buffer.from(hex, "hex");
+  return timingSafeEqual(digest, sha256(TOKEN)) ? null : digest;
+})();
 const WORKER_STALE_SECONDS = Number(process.env.WORKER_STALE_SECONDS || 90);
 const V2_ENABLED = process.env.SEOS_V2_ENABLED !== "0";
 
@@ -56,7 +62,8 @@ function unauthorized(res) {
 
 /** "owner" only for the owner token; every other caller (worker/agent token, open mode) is "agent". */
 function principalOf(req) {
-  return OWNER_TOKEN && req.headers.authorization === `Bearer ${OWNER_TOKEN}` ? "owner" : "agent";
+  const token = /^Bearer (.+)$/.exec(req.headers.authorization || "")?.[1];
+  return OWNER_TOKEN_HASH && token && timingSafeEqual(sha256(token), OWNER_TOKEN_HASH) ? "owner" : "agent";
 }
 
 function authorize(req) {
