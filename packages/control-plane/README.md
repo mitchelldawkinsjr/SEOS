@@ -45,6 +45,8 @@ Send `Authorization: Bearer $CONTROL_PLANE_TOKEN` on all `/v1/*` routes. `/healt
 ## See also
 
 - [Local-First Runtime](../../docs/02-architecture/LOCAL_FIRST_RUNTIME.md)
+- [WS1 waiting feed wiring](src/ws1-server/WIRING.md)
+- [WS2 scope-gap card wiring](src/ws2-scope/WIRING.md)
 - [M1 pause wiring](src/ws1-pause/WIRING.md)
-- [M1 Pause / Restore wiring map](../../docs/M1-WIRING.md)
+- [M1 wiring map](../../docs/M1-WIRING.md)
 - [WS2 Restore integration](../console/src/ws2-restore/INTEGRATION.md)

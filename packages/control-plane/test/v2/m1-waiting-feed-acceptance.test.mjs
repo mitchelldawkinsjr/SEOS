@@ -13,9 +13,9 @@
  * audited with a reason; a lock held by another stream is shown, not silently
  * refused.
  *
- * The acceptance tests are skipped until WS1/WS2 implement the routes; the
- * oracle self-check runs today so a broken fixture helper cannot make the
- * skipped assertions vacuous.
+ * The acceptance tests run against the real router with the WS1/WS2 wiring
+ * installed on the v2 store; the oracle self-checks run too so a broken fixture
+ * helper cannot make the AC-001 assertions vacuous.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -39,7 +39,7 @@ import {
 } from "./fixtures/m1-waiting.mjs";
 
 // Runs today: proves the feed oracle fails on missing fields, wrong reasons and
-// duplicates, so the skipped AC-001 assertions cannot pass vacuously.
+// duplicates, so the AC-001 assertions cannot pass vacuously.
 test("AC-001 checks: the feed oracle rejects an unknown reason, missing age/action and duplicate rows", () => {
   const now = new Date();
   const parkedAt = new Date(now.getTime() - 60_000).toISOString();
@@ -119,7 +119,7 @@ for (const [label, mutation] of [
   });
 }
 
-test.skip(
+test(
   "AC-001: the feed lists every waiting_human stream and unapproved plan exactly once with its park reason, age and action",
   async (t) => {
     const w = await createWaitingFixture(t);
@@ -227,7 +227,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: the feed matches workstream states for every combination of unapproved plans and parked streams (property)",
   async (t) => {
     // Exhaustive property over all four subsets of two streams, each present or
@@ -361,7 +361,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: a scope-gap card lists the requested paths and Widen and resume widens, resumes, and audits the reason",
   async (t) => {
     const w = await createWaitingFixture(t);
@@ -441,7 +441,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: a review scope-gap card lists paths named by the review and widens with an audited reason before the fix round",
   async (t) => {
     const w = await createWaitingFixture(t);
@@ -500,7 +500,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: a requested file held by another stream is named on the card, refused with nothing changed, then shared before widening",
   async (t) => {
     const w = await createWaitingFixture(t);
@@ -634,7 +634,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: sharing a held path is refused when the holder starts running between the card and the action",
   async (t) => {
     const w = await createWaitingFixture(t);
@@ -686,7 +686,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: scope decisions are owner-only, tenant-scoped, retry-safe and reject stale or invalid cards",
   async (t) => {
     const w = await createWaitingFixture(t);
@@ -848,7 +848,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: a scope-gap card lists exactly the requested paths not already covered for every generated case (property)",
   async (t) => {
     const w = await createWaitingFixture(t);

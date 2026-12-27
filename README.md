@@ -156,7 +156,7 @@ npm run validate
 npm test
 ```
 
-M1 (Pause / Restore) wiring map: [docs/M1-WIRING.md](docs/M1-WIRING.md).
+M1 wiring map (waiting feed, scope-gap card, Pause / Restore): [docs/M1-WIRING.md](docs/M1-WIRING.md).
 
 ## Learn more
 
