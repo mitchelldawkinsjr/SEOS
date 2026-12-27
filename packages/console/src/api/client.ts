@@ -24,6 +24,7 @@ import {
   normalizeWorkstreams,
   unwrapEpic,
 } from "./normalize";
+import { EPICS_SUMMARY_PATH } from "../ws1-rename/index.js";
 
 type RuntimeConfig = {
   apiUrl?: string;
@@ -393,7 +394,7 @@ export const api = {
       body: JSON.stringify({ enabled, actor: "owner" }),
     }),
   getEpicsOverview: async () => {
-    const res = await request<unknown>("/v1/portfolio");
+    const res = await request<unknown>(EPICS_SUMMARY_PATH);
     return { data: normalizeEpicsOverview(res.data) as EpicsOverview, fetchedAt: res.fetchedAt };
   },
   getEpics: async () => {

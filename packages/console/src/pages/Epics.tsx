@@ -6,6 +6,7 @@ import { MoneyCell } from "../components/MoneyCell";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
 import type { EpicSummary } from "../api/types";
+import { EPICS_SUMMARY_PATH } from "../ws1-rename/index.js";
 
 export function EpicsPage() {
   const { state, reload } = useResource(() => api.getEpicsOverview(), []);
@@ -50,7 +51,7 @@ export function EpicsPage() {
           <span className="slash" aria-hidden="true">
             /
           </span>
-          <span className="path">/v1/portfolio</span>
+          <span className="path">{EPICS_SUMMARY_PATH}</span>
         </p>
         <h1>Epics</h1>
         <p>Managed epics across connected repositories.</p>

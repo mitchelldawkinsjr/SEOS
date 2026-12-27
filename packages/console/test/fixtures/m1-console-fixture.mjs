@@ -848,6 +848,9 @@ export function buildConsoleFixture({
         body: { ...clone(events), events: clone(rows) },
       };
     }
+    if (path === "/v1/epics-summary") {
+      return { status: 200, body: clone(responses["/v1/portfolio"]) };
+    }
     if (path === "/v1/epics" || path === "/v1/portfolio") {
       return { status: 200, body: clone(responses[path]) };
     }

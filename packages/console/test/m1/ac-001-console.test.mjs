@@ -11,7 +11,7 @@ function visibleText(html) {
     .trim();
 }
 
-test.skip(
+test(
   "AC-001: the console Epics page renders at /epics with Epics navigation and no Portfolio copy",
   async () => {
     const app = await loadConsoleApp();
@@ -49,7 +49,7 @@ test.skip(
   },
 );
 
-test.skip(
+test(
   "AC-001: /portfolio redirects to /epics and /epics renders the Epics page",
   async () => {
     const app = await loadConsoleApp();
