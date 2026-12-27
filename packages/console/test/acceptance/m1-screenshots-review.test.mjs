@@ -14,7 +14,7 @@
  * plane running.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
@@ -261,3 +261,22 @@ test(
     );
   },
 );
+
+test("F-001: review:ui rejects an undefined provider on /economics", { skip: browserMissing }, async () => {
+  const { run, controlPlaneHits, review } = await runReviewCommandOnce({
+    prepareCopy(cwd) {
+      const file = join(cwd, "test/fixtures/m1-console-fixture.mjs");
+      const fixture = readFileSync(file, "utf8");
+      const invalid = fixture.replace(
+        /(modelId: "opencode\/deepseek-v4.1-flash",\s*provider: )"OpenCode Go"/,
+        '$1"undefined"',
+      );
+      assert.notEqual(invalid, fixture);
+      writeFileSync(file, invalid);
+    },
+  });
+  assert.deepEqual(controlPlaneHits, []);
+  assert.equal(run.code, 1, run.stderr);
+  assert.match(run.stderr, /\/economics.*undefined/);
+  assert.ok(review.hasFindingsField, "panel failures must still produce the two-page review");
+});

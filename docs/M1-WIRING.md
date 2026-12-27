@@ -8,6 +8,7 @@ The shared repo indexes point here and to the per-stream records:
 
 - [README.md](../README.md)
 - [docs/README.md](README.md)
+- [packages/console/README.md](../packages/console/README.md)
 - [packages/control-plane/README.md](../packages/control-plane/README.md)
 - [packages/mac-worker/README.md](../packages/mac-worker/README.md)
 - [WS1 rename wiring](../packages/console/src/ws1-rename/WIRING.md)
@@ -54,25 +55,28 @@ The shared repo indexes point here and to the per-stream records:
 | Surface | Path | State | Wiring |
 |---|---|---|---|
 | Index / entry | [packages/console/src/ws1-page/index.mjs](../packages/console/src/ws1-page/index.mjs) | added | Exports `captureConsolePages`, `startFixtureConsole`, `CONSOLE_ROUTES`, `VIEWPORTS`, `DEFAULT_OUT_DIR`, `FIXTURE_TOKEN`, `PACKAGE_ROOT`. |
-| Slice | [capture.mjs](../packages/console/src/ws1-page/capture.mjs), [cli.mjs](../packages/console/src/ws1-page/cli.mjs), [README.md](../packages/console/src/ws1-page/README.md) | added | Serves the console against shared fixture data without a live control plane and captures every console route at desktop (1440px) and phone (390px) widths via `node src/ws1-page/cli.mjs`. |
-| Console router | [packages/console/src/App.tsx](../packages/console/src/App.tsx) | reused, no edit | The capture route list is checked against every page declared in `App.tsx`; **no new route (does not apply)**. |
-| Fixture | [packages/console/test/fixtures/m1-console-fixture.mjs](../packages/console/test/fixtures/m1-console-fixture.mjs) | reused, no edit | Supplies deterministic fixture responses, routes and viewports for the capture command. |
-| App config | [packages/console/package.json](../packages/console/package.json), [package.json](../package.json), [.github/workflows/ci.yml](../.github/workflows/ci.yml) | reused, no edit | Existing `review:ui` stays the one-command Playwright screenshot + review entry point; the ws1-page suite is discovered by the existing console `test/*/*.test.mjs` glob, root `npm test` and CI. **No new script (does not apply).** |
-| Migrations | [001_v2_init.sql](../packages/control-plane/migrations/001_v2_init.sql) | reused, no edit | **No new migration (does not apply):** screenshot capture is fixture-only and writes no database state. |
-| Tests | [capture-console.test.mjs](../packages/console/test/ws1-page/capture-console.test.mjs), [m1-screenshots-review.test.mjs](../packages/console/test/acceptance/m1-screenshots-review.test.mjs), [m1-harness.test.mjs](../packages/console/test/acceptance/m1-harness.test.mjs) | added / reused | Run through root `npm test` / console `npm test`; the shared AC-001 acceptance suite drives `npm run review:ui` with a sentinel control plane. |
+| Screenshot slice | [capture.mjs](../packages/console/src/ws1-page/capture.mjs), [cli.mjs](../packages/console/src/ws1-page/cli.mjs), [README.md](../packages/console/src/ws1-page/README.md) | added | The standalone command is `node src/ws1-page/cli.mjs`. Serves the console against deterministic fixture data (`test/fixtures/m1-console-fixture.mjs`) and captures every console route at desktop (1440px) and phone (390px) widths without a live control plane. |
+| Router | [packages/console/src/App.tsx](../packages/console/src/App.tsx), [packages/control-plane/src/v2/routes.mjs](../packages/control-plane/src/v2/routes.mjs) | reused, no edit | **No new console or API route (does not apply):** the capture list mirrors the existing console routes and reads the existing fixture API. |
+| Shared fixture | [m1-console-fixture.mjs](../packages/console/test/fixtures/m1-console-fixture.mjs), [m1-review.mjs](../packages/console/test/fixtures/m1-review.mjs) | reused, no edit | Both WS1 capture and the WS2 review read the same deterministic fixture routes and viewport definitions. |
+| App config | [packages/console/scripts/review-ui.mjs](../packages/console/scripts/review-ui.mjs), [packages/console/package.json](../packages/console/package.json) | added / updated | `npm run review:ui` is the one command; it imports `captureConsolePages` from `src/ws1-page/index.mjs` and `runTwoPageReview` from `src/ws2-review/index.mjs`, writing screenshots for every route plus the review report to `review/out/`. |
+| App config | [package.json](../package.json), [.github/workflows/ci.yml](../.github/workflows/ci.yml) | reused, no edit | Root `npm test` already runs `@seos/console`; CI installs Playwright Chromium before `npm test` and runs the console suite and type-check. No configuration value changes. |
+| Migrations | [001_v2_init.sql](../packages/control-plane/migrations/001_v2_init.sql) | reused, no edit | **No new migration (does not apply):** the console captures existing read-only API responses; no database schema change. |
+| Tests | [capture-console.test.mjs](../packages/console/test/ws1-page/capture-console.test.mjs) | added | Runs through root `npm test` (console workspace), `packages/console` `npm test`, and CI's console test step. |
 
-## WS2 — Runtime and epic workspace review (P0)
+## WS2 — Review of Runtime and the epic workspace (P0)
+
+The WS2 — Runtime and epic workspace review uses the shared fixtures and vendored axe-core.
 
 | Surface | Path | State | Wiring |
 |---|---|---|---|
-| Index / entry | [packages/console/src/ws2-review/index.mjs](../packages/console/src/ws2-review/index.mjs), [README.md](../packages/console/src/ws2-review/README.md) | added | Exports `runTwoPageReview`, `reviewRoute`, `reviewLoadedPage`, checklist/axe/report helpers and the fixture/server helpers. |
-| Slice | [review.mjs](../packages/console/src/ws2-review/review.mjs), [checks.mjs](../packages/console/src/ws2-review/checks.mjs), [axe.mjs](../packages/console/src/ws2-review/axe.mjs), [snapshot.mjs](../packages/console/src/ws2-review/snapshot.mjs), [report.mjs](../packages/console/src/ws2-review/report.mjs), [constants.mjs](../packages/console/src/ws2-review/constants.mjs), [fixture.mjs](../packages/console/src/ws2-review/fixture.mjs), [server.mjs](../packages/console/src/ws2-review/server.mjs), [cli.mjs](../packages/console/src/ws2-review/cli.mjs), [vendor/axe.min.js](../packages/console/src/ws2-review/vendor/axe.min.js) | added | Deterministic checklist plus real axe-core 4.11.4 review of Runtime and epic workspace at desktop and phone sizes; vendored axe needs no shared dependency change. |
-| One-command e2e | [packages/console/e2e/panels.review.spec.mjs](../packages/console/e2e/panels.review.spec.mjs) | updated | Existing `npm run review:ui` Playwright spec calls `runTwoPageReview` and captures the remaining routes; keeps the existing `review:ui` script binding unchanged. |
-| Console router | [packages/console/src/App.tsx](../packages/console/src/App.tsx) | reused, no edit | Reviews the existing `/runtime` and `/epics/:id` routes; **no new route (does not apply)**. |
-| Fixture | [packages/console/test/fixtures/m1-console-fixture.mjs](../packages/console/test/fixtures/m1-console-fixture.mjs) | reused, no edit | Supplies the shared fixture pages and response bodies the review intercepts. |
-| App config | [packages/console/package.json](../packages/console/package.json), [package.json](../package.json), [.github/workflows/ci.yml](../.github/workflows/ci.yml) | reused, no edit | Existing `review:ui` script and console test glob cover the review suites; root `npm test` and CI run the console suite and type-check. |
-| Migrations | [001_v2_init.sql](../packages/control-plane/migrations/001_v2_init.sql) | reused, no edit | **No new migration (does not apply):** the review is fixture-only and does not touch the database. |
-| Tests | [review.integration.test.mjs](../packages/console/test/ws2-review/review.integration.test.mjs), [checks.test.mjs](../packages/console/test/ws2-review/checks.test.mjs), [readiness.test.mjs](../packages/console/test/ws2-review/readiness.test.mjs), [m1-screenshots-review.test.mjs](../packages/console/test/acceptance/m1-screenshots-review.test.mjs) | added / reused | Run through root `npm test` / console `npm test` and CI; browser tests skip only outside GitHub when Chromium is not installed. |
+| Index / entry | [packages/console/src/ws2-review/index.mjs](../packages/console/src/ws2-review/index.mjs) | added | Exports `runTwoPageReview`, `reviewRoute`, `reviewLoadedPage`, `evaluateSnapshot`, `runAxe`, `buildReviewReport`, `startConsoleServer` and the review fixtures. |
+| Review slice | [review.mjs](../packages/console/src/ws2-review/review.mjs), [checks.mjs](../packages/console/src/ws2-review/checks.mjs), [constants.mjs](../packages/console/src/ws2-review/constants.mjs), [axe.mjs](../packages/console/src/ws2-review/axe.mjs), [snapshot.mjs](../packages/console/src/ws2-review/snapshot.mjs), [report.mjs](../packages/console/src/ws2-review/report.mjs), [fixture.mjs](../packages/console/src/ws2-review/fixture.mjs), [server.mjs](../packages/console/src/ws2-review/server.mjs), [cli.mjs](../packages/console/src/ws2-review/cli.mjs), [README.md](../packages/console/src/ws2-review/README.md), [vendor/axe.min.js](../packages/console/src/ws2-review/vendor/axe.min.js) | added | Reviews Runtime and the epic workspace at desktop and phone sizes against DESIGN.md and [review/CHECKLIST.md](../packages/console/review/CHECKLIST.md), with findings recorded by page/size/severity and axe-core 4.11.4 violations listed by rule. |
+| Router | [packages/console/src/App.tsx](../packages/console/src/App.tsx), [packages/control-plane/src/v2/routes.mjs](../packages/control-plane/src/v2/routes.mjs) | reused, no edit | **No new route (does not apply):** the review visits the existing `/runtime` and `/epics/:id` routes through an intercepted fixture API, never a live control plane. |
+| App config | [packages/console/scripts/review-ui.mjs](../packages/console/scripts/review-ui.mjs), [packages/console/package.json](../packages/console/package.json) | added / updated | `npm run review:ui` uses fixture servers for capture and review and runs `runTwoPageReview`, writing `review/out/ws2-review.json` and `review/out/ws2-review.md` from the same command as the screenshots. |
+| App config | [packages/console/e2e/panels.review.spec.mjs](../packages/console/e2e/panels.review.spec.mjs), [packages/console/playwright.config.mjs](../packages/console/playwright.config.mjs), [.github/workflows/ci.yml](../.github/workflows/ci.yml) | updated / reused | The command and spec share [panel checks](../packages/console/src/ws1-page/panel-checks.mjs) for all other routes at both sizes. The command exits nonzero on failures after writing both reports. The Playwright spec remains available for `npm run test:e2e`; CI keeps its existing fixture browser setup and runs the acceptance suite via `npm test`. |
+| Migrations | [001_v2_init.sql](../packages/control-plane/migrations/001_v2_init.sql) | reused, no edit | **No new migration (does not apply):** the review is read-only and stores no database rows. |
+| Tests | [checks.test.mjs](../packages/console/test/ws2-review/checks.test.mjs), [readiness.test.mjs](../packages/console/test/ws2-review/readiness.test.mjs), [review.integration.test.mjs](../packages/console/test/ws2-review/review.integration.test.mjs), [m1-screenshots-review.test.mjs](../packages/console/test/acceptance/m1-screenshots-review.test.mjs), [m1-harness.test.mjs](../packages/console/test/acceptance/m1-harness.test.mjs) | added / reused | Run through root `npm test` (console workspace), `packages/console` `npm test`, and CI's console test step; `m1-screenshots-review.test.mjs` runs `npm run review:ui` with a sentinel control plane and checks rejection of an invalid Economics provider. |
+
 
 ## WS1 — Waiting feed (server, P0)
 
@@ -135,18 +139,20 @@ The shared repo indexes point here and to the per-stream records:
 ## Surfaces that do not apply
 
 - **New migrations:** none of the M1 streams adds a migration file; existing migrations are reused unchanged.
-- **New console route beyond the approved rename:** the Epics milestone registers `/epics` and the `/portfolio` redirect and keeps `/epics/:id`; the one-row list, waiting feed, screenshot capture and two-page review reuse existing routes, and Restore lives on the existing epic workspace.
-- **New API route beyond the approved alias:** `/v1/epics-summary` is added with `/v1/portfolio` kept as an equal alias; the one-row list, waiting feed, scope card, scope sharing and Restore reuse existing routes and client methods with existing bindings kept.
-- **New workspace package, test script or CI job:** no new package or workflow job; M1 is wired into the existing root `npm test`, root `npm run test:v2`, console `test/*/*.test.mjs`, console `review:ui`, and CI steps.
-- **New mac-worker test glob:** the worker is only changed for Pause; its package test already covers nested test folders.
+- **New console route:** the waiting feed lives on the existing `/needs-you` page, Restore is mounted on the existing epic workspace route, and screenshots/review read the existing console routes (`/`, `/runtime`, `/epics`, `/epics/:id`, `/economics`, `/context`, `/inbox`, `/needs-you`, `/integrations/plane`, `/settings`); the Epics rename keeps `/portfolio` only as a redirect to `/epics`.
+- **New API route or client binding:** the waiting feed, scope card, scope sharing, Restore and screenshot fixture reads reuse existing routes and client methods; the Epics rename adds `/v1/epics-summary` as the canonical summary path while keeping `/v1/portfolio` as an equal alias. Existing bindings and configuration values stay as they are.
+- **New workspace package or CI job:** no new package or workflow job; M1 is wired into the existing `npm test`, `npm run test:v2`, and console CI steps (CI installs Playwright Chromium for the fixture browser suites).
+- **New mac-worker test glob:** the worker is not changed for the waiting feed, scope-gap card, screenshots or console review; its package test already covers nested test folders.
 - **New public Restore API client method:** RestoreButton uses its own controller request path; existing API bindings are kept as-is.
+- **New database migration:** the screenshot/review and Epics rename/rows streams are console/fixture changes or response aliases over existing tables, so no schema change applies.
 - **New dependency for accessibility review:** axe-core 4.11.4 is vendored inside the review slice, so `package.json` dependencies stay unchanged.
 
 ## Verification entry points
 
 ```bash
-npm test                         # root gate: validate, node suites (including ws1-pause, ws1-server, ws2-scope), console workspace (rename, one-row, screenshots, review, m1)
+npm test                         # root gate: validate, node suites (including ws1-pause, ws1-server, ws2-scope, m1-wiring), console workspace (ws1-page, ws2-review, ws1-rename, ws2-one, acceptance)
 npm run test:v2                  # v2 contract/control-plane suites including ws1-pause, ws1-server and ws2-scope
+npm run review:ui --workspace=@seos/console  # one command: every-route screenshots + Runtime/epic-workspace review -> review/out/
 cd packages/control-plane && npm test
 cd packages/console && npm test
 cd packages/console && npm run review:ui

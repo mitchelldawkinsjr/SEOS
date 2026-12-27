@@ -15,9 +15,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
+import { checkPanel, watchPanelErrors } from "./panel-checks.mjs";
 import { createServer as createViteServer } from "vite";
 import {
   CONSOLE_ROUTES,
+  REVIEW_PAGES,
   VIEWPORTS,
   buildConsoleFixture,
   createFixtureServer,
@@ -90,7 +92,8 @@ export async function startFixtureConsole({ rootDir = PACKAGE_ROOT, fixture } = 
     vite = await createViteServer({
       root: rootDir,
       configFile: join(rootDir, "vite.config.ts"),
-      cacheDir,
+      // The React plugin only skips Babel on paths with a node_modules segment.
+      cacheDir: join(cacheDir, "node_modules"),
       logLevel: "silent",
       server: {
         host: "127.0.0.1",
@@ -268,6 +271,7 @@ export async function captureConsolePages({
   outDir = DEFAULT_OUT_DIR,
   rootDir = PACKAGE_ROOT,
   fixture,
+  panelFailures,
   routes = CONSOLE_ROUTES,
   viewports = VIEWPORTS,
 } = {}) {
@@ -300,12 +304,18 @@ export async function captureConsolePages({
         await context.route("**/*", (route) => {
           const requestUrl = new URL(route.request().url());
           if (requestUrl.origin === runtime.baseUrl) return route.continue();
+          // An aborted stylesheet logs a console error, which the panel checks would blame on the page.
+          if (requestUrl.hostname === "fonts.googleapis.com") {
+            return route.fulfill({ status: 200, contentType: "text/css", body: "" });
+          }
           return route.abort();
         });
 
         for (const route of routes) {
           const page = await context.newPage();
           try {
+            const check = panelFailures && !REVIEW_PAGES.includes(route.name);
+            const errors = check && watchPanelErrors(page);
             const shot = await captureRoute(page, {
               baseUrl: runtime.baseUrl,
               route,
@@ -313,6 +323,13 @@ export async function captureConsolePages({
               outDir: resolvedOutDir,
             });
             screenshots.push(shot);
+            if (check) {
+              try {
+                await checkPanel(page, errors);
+              } catch (error) {
+                panelFailures.push(`${route.path} (${viewport.name}): ${error.message}`);
+              }
+            }
           } finally {
             await page.close().catch(() => {});
           }
