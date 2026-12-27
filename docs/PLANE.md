@@ -47,6 +47,20 @@ Exit codes: `0` ok/no changes · `1` some items failed (rerun is safe) · `2` co
 - Module membership: GitHub-imported items join/leave modules with their milestone; items you add to a module in Plane stay.
 - Parents: set from GitHub sub-issues. A parent in another repo is reported, not linked. Parents set only in Plane are kept.
 
+## SEOS epics → Plane
+
+`POST /v1/integrations/plane/epics/sync` with `{ "repo": "owner/name" }` writes that repo's SEOS epics to Plane,
+one work item per epic and never one per workstream. Identity is `(external_source=seos, external_id=<epic id>)`;
+the project is identified by the repo and the only managed label is named exactly `waiting`.
+
+- Waiting label: applied iff the epic's plan is `awaiting_approval` or any workstream is `waiting_human`; removed
+  again on plan approval or stream resume.
+- Ownership: SEOS owns the title, state, waiting label and initial description. Plane owns priority/other labels
+  and description edits after create. Editing a SEOS-owned field in Plane is repaired on the next sync and never
+  copied back into SEOS.
+- Reruns are idempotent (no writes when nothing changed); a run uses the same durable per-repo lock and redacted
+  run ledger as the GitHub import. If one item fails, the others continue and the retry fills only what is missing.
+
 ## Local-only repos
 
 `.seos/plane.json` (commit it; `project_id` is generated once by `local init` and must never change):

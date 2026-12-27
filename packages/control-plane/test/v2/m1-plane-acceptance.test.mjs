@@ -69,7 +69,7 @@ test("AC-001 checks: a waiting label with another name, or on the wrong epics, f
   assert.throws(() => assertWaitingLabels(syncedPlane(), EPICS.slice(0, 3)), assert.AssertionError);
 });
 
-test.skip(
+test(
   "AC-001: one repo's epics appear in Plane once each with the waiting label",
   async (t) => {
     const h = await createPlaneHarness(t);
@@ -139,7 +139,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: editing a SEOS-owned field in Plane is corrected on sync and never copied back",
   async (t) => {
     const h = await createPlaneHarness(t);
@@ -205,7 +205,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: waiting label follows owner-waiting across plan approval, pause and resume",
   async (t) => {
     const h = await createPlaneHarness(t);
@@ -265,7 +265,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: waiting label is applied iff the epic has a plan awaiting approval or a stream waiting_human",
   async (t) => {
     // Exhaustive property over the reachable owner-waiting inputs:
@@ -318,7 +318,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: a partial sync leaves no duplicates and a retry fills the missing epic exactly once",
   async (t) => {
     const h = await createPlaneHarness(t);
@@ -364,7 +364,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: concurrent sync retries for one repo keep the durable lock and never duplicate epics",
   async (t) => {
     const h = await createPlaneHarness(t);
@@ -404,7 +404,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: epic sync requires the control-plane token and unauthorized calls never touch Plane",
   async (t) => {
     const fake = createFakePlane();
@@ -479,7 +479,7 @@ test.skip(
   }
 );
 
-test.skip(
+test(
   "AC-001: Plane and GitHub secrets never appear in logs, API responses or the run ledger",
   async (t) => {
     const fake = createFakePlane();

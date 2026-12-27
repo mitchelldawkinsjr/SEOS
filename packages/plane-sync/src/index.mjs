@@ -4,3 +4,4 @@ export { importRepo, githubSpec, withRepoLock, deriveIdentifier, stateGroupFor, 
 export { reconcile } from "./reconcile.mjs";
 export { githubRemote, readManifest, validateManifest, initManifest, localSpec, LOCAL_SOURCE } from "./local.mjs";
 export { runPlaneCli, redactor } from "./cli.mjs";
+export { EPIC_SOURCE, WAITING_LABEL, epicIsWaiting, epicStateGroup, describeEpic, epicSpec, syncEpics } from "./epics.mjs";
