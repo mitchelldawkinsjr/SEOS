@@ -15,9 +15,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
+import { checkPanel, watchPanelErrors } from "./panel-checks.mjs";
 import { createServer as createViteServer } from "vite";
 import {
   CONSOLE_ROUTES,
+  REVIEW_PAGES,
   VIEWPORTS,
   buildConsoleFixture,
   createFixtureServer,
@@ -268,6 +270,7 @@ export async function captureConsolePages({
   outDir = DEFAULT_OUT_DIR,
   rootDir = PACKAGE_ROOT,
   fixture,
+  panelFailures,
   routes = CONSOLE_ROUTES,
   viewports = VIEWPORTS,
 } = {}) {
@@ -306,6 +309,8 @@ export async function captureConsolePages({
         for (const route of routes) {
           const page = await context.newPage();
           try {
+            const check = panelFailures && !REVIEW_PAGES.includes(route.name);
+            const errors = check && watchPanelErrors(page);
             const shot = await captureRoute(page, {
               baseUrl: runtime.baseUrl,
               route,
@@ -313,6 +318,13 @@ export async function captureConsolePages({
               outDir: resolvedOutDir,
             });
             screenshots.push(shot);
+            if (check) {
+              try {
+                await checkPanel(page, errors);
+              } catch (error) {
+                panelFailures.push(`${route.path} (${viewport.name}): ${error.message}`);
+              }
+            }
           } finally {
             await page.close().catch(() => {});
           }

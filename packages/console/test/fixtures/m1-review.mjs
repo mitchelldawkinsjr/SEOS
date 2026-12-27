@@ -273,6 +273,7 @@ export async function runReviewCommandOnce({
   timeoutMs = 180_000,
   env = {},
   source = CONSOLE_DIR,
+  prepareCopy,
   startSentinel = startControlPlaneSentinel,
 } = {}) {
   assertOneCommandWired(source);
@@ -288,6 +289,7 @@ export async function runReviewCommandOnce({
           && !/^review\/.*\.json$/i.test(path);
       },
     });
+    await prepareCopy?.(cwd);
     for (const modules of [join(source, "node_modules"), join(source, "../../node_modules")]) {
       // Vite leaves a cache-only node_modules in the console; link the folder that holds Playwright.
       if (existsSync(join(modules, "@playwright/test"))) {

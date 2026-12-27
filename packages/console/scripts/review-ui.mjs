@@ -65,7 +65,8 @@ async function main() {
   const outDir = options.outDir;
   await mkdir(outDir, { recursive: true });
 
-  const capture = await captureConsolePages({ outDir });
+  const panelFailures = [];
+  const capture = await captureConsolePages({ outDir, panelFailures });
   const routeCount = new Set(capture.screenshots.map((shot) => shot.route)).size;
   const viewportCount = new Set(capture.screenshots.map((shot) => shot.viewport)).size;
 
@@ -94,6 +95,11 @@ async function main() {
       `${report.summary.axeViolations} axe-core violation(s) across ` +
       `${report.summary.pagesReviewed} page/size pair(s) -> ${join(outDir, "ws2-review.json")}`,
   );
+
+  if (panelFailures.length) {
+    console.error(panelFailures.join("\n"));
+    process.exitCode = 1;
+  }
 }
 
 main().catch((error) => {
