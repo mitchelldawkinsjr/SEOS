@@ -195,11 +195,14 @@ test("WS1 HTTP: authenticated feed and scope card actions work over the real rou
   assert.equal(pausedB.reason, "paused");
 
   const audits = readAuditLog(store);
-  const decisionAudits = audits.filter((r) => r.action === "workstream.scope_decision");
+  const decisionAudits = audits.filter((r) => r.action === "workstream.scope_widen");
   assert.equal(decisionAudits.length, 1);
   assert.equal(decisionAudits[0].actor, "owner");
   assert.equal(decisionAudits[0].details.workstreamId, A.id);
   assert.equal(decisionAudits[0].details.reason, reason);
   assert.deepEqual(decisionAudits[0].details.added, ["lib/free.ts"]);
-  assert.equal(audits.filter((r) => r.action === "workstream.scope_share").length, 1);
+  const shareAudits = audits.filter((r) => r.action === "workstream.scope_transfer");
+  assert.equal(shareAudits.length, 1);
+  assert.equal(shareAudits[0].actor, "owner");
+  assert.equal(shareAudits[0].details.reason, "Share lib/types.ts with A");
 });

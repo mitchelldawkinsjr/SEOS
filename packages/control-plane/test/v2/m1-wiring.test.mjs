@@ -46,6 +46,26 @@ function scriptCovers(script, relativeFile) {
 const WIRING_DOC = "docs/M1-WIRING.md";
 
 const REQUIRED_PATHS = [
+  "packages/control-plane/src/ws1-server/index.mjs",
+  "packages/control-plane/src/ws1-server/feed.mjs",
+  "packages/control-plane/src/ws1-server/scope.mjs",
+  "packages/control-plane/src/ws1-server/store.mjs",
+  "packages/control-plane/src/ws1-server/WIRING.md",
+  "packages/control-plane/src/ws2-scope/index.mjs",
+  "packages/control-plane/src/ws2-scope/store.mjs",
+  "packages/control-plane/src/ws2-scope/WIRING.md",
+  "packages/control-plane/src/v2/routes.mjs",
+  "packages/console/src/pages/NeedsYou.tsx",
+  "packages/console/src/components/ScopeEditor.tsx",
+  "packages/console/src/api/client.ts",
+  "packages/console/src/App.tsx",
+  "packages/control-plane/test/ws1-server/installed-store.test.mjs",
+  "packages/control-plane/test/ws1-server/waiting-http.test.mjs",
+  "packages/control-plane/test/ws1-server/waiting-feed-acceptance.test.mjs",
+  "packages/control-plane/test/ws2-scope/scope-card-store.test.mjs",
+  "packages/control-plane/test/ws2-scope/scope-card-acceptance.test.mjs",
+  "packages/control-plane/test/ws2-scope/fixtures.mjs",
+  "packages/control-plane/test/v2/m1-waiting-feed-acceptance.test.mjs",
   "packages/control-plane/src/ws1-pause/index.mjs",
   "packages/control-plane/src/ws1-pause/store.mjs",
   "packages/control-plane/src/ws1-pause/worker.mjs",
@@ -92,6 +112,8 @@ test("M1 wiring record lists both streams and every relative link resolves", () 
   for (const path of REQUIRED_PATHS) {
     assert.ok(doc.includes(path), `wiring record is missing ${path}`);
   }
+  assert.match(doc, /WS1 — Waiting feed/);
+  assert.match(doc, /WS2 — Scope-gap card/);
   assert.match(doc, /WS1 — Pause/);
   assert.match(doc, /WS2 — Restore/);
   assert.match(doc, /Surfaces that do not apply/);
@@ -101,6 +123,8 @@ test("shared indexes link the M1 wiring docs and those links resolve", () => {
   const indexLinks = [
     { file: "README.md", target: "docs/M1-WIRING.md" },
     { file: "docs/README.md", target: "M1-WIRING.md" },
+    { file: "packages/control-plane/README.md", target: "src/ws1-server/WIRING.md" },
+    { file: "packages/control-plane/README.md", target: "src/ws2-scope/WIRING.md" },
     { file: "packages/control-plane/README.md", target: "src/ws1-pause/WIRING.md" },
     { file: "packages/control-plane/README.md", target: "../../docs/M1-WIRING.md" },
     { file: "packages/control-plane/README.md", target: "../console/src/ws2-restore/INTEGRATION.md" },
@@ -126,16 +150,26 @@ test("M1 suites run through the existing root, package, and CI entry points", ()
     "packages/control-plane/test/ws1-pause/pause-store.test.mjs",
     "packages/control-plane/test/ws1-pause/pause-e2e.test.mjs",
     "packages/control-plane/test/ws1-pause/stop-launch.test.mjs",
+    "packages/control-plane/test/ws1-server/installed-store.test.mjs",
+    "packages/control-plane/test/ws1-server/waiting-http.test.mjs",
+    "packages/control-plane/test/ws1-server/waiting-feed-acceptance.test.mjs",
+    "packages/control-plane/test/ws2-scope/scope-card-store.test.mjs",
+    "packages/control-plane/test/ws2-scope/scope-card-acceptance.test.mjs",
   ]) {
     assert.ok(scriptCovers(rootScripts.test, ws1Test), `root test misses ${ws1Test}`);
     assert.ok(scriptCovers(rootScripts["test:v2"], ws1Test), `root test:v2 misses ${ws1Test}`);
   }
-  for (const ws1Test of [
+  for (const localTest of [
     "test/ws1-pause/pause-store.test.mjs",
     "test/ws1-pause/pause-e2e.test.mjs",
     "test/ws1-pause/stop-launch.test.mjs",
+    "test/ws1-server/installed-store.test.mjs",
+    "test/ws1-server/waiting-http.test.mjs",
+    "test/ws1-server/waiting-feed-acceptance.test.mjs",
+    "test/ws2-scope/scope-card-store.test.mjs",
+    "test/ws2-scope/scope-card-acceptance.test.mjs",
   ]) {
-    assert.ok(scriptCovers(controlPlaneScripts.test, ws1Test), `control-plane test misses ${ws1Test}`);
+    assert.ok(scriptCovers(controlPlaneScripts.test, localTest), `control-plane test misses ${localTest}`);
   }
 
   assert.match(
@@ -163,6 +197,24 @@ test("M1 suites run through the existing root, package, and CI entry points", ()
 
   const screenshotsTest = read("packages/console/test/acceptance/m1-screenshots-review.test.mjs");
   assert.doesNotMatch(screenshotsTest, /test\.skip\s*\(/, "M1 console acceptance tests are still skipped");
+
+  const waitingAcceptance = read("packages/control-plane/test/v2/m1-waiting-feed-acceptance.test.mjs");
+  assert.doesNotMatch(
+    waitingAcceptance,
+    /test\.skip\s*\(/,
+    "M1 waiting-feed and scope-card acceptance tests are still skipped",
+  );
+});
+
+test("M1 router mounts the waiting feed and scope-gap card support on the v2 store", () => {
+  const routes = read("packages/control-plane/src/v2/routes.mjs");
+  assert.match(routes, /import \{ installWaitingSupport \} from "\.\.\/ws1-server\/index\.mjs"/);
+  assert.match(routes, /import \{ installScopeCardSupport \} from "\.\.\/ws2-scope\/index\.mjs"/);
+  assert.match(
+    routes,
+    /installScopeCardSupport\(\s*installWaitingSupport\(installPauseSupport\(createV2Store\(dbPath\)\)\)\s*\)/,
+    "the router must compose scope-card support over waiting-feed and pause support",
+  );
 });
 
 test("M1 reuses existing migrations and preserves existing config bindings", () => {
@@ -176,7 +228,7 @@ test("M1 reuses existing migrations and preserves existing config bindings", () 
     assert.ok(files.includes(used), `reused migration missing: ${used}`);
   }
   assert.deepEqual(
-    files.filter((file) => /pause|restore|m1/i.test(file)),
+    files.filter((file) => /pause|restore|m1|waiting|scope|feed/i.test(file)),
     [],
     "M1 must not add a migration file",
   );
