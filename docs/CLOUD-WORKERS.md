@@ -7,7 +7,7 @@ Cloud agents (Claude Code on the web, Cursor cloud agents, and any agent that ca
 A cloud worker is a fixer first. Each claim goes in this order:
 
 1. **A queued fix round.** Streams that came back from review (`changes_requested`) go first, the one with the most rejected reviews ahead of the rest, then streams whose earlier launches failed.
-2. **A parked stream it can unstick**, when rescues are on (below). Streams with the most rejected review rounds go first. The fix launch the scheduler then queues is held for that cloud worker for `SEOS_V2_CLOUD_RESCUE_HOLD_S` (default 600 seconds).
+2. **A parked stream it can unstick**, when rescues are on (below) and a scheduler slot is free. Streams with the most rejected review rounds go first. The fix launch the scheduler then queues is held for that cloud worker for `SEOS_V2_CLOUD_RESCUE_HOLD_S` (default 600 seconds). Until it claims that launch, the worker rescues nothing else: claiming again answers `rescued` with `pending: true`. A rescue that is still waiting for its launch counts as a busy slot for every cloud worker.
 3. **New work**, only when there is nothing to fix.
 
 Cloud workers never take reviewer launches, so a second, attached worker still reviews every change. They respect the same stream cap: the scheduler queues launches, cloud workers only claim them.
@@ -46,7 +46,7 @@ SEOS_V2_CLOUD_HARD_MAX_S=7200  # longest one claim may run
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `POST /v1/workers/v2/cloud/claim` | `agent` (`claude-code`, `codex`, `cursor`, `other`), `session`, `repos`, optional `branchPrefix` (`claude/`) | `launch`, `brief`, `heartbeatEverySeconds`; or `launch: null` with `rescued` or `retryAfterSeconds` |
+| `POST /v1/workers/v2/cloud/claim` | `agent` (`claude-code`, `codex`, `cursor`, `other`), `session`, `repos`, optional `branchPrefix` (`claude/`) | `launch` (with `prRef` and, for a fix round, `reviewFindings`), `brief`, `heartbeatEverySeconds`; or `launch: null` with `rescued` (`pending: true` while its launch is not queued yet) or `retryAfterSeconds` |
 | `POST /v1/workers/v2/cloud/heartbeat` | `workerId`, `launchId`, optional `note` | `held` (false: stop, push nothing) |
 | `POST /v1/workers/v2/cloud/launches/:id/complete` | `workerId` and one of: `branch` (the plane opens the draft PR), `prRef` (must carry `seos:workstream:<id>`), `scopeGap`, or `ok: false` with `code` and `message`; optional `summary`, `model`, `improvement` | the launch result |
 

@@ -264,6 +264,10 @@ test("a stream at its review repair limit gets one steward fix round for the clo
   const fix = claimCloudLaunch(store, claimBody());
   assert.equal(fix.launch.reviewRounds, 2);
   assert.match(fix.brief, /after 2 rejected reviews/);
+  // The claim carries the open findings and the PR, not only the task text.
+  assert.deepEqual(fix.launch.reviewFindings.map((f) => [f.id, f.severity, f.issue]), [["F-1", "P1", "no test"]]);
+  assert.ok(fix.launch.prRef);
+  assert.match(fix.brief, /F-1 \[P1\].*no test/);
 });
 
 test("the plain worker route refuses cloud ids", async (t) => {
@@ -281,4 +285,71 @@ test("the plain worker route refuses cloud ids", async (t) => {
   });
   assert.equal(out.status, 400);
   assert.equal(out.json.code, "use_cloud_claim");
+});
+
+const STEWARD = { SEOS_V2_STEWARD_ACTORS: "agent:cloud", SEOS_V2_CLOUD_STEWARD_ACTOR: "agent:cloud" };
+// Every stream here is key A in its own epic, so count all rescues: there must be just one.
+const rescueEvents = (store) => store.listEventsByType("progress").filter((e) => e.payload?.code === "cloud_rescue").length;
+
+test("claiming again before a rescued stream's launch arrives wakes no other parked stream (Dec 26)", (t) => {
+  const { store, epic, ready } = fixture(t, STEWARD);
+  const [first, second] = ready();
+  parkOnLaunchFailures(store, epic, first);
+  parkOnLaunchFailures(store, epic, second);
+
+  const out = claimCloudLaunch(store, claimBody());
+  const rescued = out.rescued.workstreamId === first.id ? first : second;
+  const parked = rescued === first ? second : first;
+  assert.equal(store.getWorkstream(rescued.id).state, "ready");
+
+  // The scheduler has not queued the launch yet; the agent claims again, and again.
+  for (let i = 0; i < 3; i++) {
+    const again = claimCloudLaunch(store, claimBody());
+    assert.equal(again.launch, null);
+    assert.equal(again.rescued.pending, true);
+    assert.equal(again.rescued.workstreamId, rescued.id);
+    assert.match(again.note, /nothing else was resumed/);
+  }
+  assert.equal(store.getWorkstream(parked.id).state, "waiting_human");
+  assert.equal(rescueEvents(store), 1);
+
+  // Once its launch is queued the same worker gets exactly that one.
+  queue(store, epic, rescued);
+  const got = claimCloudLaunch(store, claimBody());
+  assert.equal(got.launch.workstreamId, rescued.id);
+  assert.equal(claimCloudLaunch(store, claimBody()).launch.id, got.launch.id);
+  assert.equal(store.getWorkstream(parked.id).state, "waiting_human");
+});
+
+test("a cloud claim rescues nothing while every scheduler slot is busy", (t) => {
+  const { store, epic, ready } = fixture(t, STEWARD);
+  const [parked, busy] = ready();
+  parkOnLaunchFailures(store, epic, parked);
+  store.setSetting("maxConcurrentWorkstreams", 1, { actor: "owner" });
+  store.claimWorkstream(busy.id, { holder: "test" });
+  assert.equal(store.activeWorkstreamCount(), 1);
+
+  const out = claimCloudLaunch(store, claimBody());
+  assert.equal(out.launch, null);
+  assert.equal(out.rescued, undefined);
+  assert.equal(store.getWorkstream(parked.id).state, "waiting_human");
+  assert.equal(rescueEvents(store), 0);
+});
+
+test("a rescue waiting for its launch holds a slot, so a second cloud worker wakes nothing", (t) => {
+  const { store, epic, ready } = fixture(t, STEWARD);
+  const [one, two] = ready();
+  parkOnLaunchFailures(store, epic, one);
+  parkOnLaunchFailures(store, epic, two);
+  store.setSetting("maxConcurrentWorkstreams", 1, { actor: "owner" });
+
+  assert.ok(claimCloudLaunch(store, claimBody()).rescued);
+  const other = claimCloudLaunch(store, claimBody({ session: "s2" }));
+  assert.equal(other.rescued, undefined);
+  assert.equal(other.launch, null);
+  assert.equal(
+    [one, two].filter((ws) => store.getWorkstream(ws.id).state === "waiting_human").length,
+    1,
+    "only one parked stream was woken"
+  );
 });
