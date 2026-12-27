@@ -35,6 +35,30 @@ function snapshot(parts = {}) {
   };
 }
 
+test("WS2 checks first-glance posture and tabular figures independently of alignment", () => {
+  const input = {
+    page: "runtime",
+    size: "phone",
+    snapshot: snapshot({
+      design: { postureVisible: false },
+      tables: [{
+        panel: "Launches",
+        columns: [
+          { header: "When", missingTabularFigures: true },
+          { header: "Cost", aligns: ["right"], missingTabularFigures: false },
+        ],
+      }],
+    }),
+  };
+  const findings = evaluateSnapshot(input);
+  assert.deepEqual(findings.map(({ check, severity }) => [check, severity]), [
+    ["design-runtime-posture", "should"],
+    ["layout-tabular-figures", "nice"],
+  ]);
+  assert.match(findings[1].detail, /Launches: "When"/);
+  assert.deepEqual(evaluateSnapshot(input), findings);
+});
+
 test("WS2 checklist reports every violation with page, size, severity and a deterministic detail", () => {
   const bad = snapshot({
     layout: {

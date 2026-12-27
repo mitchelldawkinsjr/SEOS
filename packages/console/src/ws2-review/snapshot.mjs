@@ -107,12 +107,18 @@ export function collectSnapshotInPage() {
       return {
         header,
         aligns: unique(cells.map((cell) => getComputedStyle(cell).textAlign || "start")),
+        missingTabularFigures: cells.some((cell) =>
+          isVisible(cell) && /\d/.test(cell.innerText) &&
+          !getComputedStyle(cell).fontVariantNumeric.includes("tabular-nums")
+        ),
       };
     });
     return { panel: panelFor(table), headers, firstColumn, columns };
   });
 
   const viewportWidth = document.documentElement.clientWidth;
+  const mode = document.querySelector(".status-cluster .posture-chip:not(.spend)");
+  const bounds = mode?.getBoundingClientRect();
   const scrollWidth = document.documentElement.scrollWidth;
   const overflowingPanels = unique(
     [...document.querySelectorAll("main *")]
@@ -143,6 +149,9 @@ export function collectSnapshotInPage() {
     },
     design: {
       amberPills,
+      postureVisible: Boolean(isVisible(mode) && clean(mode.innerText) &&
+        bounds.top >= 0 && bounds.bottom <= window.innerHeight &&
+        bounds.left >= 0 && bounds.right <= viewportWidth),
     },
     tables,
   };

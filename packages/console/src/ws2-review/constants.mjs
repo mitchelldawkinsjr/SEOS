@@ -86,8 +86,20 @@ export const REVIEW_CHECKLIST = Object.freeze([
     severity: "blocker",
   },
   {
+    id: "design-runtime-posture",
+    title: "Runtime mode is visible without scrolling",
+    source: "CHECKLIST.md §1 First glance",
+    severity: "should",
+  },
+  {
+    id: "layout-tabular-figures",
+    title: "Numeric and timestamp cells use tabular figures",
+    source: "CHECKLIST.md §4 Layout; DESIGN.md Numbers, dates and units",
+    severity: "nice",
+  },
+  {
     id: "layout-numeric-alignment",
-    title: "Numeric table columns are right-aligned with tabular figures",
+    title: "Numeric table columns are right-aligned",
     source: "CHECKLIST.md §4 Layout; DESIGN.md Numbers, dates and units",
     severity: "nice",
   },

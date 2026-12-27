@@ -146,6 +146,15 @@ export function evaluateSnapshot({ page, size, snapshot }) {
   }
 
   // —— DESIGN.md typography / colour ——
+  if (design.postureVisible === false) {
+    push(
+      "design-runtime-posture",
+      "should",
+      "Command bar",
+      "The runtime mode is missing or outside the initial viewport.",
+      "Keep the runtime mode visible without scrolling.",
+    );
+  }
   const actionLabels = Array.isArray(controls.actionLabels) ? controls.actionLabels : [];
   const tableHeaders = Array.isArray(controls.tableHeaders) ? controls.tableHeaders : [];
   const uppercaseActions = actionLabels.filter(
@@ -202,12 +211,16 @@ export function evaluateSnapshot({ page, size, snapshot }) {
   }
 
   const numericIssues = [];
+  const figureIssues = [];
   const internalIdIssues = [];
   for (const table of tables) {
     const panel = clean(table.panel) || "Table";
     const columns = Array.isArray(table.columns) ? table.columns : [];
     for (const column of columns) {
       const header = clean(column.header);
+      if (column.missingTabularFigures && (NUMERIC_HEADER.test(header) || /^when$/i.test(header))) {
+        figureIssues.push(`${panel}: "${header}"`);
+      }
       if (!NUMERIC_HEADER.test(header)) continue;
       const aligns = unique(column.aligns || []);
       const misaligned = aligns.filter((align) => !/^(right|end)$/i.test(String(align)));
@@ -224,6 +237,15 @@ export function evaluateSnapshot({ page, size, snapshot }) {
       const header = clean((table.headers || [])[0]) || "first column";
       internalIdIssues.push(`${panel} "${header}" (${ids.slice(0, 3).join(", ")})`);
     }
+  }
+  if (figureIssues.length) {
+    push(
+      "layout-tabular-figures",
+      "nice",
+      "Tables",
+      `Numeric or timestamp cells lack tabular-nums: ${figureIssues.join("; ")}.`,
+      "Apply font-variant-numeric: tabular-nums to these cells.",
+    );
   }
   if (numericIssues.length) {
     push(
