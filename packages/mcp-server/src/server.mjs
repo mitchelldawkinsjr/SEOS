@@ -20,6 +20,7 @@ export function createMcpHandler({ tools }) {
   async function callTool(params = {}, ctx = {}) {
     const tool = byName.get(params.name);
     if (!tool) return { isError: true, content: [{ type: "text", text: `unknown tool ${params.name}` }] };
+    if (tool.allowed && !tool.allowed(ctx)) return { isError: true, content: [{ type: "text", text: tool.refusal }] };
     try {
       const args = { ...(params.arguments || {}) };
       // Name the app that signed in on every steering action, so SEOS's history can tell
@@ -60,7 +61,8 @@ export function createMcpHandler({ tools }) {
           break;
         case "tools/list":
           result = {
-            tools: tools.map(({ name, title, description, inputSchema, annotations }) => ({
+            // Some tools belong to one app's sign-in; the others don't see them.
+            tools: tools.filter((t) => !t.allowed || t.allowed(ctx)).map(({ name, title, description, inputSchema, annotations }) => ({
               name,
               title,
               description,

@@ -1,0 +1,84 @@
+# Puts a commit from main live on the SEOS server. Setup, use and way back: docs/DEPLOY-GITHUB.md.
+# This repository is public, so this log is too: the server sends back progress lines only.
+name: Deploy SEOS to the VPS
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [deploy, status, rollback]
+        default: deploy
+      commit:
+        description: Commit to deploy (empty = newest on main)
+        type: string
+        default: ""
+      wait_minutes:
+        description: How long to wait for running work to finish (0-120)
+        type: string
+        default: "30"
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: deploy-seos-vps
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # turns on pipefail, so a failed deploy isn't hidden by tee
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 160
+    environment: production
+    env:
+      ACTION: ${{ inputs.action }}
+      WAIT_MINUTES: ${{ inputs.wait_minutes }}
+    steps:
+      - name: Pick the commit and check that its tests passed
+        if: inputs.action == 'deploy'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit || github.sha }}
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo "::error::Give a commit as 7 to 40 letters and digits"; exit 1; }
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .sha)"
+          result="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=test&filter=latest" --jq '.check_runs[0].conclusion // "missing"')"
+          [ "$result" = success ] || { echo "::error::The test check on ${sha:0:7} is '$result', so it can't go live"; exit 1; }
+          echo "SHA=$sha" >>"$GITHUB_ENV"
+
+      - name: Run it on the server
+        env:
+          SSH_KEY: ${{ secrets.SEOS_DEPLOY_SSH_KEY }}
+          VPS_HOST: ${{ vars.SEOS_VPS_HOST }}
+          VPS_HOST_KEY: ${{ vars.SEOS_VPS_HOST_KEY }}
+        run: |
+          for name in SSH_KEY VPS_HOST VPS_HOST_KEY; do
+            [ -n "${!name}" ] || { echo "::error::$name is not set in the production environment. See docs/DEPLOY-GITHUB.md"; exit 1; }
+          done
+          case "$ACTION" in
+            deploy) request="deploy $SHA $WAIT_MINUTES" ;;
+            rollback) request="rollback $WAIT_MINUTES" ;;
+            status) request="status" ;;
+          esac
+          umask 077
+          key="$RUNNER_TEMP/deploy_key" hosts="$RUNNER_TEMP/deploy_hosts"
+          trap 'rm -f "$key" "$hosts"' EXIT
+          printf '%s\n' "$SSH_KEY" >"$key"
+          printf '%s %s\n' "$VPS_HOST" "$VPS_HOST_KEY" >"$hosts"
+          {
+            echo "### SEOS: $ACTION"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          code=0
+          ssh -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=20 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$hosts" \
+            "root@$VPS_HOST" "$request" | tee -a "$GITHUB_STEP_SUMMARY" || code=$?
+          echo '```' >>"$GITHUB_STEP_SUMMARY"
+          exit "$code"

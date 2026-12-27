@@ -18,7 +18,9 @@ const BRANCH_RE = /^(?!.*\.\.)(?!.*\/\/)(?!\/)[A-Za-z0-9._/-]{1,200}(?<![/.])$/;
 
 export function improvementSettings(env = process.env) {
   const repo = String(env.SEOS_V2_CLOUD_IMPROVEMENTS_REPO || "").trim();
-  const every = Number(env.SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H);
+  // docker-compose passes a missing setting as "", which Number() reads as 0: treat blank as unset.
+  const raw = String(env.SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H ?? "").trim();
+  const every = raw === "" ? NaN : Number(raw);
   return {
     repo: /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ? repo : null,
     everyHours: Number.isFinite(every) && every >= 0 ? every : 24,

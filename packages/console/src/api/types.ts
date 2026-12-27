@@ -257,11 +257,44 @@ export interface Agent {
   lastSeenAt?: string | null;
   epicId?: string | null;
   workstreamId?: string | null;
+  /** Cloud agents only: true, and which one (claude-code, codex, chatgpt, cursor, other). */
+  cloud?: boolean;
+  agent?: string | null;
+}
+
+/** Cloud agents in total: `last` is the one heard from most recently, working or not. */
+export interface CloudSummary {
+  working: number;
+  waiting: number;
+  last: { agent: string; lastSeenAt: string } | null;
 }
 
 export interface AgentsResponse extends Freshness {
   agents?: Agent[];
   items?: Agent[];
+  cloud?: CloudSummary;
+}
+
+/** One worker on the strip: an attached machine or a cloud agent. */
+export interface BoardWorker {
+  id: string;
+  busy?: boolean;
+  healthy?: boolean;
+  lastSeenAt?: string;
+  capabilities?: string[];
+  meta?: Record<string, unknown>;
+  claudeLogin?: { needed: boolean; message?: string; since?: string } | null;
+  cloud?: boolean;
+  agent?: string;
+  status?: string;
+  work?: {
+    kind: string;
+    key?: string | null;
+    title?: string | null;
+    fixRound?: boolean;
+    repo?: string | null;
+    epicId?: string | null;
+  } | null;
 }
 
 export interface AttentionItem {

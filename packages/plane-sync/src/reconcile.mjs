@@ -4,7 +4,6 @@
  *
  * spec = {
  *   source, project: { source?, key, name, identifier, description },  // project.source when several sources share one project
- *   itemType,                                                          // optional work item type name every item must have
  *   labels:  [{ key, name, color }],
  *   modules: [{ key, name, status, target_date }],
  *   items:   [{ key, label, name, stateGroup, labelKeys, moduleKey, parentKey, description_html }],
@@ -88,16 +87,6 @@ export async function reconcile({ plane, spec, apply = false, identifierOverride
     plane.listWorkItems(pid),
   ]);
 
-  // Resolved before any label or item write: an item of the wrong type is worse than no item.
-  let typeId;
-  if (spec.itemType) {
-    const types = await plane.listWorkItemTypes(pid);
-    typeId = types.find((t) => t.is_active !== false && t.name?.toLowerCase() === spec.itemType.toLowerCase())?.id;
-    if (!typeId) {
-      throw new Error(`Plane project ${project.identifier} has no active "${spec.itemType}" work item type; turn it on in the project's settings in Plane, then retry`);
-    }
-  }
-
   // Labels
   const labelId = new Map();
   for (const l of spec.labels) {
@@ -145,14 +134,12 @@ export async function reconcile({ plane, spec, apply = false, identifierOverride
       external_id: String(it.key),
       label_ids: labelIds,
       ...(stateId ? { state_id: stateId } : {}),
-      ...(typeId ? { type_id: typeId } : {}),
       ...(existing ? {} : { description_html: it.description_html }),
     };
     const same =
       existing &&
       existing.name === body.name &&
       (!stateId || (existing.state_id ?? existing.state) === stateId) &&
-      (!typeId || (existing.type_id ?? existing.type?.id ?? existing.type) === typeId) &&
       ids(existing.label_ids ?? existing.labels).join() === labelIds.join();
     const got = await tally("work item", it.label, existing, body, same, (b) => plane.upsertWorkItem(pid, b));
     if (got?.id) itemId.set(String(it.key), got.id);
