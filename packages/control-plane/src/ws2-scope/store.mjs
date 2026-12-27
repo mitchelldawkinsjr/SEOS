@@ -629,6 +629,9 @@ function transferScope(store, workstreamId, options = {}) {
     const auditActor = String(actor ?? "").trim() || "owner";
     const fromBefore = normalizeScope(parseJson(from.scope_globs, []));
     const left = fromBefore.filter((x) => x !== g);
+    const gap = ws.state === WorkstreamState.waiting_human
+      ? buildWorkstreamItem(store, ws, now()).scope
+      : null;
 
     db.prepare(
       "DELETE FROM scope_locks WHERE workstream_id = ? AND resource_key = ? AND org_id = ?"
@@ -659,6 +662,13 @@ function transferScope(store, workstreamId, options = {}) {
       .prepare("SELECT scope_globs FROM workstreams WHERE id = ?")
       .get(ws.id);
     const nextScope = normalizeScope(parseJson(after?.scope_globs, []));
+    if (gap?.asked.includes(g) && gap.asked.every((path) => scopeCovers(nextScope, path))) {
+      if (latestPark(db, ws.id)?.type === "review_verdict") {
+        store.allowFixup(ws.id, { actor, reason: why });
+      } else {
+        store.resumeWorkstream(ws.id, { actor, reason: why });
+      }
+    }
     insertAudit(db, orgId, auditActor, "workstream.scope_transfer", {
       workstreamId: ws.id,
       key: ws.key,

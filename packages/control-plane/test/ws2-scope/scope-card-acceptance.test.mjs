@@ -580,3 +580,33 @@ test(
     }
   }
 );
+
+for (const review of [false, true]) {
+  test(`AC-001 F-001: sharing the last file clears the ${review ? "review" : "worker"} gap on refresh`, async (t) => {
+    const w = await createWaitingFixture(t);
+    const { byKey: { A, B } } = await w.seedEpic({
+      title: "Single file transfer",
+      workstreams: [
+        { key: "A", title: "Requester", role: "implementer", scopeGlobs: ["src/lib/contracts.ts"] },
+        { key: "B", title: "Holder", role: "implementer", scopeGlobs: ["src/lib/state.ts"] },
+      ],
+    });
+    await w.claim(B.id);
+    assert.equal((await w.pause(B.id)).status, 200);
+    if (review) w.parkScopeGapReview(A);
+    else await w.parkScopeGap(A, { paths: ["src/lib/state.ts"], reason: "needs state" });
+
+    const card = assertSingleFeedItemForWorkstream(await w.feed(), A.id, "requester");
+    const [lock] = card.scope.locks;
+    assert.deepEqual(card.scope.asked, [lock.glob]);
+    assert.equal(lock.key, B.key);
+    assert.equal(lock.running, false);
+    const reason = "Share the final requested file";
+    const shared = await w.transferScope(card.workstreamId, { actor: "owner", glob: lock.glob, reason });
+    assert.equal(shared.status, 200, JSON.stringify(shared.json));
+    const refreshed = feedItemsForWorkstream(await w.feed(), A.id);
+    assert.equal((await w.getWorkstream(A.id)).state, review ? "changes_requested" : "ready");
+    assert.deepEqual(refreshed, []);
+    assert.ok(JSON.stringify(scopeAuditRows(w.store, A.id)).includes(reason));
+  });
+}
