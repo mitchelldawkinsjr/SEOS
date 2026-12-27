@@ -18,3 +18,5 @@
 ## Console (wired)
 
 `RestoreButton` is mounted in the Ops cell of `pages/EpicWorkspace.tsx` and renders only for `cancelled` streams. It prompts for a reason, posts to the route with the console bearer token, and reloads the timeline and workstreams so `Resume` appears. **The console token must be the owner token (the one whose SHA-256 is in `SEOS_OWNER_TOKEN_SHA256`) for Restore to succeed.**
+
+Full M1 path and CI wiring map: [docs/M1-WIRING.md](../../../../docs/M1-WIRING.md).
