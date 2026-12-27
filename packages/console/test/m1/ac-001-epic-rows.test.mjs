@@ -5,7 +5,7 @@ import { startControlPlane } from "../helpers/control-plane.mjs";
 import { seedEpicRows } from "../helpers/builders.mjs";
 import { browserMissing } from "../fixtures/browser.mjs";
 
-test.skip("AC-001: legacy links load one accurate Epics row per epic at desktop and phone widths", { skip: browserMissing }, async (t) => {
+test("AC-001: legacy links load one accurate Epics row per epic at desktop and phone widths", { skip: browserMissing }, async (t) => {
   const { createServer } = await import("vite");
   const { chromium, expect } = await import("@playwright/test");
   const control = await startControlPlane({ env: { SEOS_V2_ENABLED: "1" } });

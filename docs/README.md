@@ -31,7 +31,7 @@ This documentation teaches the operating model before the mechanics: **philosoph
 - [OVERVIEW](02-architecture/OVERVIEW.md)
 - [CONTEXT_ENGINE](02-architecture/CONTEXT_ENGINE.md) — manifest-driven context composition (built)
 - [LOCAL_FIRST_RUNTIME](02-architecture/LOCAL_FIRST_RUNTIME.md) — VPS control plane, Mac worker, Cursor fallback (Phase 1 partial)
-- [M1 WIRING](M1-WIRING.md) — Waiting feed and scope-gap card (plus Pause and Restore): index, router, app config, migration and CI wiring map
+- [M1 WIRING](M1-WIRING.md) — Epics rename, one row per epic, screenshots/review, waiting feed, scope-gap card, Pause and Restore: index, router, app config, migration and CI wiring map
 - Remaining per-layer docs (Core Runtime, Workflow Engine, Plugin System, Configuration) — planned; see [ROADMAP](00-vision/ROADMAP.md).
 
 ### 03 — Agents (who does the work)
