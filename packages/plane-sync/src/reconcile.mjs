@@ -3,7 +3,8 @@
  * Identity is (external_source, external_id) everywhere. Without `apply` nothing is written.
  *
  * spec = {
- *   source, project: { key, name, identifier, description },
+ *   source, project: { source?, key, name, identifier, description },  // project.source when several sources share one project
+ *   itemType,                                                          // optional work item type name every item must have
  *   labels:  [{ key, name, color }],
  *   modules: [{ key, name, status, target_date }],
  *   items:   [{ key, label, name, stateGroup, labelKeys, moduleKey, parentKey, description_html }],
@@ -28,7 +29,8 @@ export async function reconcile({ plane, spec, apply = false, identifierOverride
   const counts = { created: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0 };
   const warnings = [];
   const errors = [];
-  const mine = (r, key) => r.external_source === source && String(r.external_id) === String(key);
+  const mine = (r, key, from = source) => r.external_source === from && String(r.external_id) === String(key);
+  const projectSource = spec.project.source ?? source;
 
   const tally = async (kind, name, existing, desired, same, write) => {
     if (existing && same) return counts.unchanged++, existing;
@@ -51,14 +53,14 @@ export async function reconcile({ plane, spec, apply = false, identifierOverride
 
   // Project: matched only by external id, never by name.
   const projects = await plane.listProjects();
-  let project = projects.find((p) => mine(p, spec.project.key));
+  let project = projects.find((p) => mine(p, spec.project.key, projectSource));
   const ident = project?.identifier || identifierOverride || spec.project.identifier;
   const clash = !project && projects.find((p) => p.identifier?.toUpperCase() === ident.toUpperCase());
   if (clash) throw new Error(`identifier ${ident} is already used by Plane project "${clash.name}"; pass --identifier`);
   const projectBody = {
     name: spec.project.name,
     identifier: ident,
-    external_source: source,
+    external_source: projectSource,
     external_id: String(spec.project.key),
     ...(project ? {} : { network: 0, description: spec.project.description || "" }),
   };
@@ -86,10 +88,27 @@ export async function reconcile({ plane, spec, apply = false, identifierOverride
     plane.listWorkItems(pid),
   ]);
 
+  // Resolved before any label or item write: an item of the wrong type is worse than no item.
+  let typeId;
+  if (spec.itemType) {
+    const types = await plane.listWorkItemTypes(pid);
+    typeId = types.find((t) => t.is_active !== false && t.name?.toLowerCase() === spec.itemType.toLowerCase())?.id;
+    if (!typeId) {
+      throw new Error(`Plane project ${project.identifier} has no active "${spec.itemType}" work item type; turn it on in the project's settings in Plane, then retry`);
+    }
+  }
+
   // Labels
   const labelId = new Map();
   for (const l of spec.labels) {
     const existing = planeLabels.find((p) => mine(p, l.key));
+    // Another source's (or a hand-made) label with this name is shared as is; label names are one per project.
+    const shared = !existing && planeLabels.find((p) => p.external_source !== source && p.name === l.name);
+    if (shared) {
+      counts.unchanged++;
+      labelId.set(String(l.key), shared.id);
+      continue;
+    }
     const body = { name: l.name, color: l.color, external_source: source, external_id: String(l.key) };
     const same = existing && existing.name === l.name && existing.color?.toLowerCase() === l.color.toLowerCase();
     const got = await tally("label", l.name, existing, body, same, (b) => plane.upsertLabel(pid, b));
@@ -126,12 +145,14 @@ export async function reconcile({ plane, spec, apply = false, identifierOverride
       external_id: String(it.key),
       label_ids: labelIds,
       ...(stateId ? { state_id: stateId } : {}),
+      ...(typeId ? { type_id: typeId } : {}),
       ...(existing ? {} : { description_html: it.description_html }),
     };
     const same =
       existing &&
       existing.name === body.name &&
       (!stateId || (existing.state_id ?? existing.state) === stateId) &&
+      (!typeId || (existing.type_id ?? existing.type?.id ?? existing.type) === typeId) &&
       ids(existing.label_ids ?? existing.labels).join() === labelIds.join();
     const got = await tally("work item", it.label, existing, body, same, (b) => plane.upsertWorkItem(pid, b));
     if (got?.id) itemId.set(String(it.key), got.id);

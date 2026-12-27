@@ -54,6 +54,7 @@ export function createPlaneClient({ baseUrl, workspace, apiKey, fetch, sleep, no
     listProjects: () => listAll(`/projects/`),
     listStates: (pid) => listAll(`/projects/${pid}/states/`),
     listLabels: (pid) => listAll(`/projects/${pid}/labels/`),
+    listWorkItemTypes: (pid) => listAll(`/projects/${pid}/work-item-types/`),
     listWorkItems: (pid) => listAll(`/projects/${pid}/work-items/`),
     listModules: (pid) => listAll(`/projects/${pid}/modules/`),
     upsertModule: (pid, body) => upsert(`/projects/${pid}/modules/upsert/`, body),

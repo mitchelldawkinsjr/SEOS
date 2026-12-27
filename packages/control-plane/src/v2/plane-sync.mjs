@@ -21,16 +21,10 @@ export function createPlaneIntegration({ store, env = process.env, fetch, log = 
   db.prepare("UPDATE plane_runs SET status = 'interrupted', finished_at = ? WHERE status = 'running'").run(iso());
 
   const configured = () => Boolean(env.PLANE_API_KEY && env.PLANE_WORKSPACE_SLUG && ghToken);
-  const planeClient = () => {
-    if (!env.PLANE_API_KEY || !env.PLANE_WORKSPACE_SLUG) {
-      throw Object.assign(new Error("Plane is not configured on the server (PLANE_API_KEY, PLANE_WORKSPACE_SLUG)"), { status: 409 });
-    }
-    return createPlaneClient({ baseUrl: env.PLANE_API_BASE_URL || "https://api.plane.so", workspace: env.PLANE_WORKSPACE_SLUG, apiKey: env.PLANE_API_KEY, fetch });
-  };
   const clients = () => {
     if (!configured()) throw Object.assign(new Error("Plane is not configured on the server (PLANE_API_KEY, PLANE_WORKSPACE_SLUG, GITHUB_TOKEN)"), { status: 409 });
     return {
-      plane: planeClient(),
+      plane: createPlaneClient({ baseUrl: env.PLANE_API_BASE_URL || "https://api.plane.so", workspace: env.PLANE_WORKSPACE_SLUG, apiKey: env.PLANE_API_KEY, fetch }),
       github: createGithubSource({ token: ghToken, apiBase: env.GITHUB_API_URL, fetch }),
     };
   };
@@ -135,11 +129,14 @@ export function createPlaneIntegration({ store, env = process.env, fetch, log = 
     return rows.map((epic) => ({ ...epic, workstreams: streams.all(epic.id, store.orgId) }));
   }
 
-  /** One-way epic sync for one repo: one Plane item per SEOS epic, no per-stream items. */
+  /** One-way epic sync for one repo: one Plane epic per SEOS epic, no per-stream items. */
   function startEpicRun(repo, trigger = "manual") {
-    if (!repoRow(repo)) throw Object.assign(new Error(`${repo} is not enrolled`), { status: 404 });
-    const plane = planeClient();
-    return beginRun(repo, trigger, () => syncEpics({ plane, repo, epics: epicsForRepo(repo) }));
+    const row = repoRow(repo);
+    if (!row) throw Object.assign(new Error(`${repo} is not enrolled`), { status: 404 });
+    const { plane, github } = clients();
+    return beginRun(repo, trigger, () =>
+      syncEpics({ github, plane, repo, epics: epicsForRepo(repo), includeBodies: Boolean(row.include_bodies), identifier: row.identifier || undefined })
+    );
   }
 
   let ticking = false;

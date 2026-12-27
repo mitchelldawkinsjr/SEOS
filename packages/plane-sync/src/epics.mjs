@@ -1,13 +1,15 @@
 /**
- * SEOS epics → Plane work items, one way. One Plane item per epic, never per stream.
+ * SEOS epics → Plane epics (work items of type "Epic"), one way. One per epic, never per stream.
  * Identity is (external_source="seos", external_id=epic.id); the only managed label is "waiting".
- * Field ownership: SEOS owns title, state, the waiting label and the initial description.
+ * They live in the repo's one Plane project, which the GitHub import also uses (repoProject).
+ * Field ownership: SEOS owns title, type, state, the waiting label and the initial description.
  * Plane owns priority/other labels and edits to the description after create.
  */
 import { reconcile } from "./reconcile.mjs";
-import { deriveIdentifier } from "./import.mjs";
+import { repoProject } from "./import.mjs";
 
 export const EPIC_SOURCE = "seos";
+export const EPIC_TYPE = "Epic";
 export const WAITING_LABEL = "waiting";
 
 const escapeHtml = (s) =>
@@ -43,24 +45,19 @@ export function epicStateGroup(state) {
   }
 }
 
-/** Initial description, written only when the Plane item is created; later edits belong to Plane. */
-export function describeEpic(epic) {
+/** Initial description, written only on create; the objective needs the repo's include-bodies consent. */
+export function describeEpic(epic, includeBodies = false) {
   const parts = [`<p>Synced from SEOS epic <code>${escapeHtml(epic.id)}</code></p>`];
-  if (epic.objective) parts.push(`<pre>${escapeHtml(epic.objective)}</pre>`);
+  if (includeBodies && epic.objective) parts.push(`<pre>${escapeHtml(epic.objective)}</pre>`);
   return parts.join("");
 }
 
-/** Build the canonical reconcile spec for one repo's SEOS epics. */
-export function epicSpec({ repo, epics }) {
-  const repoName = String(repo).split("/").pop() || String(repo);
+/** Build the canonical reconcile spec for one GitHub repo's SEOS epics. */
+export function epicSpec({ repo, epics, includeBodies }) {
   return {
     source: EPIC_SOURCE,
-    project: {
-      key: repo,
-      name: repoName,
-      identifier: deriveIdentifier(repoName),
-      description: `SEOS epics for ${repo}`,
-    },
+    project: repoProject(repo),
+    itemType: EPIC_TYPE,
     labels: [{ key: WAITING_LABEL, name: WAITING_LABEL, color: "#f59e0b" }],
     modules: [],
     items: epics.map((epic) => ({
@@ -69,12 +66,13 @@ export function epicSpec({ repo, epics }) {
       name: planeName(epic.title),
       stateGroup: epicStateGroup(epic.state),
       labelKeys: epicIsWaiting(epic) ? [WAITING_LABEL] : [],
-      description_html: describeEpic(epic),
+      description_html: describeEpic(epic, includeBodies),
     })),
   };
 }
 
 /** One-way reconcile of a repo's epics into Plane. Reruns write only what changed. */
-export function syncEpics({ plane, repo, epics, apply = true, log }) {
-  return reconcile({ plane, spec: epicSpec({ repo, epics }), apply, log });
+export async function syncEpics({ github, plane, repo: fullName, epics, includeBodies = false, identifier, apply = true, log }) {
+  const repo = await github.getRepo(fullName);
+  return reconcile({ plane, spec: epicSpec({ repo, epics, includeBodies }), apply, identifierOverride: identifier, log });
 }
