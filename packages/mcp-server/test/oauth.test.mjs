@@ -28,7 +28,7 @@ async function start({ clock, storePath } = {}) {
   const oauth = createOAuth({ issuer: ISSUER, ownerSecret: OWNER, storePath, now: clock ? () => clock.t : undefined });
   const server = createHttpServer(handler, { token: OWNER, oauth });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { base: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) };
+  return { base: `http://127.0.0.1:${server.address().port}`, oauth, close: () => new Promise((r) => server.close(r)) };
 }
 
 const pkce = () => {
@@ -86,7 +86,7 @@ test("oauth: discovery, 401 points at the resource metadata", async () => {
 });
 
 test("oauth: full sign-in, token works on /mcp, refresh rotates, static token still works", async () => {
-  const { base, close } = await start();
+  const { base, oauth, close } = await start();
   try {
     const reg = await register(base);
     assert.equal(reg.status, 201);
@@ -113,6 +113,10 @@ test("oauth: full sign-in, token works on /mcp, refresh rotates, static token st
 
     const tools = await (await mcp(base, t1.access_token)).json();
     assert.equal(tools.result.tools.length, 6);
+    // The token knows which app signed in, so steering actions can name it.
+    assert.deepEqual(oauth.callerOf(t1.access_token), { via: "claude.ai", name: "Claude" });
+    assert.equal(oauth.callerOf(OWNER), null);
+    assert.equal(oauth.callerOf("made-up"), null);
 
     // The code is single use.
     const again = await exchange(base, { grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id, code_verifier: verifier });

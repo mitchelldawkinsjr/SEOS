@@ -2,8 +2,10 @@ import type {
   AgentsResponse,
   ApiErrorBody,
   ApprovalsResponse,
+  BoardWorker,
   BudgetsResponse,
   CapabilitiesResponse,
+  CloudSummary,
   CreateEpicBody,
   EpicDetail,
   EpicsOverview,
@@ -600,15 +602,8 @@ export const api = {
   getDoctor: () => request<Record<string, unknown>>("/v1/doctor"),
   getWorkersV2: () =>
     request<{
-      workers?: Array<{
-        id: string;
-        busy?: boolean;
-        healthy?: boolean;
-        lastSeenAt?: string;
-        capabilities?: string[];
-        meta?: Record<string, unknown>;
-        claudeLogin?: { needed: boolean; message?: string; since?: string } | null;
-      }>;
+      workers?: BoardWorker[];
+      cloud?: CloudSummary;
     }>("/v1/workers/v2"),
   /** Ask the worker to open the Claude login in Terminal on its Mac. */
   openClaudeLogin: (workerId: string) =>

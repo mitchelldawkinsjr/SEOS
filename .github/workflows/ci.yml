@@ -25,6 +25,8 @@ jobs:
           node-version: 20
       # package-lock.json is gitignored in this repo, so `npm ci` is not available.
       - run: npm install --no-audit --no-fund
+      - name: Browser for the console review tests
+        run: npx playwright install --with-deps chromium
       - name: Git identity for tests that commit in temp repos
         run: |
           git config --global user.email ci@example.com

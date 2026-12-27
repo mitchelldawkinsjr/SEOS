@@ -62,3 +62,27 @@ test("plane refusals come back as tool errors the agent can read", async () => {
   assert.equal(res.isError, true);
   assert.match(res.content[0].text, /push nothing.*409.*stale_worker/);
 });
+
+test("a sign-in through ChatGPT is named on the claim and on steering reasons", async () => {
+  const h = createMcpHandler({
+    tools: buildTools({ client: createControlPlaneClient({ baseUrl: cp.url, token: cp.token }), enableWorker: true }),
+  });
+  const before = cp.calls.length;
+  const msg = { jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "seos_worker_claim", arguments: { agent: "chatgpt", session: "s9", repos: ["owner/studio"], model: "gpt-6.2" } } };
+  await h.handle(msg, { via: "chatgpt.com" });
+  const sent = cp.calls.slice(before).find((c) => c.path === "/v1/workers/v2/cloud/claim");
+  assert.equal(sent.body.via, "chatgpt.com");
+  assert.equal(sent.body.agent, "chatgpt");
+  assert.equal(sent.body.model, "gpt-6.2");
+  // Without a sign-in (the static token), nothing is added.
+  await h.handle({ ...msg, id: ++id }, {});
+  assert.equal(cp.calls.at(-1).body.via, undefined);
+});
+
+test("a steering reason names the app that signed in, so its history tells agents apart", async () => {
+  const echo = { name: "echo", title: "Echo", description: "", inputSchema: { type: "object" }, handler: async (args, ctx) => ({ args, ctx }) };
+  const h = createMcpHandler({ tools: [echo] });
+  const run = async (ctx) => parse((await h.handle({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "echo", arguments: { reason: "unstick B" } } }, ctx)).result);
+  assert.equal((await run({ via: "chatgpt.com" })).args.reason, "unstick B [via chatgpt.com]");
+  assert.equal((await run({})).args.reason, "unstick B");
+});
