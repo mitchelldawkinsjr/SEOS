@@ -3930,6 +3930,23 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             });
           }
         }
+        // A scaffold stream whose packages already exist has nothing to build: count it done so the
+        // slices that wait on it start, instead of retrying it until it parks on the owner.
+        if (String(result.code || "") === "already_scaffolded" && parseJson(row.intent_json, {}).deliverable === "scaffold") {
+          const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(row.workstream_id);
+          if (ws && [WorkstreamState.ready, WorkstreamState.waiting_human].includes(ws.state) && !ws.pr_ref) {
+            db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(WorkstreamState.completed, ts, ws.id);
+            db.prepare("UPDATE dependency_edges SET condition = 'completed' WHERE from_workstream_id = ?").run(ws.id);
+            appendEvent({
+              orgId,
+              epicId: ws.epic_id,
+              workstreamId: ws.id,
+              type: "completed",
+              payload: { summary: `${ws.key} had nothing to scaffold: ${result.message || "packages already exist"}`, code: "already_scaffolded" },
+            });
+            unlockDependents(db, appendEvent, orgId, ws, ts, "found its packages already scaffolded");
+          }
+        }
         // Claude Pro / subscription caps: do not bounce ready→retry until the owner resumes.
         // A Claude 5-hour limit instead sends later Claude launches to Sol and retries this stream.
         if (String(result.code || "") === "rate_limited") {
@@ -4747,13 +4764,15 @@ function detectMilestoneComplete(db, epicId) {
     .filter((w) => w.role !== "reviewer")
     .map((w) => w.key);
   if (!implKeys.length) return { complete: false, milestone, digest: row.digest };
+  const scaffoldKeys = new Set((plan.workstreams || []).filter((w) => w.deliverable === "scaffold").map((w) => w.key));
   const states = db
-    .prepare(`SELECT key, state, role FROM workstreams WHERE epic_id = ?`)
+    .prepare(`SELECT key, state, role, pr_ref FROM workstreams WHERE epic_id = ?`)
     .all(epicId);
   const byKey = new Map(states.map((s) => [s.key, s]));
   const allMerged = implKeys.every((k) => {
     const s = byKey.get(k);
-    return s && s.state === WorkstreamState.merged;
+    // A scaffold that found its packages already there completes without a PR.
+    return s && (s.state === WorkstreamState.merged || (scaffoldKeys.has(k) && s.state === WorkstreamState.completed && !s.pr_ref));
   });
   // Merged is not accepted: the next milestone only rolls forward once the owner ticks every Acceptance line.
   const objective = db.prepare("SELECT objective FROM epics WHERE id = ?").get(epicId)?.objective || "";

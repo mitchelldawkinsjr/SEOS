@@ -547,3 +547,37 @@ test("revert scan links reverted PRs to their streams once; revert rate unknown 
     cleanup();
   }
 });
+
+test("a scaffold whose packages already exist completes and unblocks its slices; other streams cannot claim it", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const epic = store.createEpic({ title: "Scaffold", objective: "existing packages" });
+    store.proposePlan(epic.id, {
+      objective: "existing packages",
+      workstreams: [
+        { key: "A", role: "implementer", deliverable: "scaffold", scaffolds: ["packages/x"], scopeGlobs: ["packages/x/**", ".github/**"] },
+        { key: "B", role: "implementer", scopeGlobs: ["docs/b/**"] },
+      ],
+      dependencies: [{ from: "A", to: "B", condition: "merged" }],
+    });
+    store.approvePlan(epic.id, { actor: "owner" });
+    const byKey = (k) => store.listWorkstreams({ epicId: epic.id }).find((w) => w.key === k);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const launch = store.claimRemoteLaunch("mac-1");
+    assert.equal(launch.intent.deliverable, "scaffold");
+    store.completeRemoteLaunch(launch.id, { ok: false, code: "already_scaffolded", message: "packages/x already exist" }, { workerId: "mac-1" });
+    assert.equal(byKey("A").state, "completed");
+    assert.equal(byKey("B").state, "ready");
+
+    // A non-scaffold stream reporting the same code just fails as before.
+    await scheduler.tick({ holder: "test" });
+    const next = store.claimRemoteLaunch("mac-1");
+    assert.equal(next.workstreamId, byKey("B").id);
+    store.completeRemoteLaunch(next.id, { ok: false, code: "already_scaffolded", message: "x" }, { workerId: "mac-1" });
+    assert.equal(byKey("B").state, "ready");
+  } finally {
+    cleanup();
+  }
+});

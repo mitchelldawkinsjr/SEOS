@@ -14,6 +14,7 @@ import {
   runV2Launch,
   prepareReviewWorktree,
   matchingHeadCi,
+  existingScaffoldRoots,
   readReviewVerdict,
   syncWithBase,
   branchHasWork,
@@ -506,4 +507,17 @@ test("matchingHeadCi hands the reviewer CI for the exact head, waiting out pendi
   assert.equal(await matchingHeadCi("u", head, { env, gh: () => { throw new Error("no gh"); } }), null);
   const timedOut = await matchingHeadCi("u", head, { env: { SEOS_REVIEW_CI_WAIT_MS: "0" }, gh: () => rollup("QUEUED") });
   assert.match(timedOut, /test=QUEUED/);
+});
+
+test("existingScaffoldRoots reports roots only when every one already has a package.json", () => {
+  const dir = mkdtempSync(join(tmpdir(), "seos-scaffold-"));
+  try {
+    mkdirSync(join(dir, "packages", "console"), { recursive: true });
+    writeFileSync(join(dir, "packages", "console", "package.json"), "{}");
+    assert.deepEqual(existingScaffoldRoots(dir, ["packages/console/**", ".github/**"]), ["packages/console"]);
+    assert.equal(existingScaffoldRoots(dir, ["packages/console/**", "packages/new/**"]), null);
+    assert.equal(existingScaffoldRoots(dir, [".github/**"]), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

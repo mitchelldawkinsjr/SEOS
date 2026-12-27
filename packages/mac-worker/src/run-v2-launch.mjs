@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { runVerification, verificationFixPrompt } from "./verify.mjs";
@@ -315,6 +316,18 @@ export function prepareReviewWorktree(repoCwd, name, targetBranch, env = process
 }
 
 /**
+ * Roots a scaffold stream was asked to create (its scope globs, minus .github), when every one
+ * already has a package.json in `cwd`; null otherwise, so a scaffold that skipped real work still fails.
+ */
+export function existingScaffoldRoots(cwd, scopeGlobs = []) {
+  const roots = [...new Set((scopeGlobs || []).map((g) => String(g).replace(/\/\*\*$/, "")))].filter(
+    (r) => r && !r.startsWith(".github") && !r.includes("*")
+  );
+  if (!cwd || !roots.length) return null;
+  return roots.every((r) => existsSync(join(cwd, r, "package.json"))) ? roots : null;
+}
+
+/**
  * PR check results for exactly `headSha`, as a prompt line, or null when they cannot be read
  * or the PR head moved. Waits for pending checks (SEOS_REVIEW_CI_WAIT_MS, default 15 min).
  */
@@ -568,6 +581,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
   delete intent.resumeSession;
   const resumePrompt = intent.resumePrompt;
   delete intent.resumePrompt;
+  const paused = () => ({ ...where, ok: false, code: "paused", keepWorktree: true });
   let resumed = false;
   let started = null;
   if (!reviewer && resume?.sessionRef && resumePrompt && (!resume.workerId || resume.workerId === opts.workerId)) {
@@ -652,6 +666,10 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     }
     // Proof goes to its own ref (never the PR branch) and is linked from the PR and the event.
     if (verification.status === "passed" && verification.artifacts?.length && verification.proofDir) {
+      if (opts.checkHeld && !(await opts.checkHeld())) {
+        dropProof(verification);
+        return paused();
+      }
       const ref = publishProof(intent.cwd, branch, verification.artifacts.map((a) => ({ root: verification.proofDir, path: a.path })), {
         push: env.SEOS_V2_PROOF_PUSH !== "0",
       });
@@ -692,4 +710,30 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     finished: started.state === "terminal" || started.state == null,
     ...where,
   };
+}
+
+// The attached worker gives each launch its own process group so revocation can
+// terminate the agent and its tools even when process enumeration is unavailable.
+if (process.send && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const orphaned = () => process.kill(-process.pid, "SIGKILL");
+  process.once("disconnect", orphaned);
+  const finish = (result) => {
+    process.removeListener("disconnect", orphaned);
+    process.send({ result }, () => process.disconnect());
+  };
+  process.once("message", async ({ launch, workerId }) => {
+    try {
+      const result = await runV2Launch(launch, process.env, {
+        workerId,
+        onLog: (log) => process.send({ log }),
+        checkHeld: () => new Promise((resolve) => {
+          process.once("message", ({ held }) => resolve(held));
+          process.send({ checkHeld: true });
+        }),
+      });
+      finish(result);
+    } catch (err) {
+      finish({ ok: false, code: "worker_exception", message: err.message });
+    }
+  });
 }

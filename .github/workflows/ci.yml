@@ -35,6 +35,9 @@ jobs:
         run: node scripts/check-policy.mjs "${{ github.base_ref }}"
       - run: npm test
       - run: npm run test:v2
+      - name: Mac worker scaffold tests
+        run: npm test
+        working-directory: packages/mac-worker
       - name: Console scaffold tests
         run: npm test
         working-directory: packages/console

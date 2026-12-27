@@ -83,6 +83,8 @@ test("dev server starts and serves the app shell and entry point", async () => {
     configFile: join(pkgDir, "vite.config.ts"),
     logLevel: "silent",
     server: { host: "127.0.0.1", port: 0 },
+    // close() hangs if it interrupts the startup dependency scan, so skip the scan.
+    optimizeDeps: { noDiscovery: true, include: [] },
   });
   try {
     await server.listen();
