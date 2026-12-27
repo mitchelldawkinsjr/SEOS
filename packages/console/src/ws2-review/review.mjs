@@ -15,10 +15,23 @@ import { collectSnapshotInPage } from "./snapshot.mjs";
 import { dirname, relative } from "node:path";
 import { buildReviewReport, writeReviewReport } from "./report.mjs";
 
-export async function waitForPageSettled(page, { timeout = 20_000 } = {}) {
+export async function waitForPageSettled(page, { timeout = 20_000, pageName, fixture } = {}) {
+  const claimed = fixture?.launches?.find((launch) => launch.state === "claimed");
+  const lines = pageName === "runtime" && claimed
+    ? fixture.responses[`/v1/remote-launches/${claimed.id}/events`].events.map((event) => event.text)
+    : [];
+  const labels = pageName === "epic-workspace"
+    ? [fixture.epic.title, ...fixture.workstreams.map((stream) => stream.title)]
+    : pageName === "runtime"
+      ? fixture.launches.map((launch) => launch.id.slice(0, 18))
+      : [];
   await page.waitForSelector("main h1", { timeout });
   await page.waitForFunction(
-    () => {
+    ({ labels, lines }) => {
+      const body = document.body.innerText;
+      if (!labels.every((label) => body.includes(label))) return false;
+      const transcript = document.querySelector(".attach-stream")?.innerText;
+      if (!lines.every((line) => transcript?.includes(line))) return false;
       const loadingCopy = "Fetching control-plane state";
       if (document.body.innerText.includes(loadingCopy)) return false;
       const titles = [...document.querySelectorAll(".state-title")];
@@ -31,16 +44,15 @@ export async function waitForPageSettled(page, { timeout = 20_000 } = {}) {
       const color = style.color || "";
       return color !== "" && color !== "rgb(0, 0, 0)" && color !== "rgba(0, 0, 0, 0)";
     },
-    null,
+    { labels, lines },
     { timeout },
   );
-  // Let CSS enter animations finish and the attach stream's first event fetch settle.
+  // Let CSS enter animations finish.
   await page.evaluate(async () => {
     if (typeof document.getAnimations !== "function") return;
     const animations = document.getAnimations().filter((animation) => animation.playState !== "finished");
     await Promise.all(animations.map((animation) => animation.finished.catch(() => {})));
   });
-  await page.waitForTimeout(250);
 }
 
 /**
@@ -80,7 +92,7 @@ export async function reviewRoute({
     const page = await context.newPage();
     const target = new URL(path, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`).toString();
     await page.goto(target, { waitUntil: "domcontentloaded", timeout });
-    await waitForPageSettled(page, { timeout });
+    await waitForPageSettled(page, { timeout, pageName, fixture });
 
     let screenshot = null;
     if (screenshotDir) {

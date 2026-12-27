@@ -22,6 +22,7 @@ import {
   startControlPlaneSentinel,
 } from "../fixtures/m1-review.mjs";
 import { runTwoPageReview } from "../../src/ws2-review/review.mjs";
+import { installFixtureRoutes } from "../../src/ws2-review/fixture.mjs";
 import { startConsoleServer } from "../../src/ws2-review/server.mjs";
 import { evaluateSnapshot } from "../../src/ws2-review/checks.mjs";
 
@@ -134,6 +135,13 @@ test("WS2 review covers Runtime and epic workspace at both sizes with reproducib
     reportPath,
     markdownPath,
     screenshotDir,
+    async installRoutes(context, options) {
+      await installFixtureRoutes(context, options);
+      await context.route("**/remote-launches/*/events*", async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        await route.fallback();
+      });
+    },
   });
 
   assert.deepEqual(sentinel.hits, [], "review must not contact a live control plane");
