@@ -3484,6 +3484,14 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      */
     rescueParkedForCloud(workerId, { repos, actor, maxRescues = cloudTimings().maxRescues } = {}) {
       if (!isCloudWorkerId(workerId) || !actor || !isStewardActor(actor)) return null;
+      // One rescue at a time per worker: claiming again before its launch arrives waits for it
+      // instead of waking another parked stream.
+      const pending = this.pendingCloudRescues();
+      const mine = pending.find((r) => r.workerId === workerId);
+      if (mine) return { ...mine, pending: true };
+      // A rescue only helps when its launch can start: with every slot busy (or promised to an
+      // earlier rescue) the woken stream would wait and could go to another worker instead.
+      if (this.activeWorkstreamCount() + pending.length >= this.maxConcurrentWorkstreams()) return null;
       const rows = db
         .prepare(
           `SELECT w.id, w.key, w.role, r.full_name AS repo,
@@ -3548,6 +3556,43 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         return { workstreamId: ws.id, key: ws.key, how, reviewRounds: Number(ws.review_rounds) || 0 };
       }
       return null;
+    },
+
+    /** Streams holding a scheduler slot (the same states the scheduler counts as active). */
+    activeWorkstreamCount() {
+      return db
+        .prepare(`SELECT COUNT(*) AS n FROM workstreams WHERE org_id = ? AND state IN ('leased','running','validating','review')`)
+        .get(orgId).n;
+    },
+
+    /**
+     * Cloud rescues still waiting for their launch: within the hold, the stream is ready or has a
+     * fix round, and the rescuing worker has not claimed a launch for it since the rescue.
+     */
+    pendingCloudRescues({ holdSeconds = cloudTimings().rescueHoldSeconds } = {}) {
+      const since = new Date(Date.now() - holdSeconds * 1000).toISOString();
+      const rows = db
+        .prepare(
+          `SELECT e.workstream_id, e.created_at, json_extract(e.payload_json, '$.workerId') AS worker_id,
+                  json_extract(e.payload_json, '$.how') AS how, w.key, w.state
+           FROM events e JOIN workstreams w ON w.id = e.workstream_id
+           WHERE e.org_id = ? AND json_extract(e.payload_json, '$.code') = 'cloud_rescue' AND e.created_at > ?
+           ORDER BY e.created_at DESC, e.sequence DESC`
+        )
+        .all(orgId, since);
+      const seen = new Set();
+      const out = [];
+      for (const r of rows) {
+        if (seen.has(r.workstream_id)) continue; // the newest rescue of a stream is the one that counts
+        seen.add(r.workstream_id);
+        if (![WorkstreamState.ready, WorkstreamState.changes_requested].includes(r.state)) continue;
+        const taken = db
+          .prepare(`SELECT 1 FROM remote_launches WHERE workstream_id = ? AND claimed_by = ? AND claimed_at >= ? LIMIT 1`)
+          .get(r.workstream_id, r.worker_id, r.created_at);
+        if (taken) continue;
+        out.push({ workstreamId: r.workstream_id, key: r.key, how: r.how, workerId: r.worker_id, rescuedAt: r.created_at });
+      }
+      return out;
     },
 
     claimRemoteLaunch(workerId, { repos, accept, rank } = {}) {
@@ -3928,6 +3973,23 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
               type: "blocker",
               payload: { summary: `Verification environment problem; fix the environment, then resume: ${result.message || ""}`, code: "verification_env" },
             });
+          }
+        }
+        // A scaffold stream whose packages already exist has nothing to build: count it done so the
+        // slices that wait on it start, instead of retrying it until it parks on the owner.
+        if (String(result.code || "") === "already_scaffolded" && parseJson(row.intent_json, {}).deliverable === "scaffold") {
+          const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(row.workstream_id);
+          if (ws && [WorkstreamState.ready, WorkstreamState.waiting_human].includes(ws.state) && !ws.pr_ref) {
+            db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(WorkstreamState.completed, ts, ws.id);
+            db.prepare("UPDATE dependency_edges SET condition = 'completed' WHERE from_workstream_id = ?").run(ws.id);
+            appendEvent({
+              orgId,
+              epicId: ws.epic_id,
+              workstreamId: ws.id,
+              type: "completed",
+              payload: { summary: `${ws.key} had nothing to scaffold: ${result.message || "packages already exist"}`, code: "already_scaffolded" },
+            });
+            unlockDependents(db, appendEvent, orgId, ws, ts, "found its packages already scaffolded");
           }
         }
         // Claude Pro / subscription caps: do not bounce ready→retry until the owner resumes.
@@ -4751,13 +4813,15 @@ function detectMilestoneComplete(db, epicId) {
     .filter((w) => w.role !== "reviewer")
     .map((w) => w.key);
   if (!implKeys.length) return { complete: false, milestone, digest: row.digest };
+  const scaffoldKeys = new Set((plan.workstreams || []).filter((w) => w.deliverable === "scaffold").map((w) => w.key));
   const states = db
-    .prepare(`SELECT key, state, role FROM workstreams WHERE epic_id = ?`)
+    .prepare(`SELECT key, state, role, pr_ref FROM workstreams WHERE epic_id = ?`)
     .all(epicId);
   const byKey = new Map(states.map((s) => [s.key, s]));
   const allMerged = implKeys.every((k) => {
     const s = byKey.get(k);
-    return s && s.state === WorkstreamState.merged;
+    // A scaffold that found its packages already there completes without a PR.
+    return s && (s.state === WorkstreamState.merged || (scaffoldKeys.has(k) && s.state === WorkstreamState.completed && !s.pr_ref));
   });
   // Merged is not accepted: the next milestone only rolls forward once the owner ticks every Acceptance line.
   const objective = db.prepare("SELECT objective FROM epics WHERE id = ?").get(epicId)?.objective || "";

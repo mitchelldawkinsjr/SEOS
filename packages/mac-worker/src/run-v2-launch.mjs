@@ -135,6 +135,40 @@ function unmergedPaths(worktree) {
   return (tryGit(worktree, ["diff", "--name-only", "--diff-filter=U"]) || "").split("\n").filter(Boolean);
 }
 
+const CONFLICT_MARKER = /^(<<<<<<<|\|\|\|\|\|\|\||>>>>>>>)( |\r?$)/m;
+
+/**
+ * Stage the conflicted files whose markers the agent has removed. The Codex sandbox only writes
+ * inside the worktree, and a linked worktree's index lives in the main checkout's .git, so an agent
+ * can finish a merge there but its `git add` is refused. Only files that git marked up (text, edited
+ * on both sides) can show that they are resolved. Binaries, `-merge` files, delete/modify conflicts
+ * and deleted files stay unmerged, because staging those would pick a side unseen.
+ * Returns the paths it staged.
+ */
+export function stageResolvedConflicts(worktree) {
+  const stages = new Map();
+  for (const line of (tryGit(worktree, ["ls-files", "-u", "-z"]) || "").split("\0").filter(Boolean)) {
+    const [meta, path] = line.split("\t");
+    const [mode, , stage] = meta.split(" ");
+    if (!stages.has(path)) stages.set(path, {});
+    stages.get(path)[stage] = mode;
+  }
+  const staged = [];
+  for (const [path, s] of stages) {
+    if (!s[2]?.startsWith("100") || !s[3]?.startsWith("100")) continue;
+    if (/: merge: (unset|binary)$/.test(tryGit(worktree, ["check-attr", "merge", "--", path]) || "")) continue;
+    let text;
+    try {
+      text = readFileSync(join(worktree, path), "utf8");
+    } catch {
+      continue;
+    }
+    if (text.includes("\0") || CONFLICT_MARKER.test(text)) continue;
+    if (tryGit(worktree, ["--literal-pathspecs", "add", "--", path]) !== null) staged.push(path);
+  }
+  return staged;
+}
+
 /** Files touched by an in-progress merge that still hold conflict markers. */
 export function leftoverConflicts(worktree) {
   const u = unmergedPaths(worktree);
@@ -143,7 +177,7 @@ export function leftoverConflicts(worktree) {
   const changed = (tryGit(worktree, ["diff", "--name-only", "HEAD"]) || "").split("\n").filter(Boolean);
   return changed.filter((f) => {
     try {
-      return /^(<<<<<<<|>>>>>>>)( |$)/m.test(readFileSync(join(worktree, f), "utf8"));
+      return CONFLICT_MARKER.test(readFileSync(join(worktree, f), "utf8"));
     } catch {
       return false;
     }
@@ -313,6 +347,18 @@ export function prepareReviewWorktree(repoCwd, name, targetBranch, env = process
   const start = has(`refs/remotes/origin/${targetBranch}`) ? `origin/${targetBranch}` : targetBranch;
   git(repoCwd, ["worktree", "add", "--detach", path, start]);
   return { path, headSha: git(path, ["rev-parse", "HEAD"]) };
+}
+
+/**
+ * Roots a scaffold stream was asked to create (its scope globs, minus .github), when every one
+ * already has a package.json in `cwd`; null otherwise, so a scaffold that skipped real work still fails.
+ */
+export function existingScaffoldRoots(cwd, scopeGlobs = []) {
+  const roots = [...new Set((scopeGlobs || []).map((g) => String(g).replace(/\/\*\*$/, "")))].filter(
+    (r) => r && !r.startsWith(".github") && !r.includes("*")
+  );
+  if (!cwd || !roots.length) return null;
+  return roots.every((r) => existsSync(join(cwd, r, "package.json"))) ? roots : null;
 }
 
 /**
@@ -517,7 +563,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       if (conflicts.length) {
         intent.prompt = [
           `MERGE FIRST: origin/${intent.baseBranch || "main"} was merged into this branch and left conflicts in: ${conflicts.join(", ")}.`,
-          "Resolve every conflict marker keeping both sides' additions (sibling workstreams add their own checks and docs entries), run the repo checks, then `git add` and `git commit --no-edit`. Do not rebase or force-push.",
+          "Resolve every conflict marker keeping both sides' additions (sibling workstreams add their own checks and docs entries), run the repo checks, then `git add` and `git commit --no-edit`. If your sandbox refuses those git commands, leave the resolved files in place: the worker stages and commits them. Do not rebase or force-push.",
           "",
           intent.prompt || "",
         ].join("\n");
@@ -619,6 +665,11 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       };
     }
     review = { ...v, headSha, prRef: target.prRef, targetWorkstreamId: target.workstreamId };
+  }
+  // Finish a merge the agent resolved but could not stage, before anything checks for leftovers.
+  if (!reviewer) {
+    const staged = stageResolvedConflicts(intent.cwd);
+    if (staged.length) onLog?.({ kind: "status", text: `staged resolved conflicts: ${staged.join(", ")}` });
   }
   // P2 gate (No LLM): repo checks must pass before a PR is opened and a reviewer dispatched.
   let usage = started.usage || null;
