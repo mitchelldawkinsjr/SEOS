@@ -20,7 +20,7 @@ test("AC-001: Restore on the cancelled stream sends its reason and makes it resu
   const server = await createServer({
     root: fileURLToPath(new URL("../../", import.meta.url)),
     cacheDir,
-    server: { host: "127.0.0.1", port: 5290 },
+    server: { host: "127.0.0.1", port: 5290, watch: { ignored: () => true } },
     optimizeDeps: { include: ["react", "react-dom/client", "react/jsx-dev-runtime", "react-router-dom"] },
   });
   t.after(() => server.close());

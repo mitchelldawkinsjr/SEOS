@@ -24,7 +24,7 @@ const NONE = { working: 0, waiting: 0, last: null };
 
 let vite, lib, server, browser;
 before(async () => {
-  vite = await createServer({ root: CONSOLE_ROOT, logLevel: "silent", server: { middlewareMode: true }, appType: "custom" });
+  vite = await createServer({ root: CONSOLE_ROOT, logLevel: "silent", server: { middlewareMode: true, watch: { ignored: () => true } }, appType: "custom" });
   lib = await vite.ssrLoadModule("/src/lib/workerStrip.ts");
 });
 after(async () => {
