@@ -848,8 +848,12 @@ export function buildConsoleFixture({
         body: { ...clone(events), events: clone(rows) },
       };
     }
-    if (path === "/v1/epics" || path === "/v1/portfolio") {
-      return { status: 200, body: clone(responses[path]) };
+    const summaryPath = path.replace(/\/+$/, "") || "/";
+    if (summaryPath === "/v1/epics-summary") {
+      return { status: 200, body: clone(responses["/v1/portfolio"]) };
+    }
+    if (summaryPath === "/v1/epics" || summaryPath === "/v1/portfolio") {
+      return { status: 200, body: clone(responses[summaryPath]) };
     }
     if (path.startsWith("/v1/epics/")) {
       const rest = path.slice("/v1/epics/".length);

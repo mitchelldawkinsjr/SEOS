@@ -63,7 +63,7 @@ function assertLegacyContract(body, created, label) {
   }
 }
 
-test.skip(
+test(
   "AC-001: /v1/epics-summary serves the epic overview and /v1/portfolio remains an equal alias",
   async () => {
     const server = await startControlPlane();

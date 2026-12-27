@@ -141,7 +141,11 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         }
         return send(res, 200, { ...result, swept });
       }
-      if (req.method === "GET" && pathname === "/v1/portfolio") {
+      const summaryPath = String(pathname || "").replace(/\/+$/, "") || "/";
+      if (
+        req.method === "GET" &&
+        (summaryPath === "/v1/epics-summary" || summaryPath === "/v1/portfolio")
+      ) {
         return send(res, 200, store.getPortfolio());
       }
       if (req.method === "GET" && pathname === "/v1/epics") {
