@@ -1,0 +1,199 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+const read = (relative) => readFileSync(join(ROOT, relative), "utf8");
+const readJson = (relative) => JSON.parse(read(relative));
+
+function wildcardToRegExp(pattern) {
+  const text = String(pattern);
+  let out = "^";
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch === "*") {
+      if (text[index + 1] === "*") {
+        if (text[index + 2] === "/") {
+          out += "(?:.*/)?";
+          index += 2;
+        } else {
+          out += ".*";
+          index += 1;
+        }
+      } else {
+        out += "[^/]*";
+      }
+    } else if ("\\^$+?.()|[]{}".includes(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  return new RegExp(`${out}$`);
+}
+
+function scriptCovers(script, relativeFile) {
+  const tokens = String(script || "").match(/\S+/g) || [];
+  return tokens.some(
+    (token) =>
+      (token.includes("*") || token === relativeFile) &&
+      wildcardToRegExp(token).test(relativeFile),
+  );
+}
+
+const WIRING_DOC = "docs/M1-WIRING.md";
+
+const REQUIRED_PATHS = [
+  "packages/control-plane/src/ws1-pause/index.mjs",
+  "packages/control-plane/src/ws1-pause/store.mjs",
+  "packages/control-plane/src/ws1-pause/worker.mjs",
+  "packages/control-plane/src/ws1-pause/WIRING.md",
+  "packages/control-plane/src/v2/routes.mjs",
+  "packages/mac-worker/src/worker.mjs",
+  "packages/mac-worker/src/run-v2-launch.mjs",
+  "packages/control-plane/migrations/001_v2_init.sql",
+  "packages/control-plane/migrations/003_remote_launches.sql",
+  "packages/control-plane/migrations/005_remote_launch_heartbeat.sql",
+  "packages/control-plane/test/ws1-pause/pause-store.test.mjs",
+  "packages/control-plane/test/ws1-pause/pause-e2e.test.mjs",
+  "packages/control-plane/test/v2/m1-acceptance.test.mjs",
+  "packages/console/src/ws2-restore/RestoreButton.tsx",
+  "packages/console/src/ws2-restore/restore-controller.js",
+  "packages/console/src/ws2-restore/restore-controller.d.ts",
+  "packages/console/src/ws2-restore/INTEGRATION.md",
+  "packages/console/src/pages/EpicWorkspace.tsx",
+  "packages/console/src/App.tsx",
+  "packages/console/src/api/client.ts",
+  "packages/console/test/ws2-restore/restore-controller.test.mjs",
+  "packages/console/test/ws2-restore/restore-button.test.mjs",
+  "packages/console/test/acceptance/m1.test.mjs",
+  "packages/console/test/acceptance/m1-screenshots-review.test.mjs",
+  "package.json",
+  "packages/control-plane/package.json",
+  "packages/console/package.json",
+  "packages/mac-worker/package.json",
+  "docker-compose.v2.yml",
+  ".github/workflows/ci.yml",
+];
+
+test("M1 wiring record lists both streams and every relative link resolves", () => {
+  const doc = read(WIRING_DOC);
+  const links = [...doc.matchAll(/\]\(([^)]+)\)/g)].map((match) => match[1]);
+  assert.ok(links.length > 0, "wiring record has no markdown links");
+  for (const link of links) {
+    if (/^(?:https?:|mailto:|#)/.test(link)) continue;
+    const target = link.split("#")[0];
+    const resolved = resolve(ROOT, "docs", target);
+    assert.ok(existsSync(resolved), `broken link in ${WIRING_DOC}: ${link}`);
+  }
+  for (const path of REQUIRED_PATHS) {
+    assert.ok(doc.includes(path), `wiring record is missing ${path}`);
+  }
+  assert.match(doc, /WS1 — Pause/);
+  assert.match(doc, /WS2 — Restore/);
+  assert.match(doc, /Surfaces that do not apply/);
+});
+
+test("shared indexes link the M1 wiring docs and those links resolve", () => {
+  const indexLinks = [
+    { file: "README.md", target: "docs/M1-WIRING.md" },
+    { file: "docs/README.md", target: "M1-WIRING.md" },
+    { file: "packages/control-plane/README.md", target: "src/ws1-pause/WIRING.md" },
+    { file: "packages/control-plane/README.md", target: "../../docs/M1-WIRING.md" },
+    { file: "packages/control-plane/README.md", target: "../console/src/ws2-restore/INTEGRATION.md" },
+    { file: "packages/mac-worker/README.md", target: "../control-plane/src/ws1-pause/WIRING.md" },
+    { file: "packages/mac-worker/README.md", target: "../../docs/M1-WIRING.md" },
+    { file: "packages/console/src/ws2-restore/INTEGRATION.md", target: "../../../../docs/M1-WIRING.md" },
+  ];
+  for (const { file, target } of indexLinks) {
+    const content = read(file);
+    assert.ok(content.includes(`](${target})`), `${file} does not link ${target}`);
+    const resolved = resolve(ROOT, dirname(file), target.split("#")[0]);
+    assert.ok(existsSync(resolved), `link in ${file} does not resolve: ${target}`);
+  }
+});
+
+test("M1 suites run through the existing root, package, and CI entry points", () => {
+  const rootScripts = readJson("package.json").scripts;
+  const controlPlaneScripts = readJson("packages/control-plane/package.json").scripts;
+  const consoleScripts = readJson("packages/console/package.json").scripts;
+  const macWorkerScripts = readJson("packages/mac-worker/package.json").scripts;
+
+  for (const ws1Test of [
+    "packages/control-plane/test/ws1-pause/pause-store.test.mjs",
+    "packages/control-plane/test/ws1-pause/pause-e2e.test.mjs",
+  ]) {
+    assert.ok(scriptCovers(rootScripts.test, ws1Test), `root test misses ${ws1Test}`);
+    assert.ok(scriptCovers(rootScripts["test:v2"], ws1Test), `root test:v2 misses ${ws1Test}`);
+  }
+  for (const ws1Test of [
+    "test/ws1-pause/pause-store.test.mjs",
+    "test/ws1-pause/pause-e2e.test.mjs",
+  ]) {
+    assert.ok(scriptCovers(controlPlaneScripts.test, ws1Test), `control-plane test misses ${ws1Test}`);
+  }
+
+  assert.match(
+    rootScripts.test,
+    /(?:--workspace(?:=|\s+)|-w\s*)@seos\/console\b/,
+    "root npm test must run the console workspace suite",
+  );
+  for (const consoleTest of [
+    "test/ws2-restore/restore-controller.test.mjs",
+    "test/ws2-restore/restore-button.test.mjs",
+    "test/acceptance/m1.test.mjs",
+    "test/acceptance/m1-screenshots-review.test.mjs",
+  ]) {
+    assert.ok(scriptCovers(consoleScripts.test, consoleTest), `console test misses ${consoleTest}`);
+  }
+  assert.match(consoleScripts["review:ui"], /playwright/);
+  assert.match(macWorkerScripts.test, /test\/\*\/\*\.test\.mjs/);
+
+  const ci = read(".github/workflows/ci.yml");
+  assert.match(ci, /^\s*- run: npm test\s*$/m);
+  assert.match(ci, /^\s*- run: npm run test:v2\s*$/m);
+  assert.match(ci, /- name: Console scaffold tests\s+run: npm test\s+working-directory: packages\/console/);
+  assert.match(ci, /- name: Mac worker scaffold tests\s+run: npm test\s+working-directory: packages\/mac-worker/);
+  assert.match(ci, /- name: Console type-check\s+run: npx tsc -b\s+working-directory: packages\/console/);
+
+  const screenshotsTest = read("packages/console/test/acceptance/m1-screenshots-review.test.mjs");
+  assert.doesNotMatch(screenshotsTest, /test\.skip\s*\(/, "M1 console acceptance tests are still skipped");
+});
+
+test("M1 reuses existing migrations and preserves existing config bindings", () => {
+  const migrationsDir = join(ROOT, "packages/control-plane/migrations");
+  const files = readdirSync(migrationsDir).filter((file) => file.endsWith(".sql")).sort();
+  for (const used of [
+    "001_v2_init.sql",
+    "003_remote_launches.sql",
+    "005_remote_launch_heartbeat.sql",
+  ]) {
+    assert.ok(files.includes(used), `reused migration missing: ${used}`);
+  }
+  assert.deepEqual(
+    files.filter((file) => /pause|restore|m1/i.test(file)),
+    [],
+    "M1 must not add a migration file",
+  );
+
+  const doc = read(WIRING_DOC);
+  assert.ok(
+    (doc.match(/No new migration \(does not apply\)/g) || []).length >= 2,
+    "wiring record must mark migrations as not applicable for both streams",
+  );
+  assert.match(
+    read("docker-compose.v2.yml"),
+    /SEOS_OWNER_TOKEN_SHA256:\s*\$\{SEOS_OWNER_TOKEN_SHA256:-\}/,
+    "existing owner token digest binding must be preserved",
+  );
+  const rootTest = readJson("package.json").scripts.test;
+  for (const existing of [
+    "packages/control-plane/test/*.test.mjs",
+    "packages/control-plane/test/v2/*.test.mjs",
+    "packages/mac-worker/test/*.test.mjs",
+  ]) {
+    assert.ok(rootTest.includes(existing), `root npm test lost existing suite ${existing}`);
+  }
+});
