@@ -4,10 +4,29 @@ import { startControlPlane } from "../helpers/control-plane.mjs";
 
 const ISO = /^\d{4}-\d{2}-\d{2}T/;
 
+// Literal values a fresh mock control plane reports; never read from the server under test.
+const ORG_ID = "org_local";
+const BUDGET = { meteredRemainingUsd: 50, unknownExposureUsd: 0, freshness: "local" };
+const CAPABILITIES = {
+  mode: "mock",
+  contractVersion: "2.0.0-0",
+  autoMerge: false,
+  autoScope: false,
+  meteredEnabled: false,
+  warmingEnabled: false,
+  adapters: { runtime: "mock", github: "mock" },
+};
+
+/** Every expected field must be there with its value; new fields are allowed. */
+function assertFields(actual, expected, label) {
+  for (const [key, value] of Object.entries(expected)) {
+    assert.deepEqual(actual?.[key], value, `${label} must keep ${key}`);
+  }
+}
+
 /** What /v1/portfolio has always returned. Checked on its own, so an alias that drops fields fails. */
 function assertLegacyContract(body, created, label) {
-  assert.equal(typeof body?.orgId, "string", `${label} must keep orgId`);
-  assert.ok(body.orgId, `${label} must keep orgId`);
+  assert.equal(body?.orgId, ORG_ID, `${label} must keep orgId`);
 
   assert.deepEqual(
     body.epics.map((epic) => epic.id).sort(),
@@ -17,26 +36,31 @@ function assertLegacyContract(body, created, label) {
   for (const input of created) {
     const epic = body.epics.find((row) => row.id === input.id);
     const context = `${label} epic ${input.title}`;
-    assert.equal(epic.orgId, body.orgId, `${context} must keep orgId`);
-    assert.equal(typeof epic.repoId, "string", `${context} must keep repoId`);
-    assert.equal(epic.repo, "local/sandbox", `${context} must keep repo`);
-    assert.equal(epic.title, input.title, `${context} must keep title`);
-    assert.equal(epic.objective, input.objective, `${context} must keep objective`);
-    assert.equal(epic.state, "draft", `${context} must keep state`);
-    assert.ok("githubIssueRef" in epic, `${context} must keep githubIssueRef`);
+    assertFields(
+      epic,
+      {
+        orgId: ORG_ID,
+        repo: "local/sandbox",
+        title: input.title,
+        objective: input.objective,
+        state: "draft",
+        githubIssueRef: input.githubIssueRef,
+      },
+      context,
+    );
+    assert.match(epic.repoId, /^repo_/, `${context} must keep repoId`);
     assert.match(epic.createdAt, ISO, `${context} must keep createdAt`);
     assert.match(epic.updatedAt, ISO, `${context} must keep updatedAt`);
   }
 
-  assert.equal(typeof body.budget?.meteredRemainingUsd, "number", `${label} must keep the budget left`);
-  assert.equal(typeof body.budget.unknownExposureUsd, "number", `${label} must keep unknown exposure`);
-  assert.equal(body.budget.freshness, "local", `${label} must keep budget freshness`);
-  assert.ok("observedAt" in body.budget, `${label} must keep the budget time`);
+  assertFields(body.budget, BUDGET, `${label} budget`);
+  assert.match(body.budget.observedAt, ISO, `${label} budget must keep observedAt`);
 
-  assert.equal(body.capabilities?.mode, "mock", `${label} must keep the running mode`);
-  assert.equal(typeof body.capabilities.contractVersion, "string", `${label} must keep the contract version`);
-  assert.equal(typeof body.capabilities.autoMerge, "boolean", `${label} must keep autoMerge`);
-  assert.equal(body.capabilities.adapters?.runtime, "mock", `${label} must keep the adapters`);
+  assertFields(body.capabilities, CAPABILITIES, `${label} capabilities`);
+  // Their contents follow the environment and catalogs, so only their presence is pinned.
+  for (const key of ["cezar", "opencode", "subscriptions", "ownerBudget", "notes"]) {
+    assert.ok(body.capabilities[key], `${label} capabilities must keep ${key}`);
+  }
 }
 
 test.skip(
@@ -54,8 +78,16 @@ test.skip(
 
       const created = [];
       for (const input of [
-        { title: "AC-001 first epic", objective: "exercises both summary endpoints" },
-        { title: "AC-001 second epic", objective: "keeps the legacy epic list populated" },
+        {
+          title: "AC-001 first epic",
+          objective: "exercises both summary endpoints",
+          githubIssueRef: "local/sandbox#7",
+        },
+        {
+          title: "AC-001 second epic",
+          objective: "keeps the legacy epic list populated",
+          githubIssueRef: null,
+        },
       ]) {
         created.push({ ...input, id: (await server.createEpic(input)).id });
       }
