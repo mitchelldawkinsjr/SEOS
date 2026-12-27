@@ -13,6 +13,7 @@
 - Choose a long random owner token (`openssl rand -hex 32`, different from `CONTROL_PLANE_TOKEN`) and set only its SHA-256 on the control plane: `SEOS_OWNER_TOKEN_SHA256=$(printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1)`. Agents launched on the same host can read the server's environment (`/proc/<pid>/environ`), so the token itself never goes there. `server.mjs` hashes the presented token, compares digests, accepts the owner token for every route and passes `principal: "owner"` to the router only for it.
 - Any other caller, including the worker token or open mode, is `principal: "agent"` and gets `403 E08` from restore, whatever `actor` the body claims. The audit row records the authenticated principal (`owner`), not the body's `actor`.
 - If `SEOS_OWNER_TOKEN_SHA256` is not set, restore over HTTP is refused (fail closed).
+- Limit: with `SEOS_V2_EXECUTION=local`, agents run as the same OS user as the server. The API refuses them, but the OS does not stop them writing the SQLite file directly. Keep `SEOS_V2_EXECUTION=remote` (the `docker-compose.v2.yml` default) where agents are not trusted.
 
 ## Console (wired)
 

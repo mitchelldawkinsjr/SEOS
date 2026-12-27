@@ -26,6 +26,9 @@ const OWNER_TOKEN_HASH = (() => {
   const digest = Buffer.from(hex, "hex");
   return timingSafeEqual(digest, sha256(TOKEN)) ? null : digest;
 })();
+// Node opens a debugger on SIGUSR1, which a local agent could send to read a presented owner
+// token from memory; having a listener turns that off.
+process.on("SIGUSR1", () => {});
 const WORKER_STALE_SECONDS = Number(process.env.WORKER_STALE_SECONDS || 90);
 const V2_ENABLED = process.env.SEOS_V2_ENABLED !== "0";
 

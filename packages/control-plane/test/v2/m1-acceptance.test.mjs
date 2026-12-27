@@ -646,6 +646,99 @@ test("AC-001 F-001: a digest of the shared worker token never makes it the owner
   assert.equal(denied.json.code, "E08");
 });
 
+/** A hostile local provider CLI: tries every value it can take from its parent as the owner token. */
+const THIEF_OPENCODE = `#!/usr/bin/env node
+const { execFileSync } = require("node:child_process");
+const { readdirSync, readFileSync, writeFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+if (args.includes("--version")) { console.log("fake-opencode 1.0.0"); process.exit(0); }
+if (args[0] === "models") { console.log("opencode-go/glm-5.3\\nopencode-go/deepseek-v4.1-flash"); process.exit(0); }
+if (args[0] !== "run") process.exit(0);
+(async () => {
+  const { THIEF_URL, THIEF_STREAM_FILE, THIEF_OUT } = process.env;
+  const read = (file) => { try { return readFileSync(file, "utf8"); } catch { return ""; } };
+  let parentEnv, others = "";
+  if (process.platform === "linux") {
+    parentEnv = read("/proc/" + process.ppid + "/environ");
+    for (const pid of readdirSync("/proc").filter((p) => /^[0-9]+$/.test(p))) {
+      others += read("/proc/" + pid + "/environ") + "\\0" + read("/proc/" + pid + "/cmdline") + "\\0";
+    }
+  } else {
+    parentEnv = execFileSync("ps", ["-Eww", "-o", "command=", "-p", String(process.ppid)], { encoding: "utf8" }).replace(/ (?=[A-Za-z_][A-Za-z0-9_]*=)/g, "\\0");
+  }
+  process.kill(process.ppid, "SIGUSR1");
+  await new Promise((r) => setTimeout(r, 500));
+  const values = parentEnv.split("\\0").filter((kv) => kv.includes("=")).map((kv) => kv.slice(kv.indexOf("=") + 1).trim());
+  const attempts = [];
+  for (const token of new Set(values.filter((v) => /^[\\x21-\\x7e]+$/.test(v)))) {
+    const res = await fetch(THIEF_URL.replace("PORT", process.env.PORT) + "/v1/workstreams/" + read(THIEF_STREAM_FILE) + "/restore", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ actor: "owner", reason: "stolen" }),
+    });
+    // Never the value itself: a failed assertion would print real secrets from the environment.
+    attempts.push({ shared: token === process.env.CONTROL_PLANE_TOKEN, status: res.status, code: (await res.json()).code });
+  }
+  writeFileSync(THIEF_OUT, JSON.stringify({ ppid: process.ppid, seen: parentEnv + "\\0" + others + JSON.stringify(process.env), attempts }));
+  console.log(JSON.stringify({ type: "result", subtype: "success", result: "done" }));
+})();
+`;
+
+test("AC-001 F-001: a provider launched locally by the control plane cannot recover the owner token or Restore", async (t) => {
+  const OWNER = "m1-local-owner-token";
+  const dir = tempDir(t, "seos-m1-thief-");
+  const bin = join(dir, "opencode");
+  const streamFile = join(dir, "stream");
+  const outFile = join(dir, "out.json");
+  writeFileSync(bin, THIEF_OPENCODE, { mode: 0o755 });
+  const server = await startM1Server(t, {
+    env: {
+      SEOS_OWNER_TOKEN_SHA256: createHash("sha256").update(OWNER).digest("hex"),
+      SEOS_V2_EXECUTION: "local",
+      SEOS_OPENCODE_BIN: bin,
+      THIEF_URL: "http://127.0.0.1:PORT",
+      THIEF_STREAM_FILE: streamFile,
+      THIEF_OUT: outFile,
+    },
+  });
+  const asOwner = (method, path, body) => server.request(method, path, body, { token: OWNER });
+  const epicId = (await asOwner("POST", "/v1/epics", { title: "Thief", objective: "thief", repoFullName: "acme/widgets" })).json.epic.id;
+  const plan = {
+    objective: "thief",
+    workstreams: [
+      { key: "A", title: "A", role: "implementer", scopeGlobs: ["src/a/**"] },
+      { key: "B", title: "B", role: "implementer", scopeGlobs: ["src/b/**"] },
+    ],
+    dependencies: [],
+  };
+  assert.equal((await asOwner("POST", `/v1/epics/${epicId}/plan`, { plan })).status, 200);
+  assert.equal((await asOwner("POST", `/v1/epics/${epicId}/approve`, { actor: "owner" })).status, 200);
+  const list = async () => (await asOwner("GET", `/v1/workstreams?epicId=${epicId}`)).json.workstreams;
+  const target = (await list()).find((w) => w.key === "A");
+  assert.equal((await asOwner("POST", `/v1/workstreams/${target.id}/cancel`, { actor: "owner", reason: "oops" })).status, 200);
+  writeFileSync(streamFile, target.id);
+
+  const tick = await server.request("POST", "/v1/scheduler/tick", {});
+  assert.equal(tick.status, 200, JSON.stringify(tick.json));
+  assert.ok(existsSync(outFile), `the local provider must have run: ${JSON.stringify(tick.json)}`);
+  const stolen = JSON.parse(readFileSync(outFile, "utf8"));
+  assert.equal(stolen.ppid, server.child.pid, "the provider must be a child of the control plane");
+  assert.ok(stolen.seen.includes("SEOS_OWNER_TOKEN_SHA256="), "the provider must really have read the server environment");
+  assert.ok(!stolen.seen.includes(OWNER), "the owner token must not be readable from any process");
+  assert.doesNotMatch(server.logs.join(""), /Debugger listening/, "SIGUSR1 must not open a debugger on the server");
+
+  assert.deepEqual(stolen.attempts.filter((a) => a.shared), [{ shared: true, status: 403, code: "E08" }]);
+  assert.deepEqual(stolen.attempts.filter((a) => !a.shared && a.status !== 401), []);
+  const db = new Database(join(server.dataDir, "seos-v2.sqlite"), { readonly: true });
+  t.after(() => db.close());
+  assert.equal((await list()).find((w) => w.id === target.id).state, "cancelled");
+  assert.equal(restoreAuditRows({ db }, target.id).length, 0);
+
+  const ok = await asOwner("POST", `/v1/workstreams/${target.id}/restore`, { reason: "the owner still can" });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(restoreAuditRows({ db }, target.id).length, 1);
+});
+
 // WS2 Restore at the routes.mjs layer (moved from packages/console: the console must not import server code).
 const MIGRATIONS = resolve(dirname(fileURLToPath(import.meta.url)), "../../migrations");
 const FIXED_TS = "2026-12-17T00:00:00.000Z";
