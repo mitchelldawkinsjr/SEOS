@@ -1877,10 +1877,85 @@ tr.gate-human td:first-child,
   padding: var(--gutter-sm) 0;
 }
 
+.worker-tag {
+  padding: 0 var(--gutter-xs);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-sm);
+  color: var(--on-surface-variant);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.worker-work {
+  max-width: 36ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Wide screens name the work of cloud agents only; attached workers keep their short chip. */
+.worker-chip:not(.worker-cloud) .worker-work,
+.worker-summary {
+  display: none;
+}
+
+/* Phone: one line, and the list opens under it. */
 @media (max-width: 720px) {
+  .worker-summary {
+    display: flex;
+    align-items: center;
+    gap: var(--gutter-sm);
+    width: 100%;
+    min-height: 36px;
+    padding: 0 var(--gutter-lg);
+    border: 0;
+    background: none;
+    color: var(--on-surface);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .worker-summary-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .worker-summary-cloud {
+    color: var(--on-surface-variant);
+    white-space: nowrap;
+  }
+
+  .worker-summary .material-symbols-outlined {
+    font-size: 18px;
+  }
+
   .worker-strip-inner {
+    display: none;
+  }
+
+  .worker-strip.is-open .worker-strip-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    max-height: 50vh;
+    overflow-y: auto;
+    padding: 0 var(--gutter-lg) var(--gutter-sm);
+  }
+
+  .worker-chip {
+    display: flex;
+  }
+
+  .worker-chip .worker-work,
+  .worker-chip:not(.worker-cloud) .worker-work {
+    display: block;
+    flex-basis: 100%;
+    max-width: none;
     padding-left: var(--gutter-lg);
-    padding-right: var(--gutter-lg);
   }
 }
 

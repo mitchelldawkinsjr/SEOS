@@ -5,6 +5,7 @@ import type { Agent } from "../api/types";
 import { DataState } from "../components/DataState";
 import { useResource } from "../hooks/useResource";
 import { describeRuntimePosture, formatWhen } from "../lib/format";
+import { cloudAgentName, cloudSentence } from "../lib/workerStrip";
 
 export function OnboardingPage() {
   const { state, reload } = useResource(() => api.getCapabilities(), []);
@@ -154,6 +155,9 @@ export function OnboardingPage() {
                     <div className="section-head">
                       <h2 id="agents-title">Agent roster</h2>
                       <p>Workers seen in the last 6 hours and the run each one holds.</p>
+                      {agents.state.status === "success" && agents.state.data.cloud ? (
+                        <p>{cloudSentence(agents.state.data.cloud, Date.now())}.</p>
+                      ) : null}
                     </div>
                     <DataState
                       state={agents.state}
@@ -181,9 +185,9 @@ export function OnboardingPage() {
                               {rows.map((a) => (
                                 <tr key={a.id}>
                                   <td>
-                                    {a.displayName}
+                                    {a.cloud ? cloudAgentName(a.agent) : a.displayName}
                                     <br />
-                                    <span className="muted mono">{a.runtime || "—"}</span>
+                                    <span className="muted mono">{a.cloud ? "cloud" : a.runtime || "—"}</span>
                                   </td>
                                   <td>
                                     <span
