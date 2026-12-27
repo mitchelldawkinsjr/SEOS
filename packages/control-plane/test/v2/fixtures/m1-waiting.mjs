@@ -42,7 +42,7 @@ export const FEED_REASONS = Object.freeze({
 
 export const FEED_ACTION_PATTERNS = Object.freeze({
   plan: /approve/i,
-  scope: /scope|widen|resume|fixup/i,
+  scope: /widen_and_resume/,
   review: /fixup/i,
   resume: /resume/i,
   merge: /merge/i,
@@ -88,7 +88,7 @@ export function assertFeedEnvelope(feed, label = "feed") {
   assert.equal(new Set(ids).size, ids.length, `${label}: item ids must be unique`);
 }
 
-export function assertFeedAge(item, feed, label = item?.id || "item") {
+export function assertFeedAge(item, feed, label = item?.id || "item", parkedAt = item.since) {
   assert.ok(
     Number.isFinite(item?.ageSeconds) && item.ageSeconds >= 0,
     `${label} must carry a non-negative ageSeconds`
@@ -97,7 +97,8 @@ export function assertFeedAge(item, feed, label = item?.id || "item") {
     item.since && Number.isFinite(Date.parse(item.since)),
     `${label} must carry an ISO since timestamp`
   );
-  const expected = (Date.parse(feed.asOf) - Date.parse(item.since)) / 1000;
+  assert.equal(Date.parse(item.since), Date.parse(parkedAt), `${label}: since must match the park time`);
+  const expected = (Date.parse(feed.asOf) - Date.parse(parkedAt)) / 1000;
   assert.ok(
     Math.abs(item.ageSeconds - expected) <= 5,
     `${label}: ageSeconds (${item.ageSeconds}) must match asOf - since (~${expected.toFixed(1)}s)`
@@ -137,6 +138,11 @@ export function assertFeedItem(
   );
   const action = actionTextOf(item);
   assert.ok(action.length > 0, `${label} must carry the action that clears it`);
+  if (reasonValue === FEED_REASONS.scope) {
+    assert.equal(item.action.kind, "widen_and_resume");
+    assert.equal(item.action.method, "POST");
+    assert.equal(item.action.path, `/v1/workstreams/${encodeURIComponent(item.workstreamId)}/scope-decision`);
+  }
   if (actionPattern) {
     assert.match(action, actionPattern, `${label} action must match ${actionPattern}: ${action}`);
   }

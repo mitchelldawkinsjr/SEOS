@@ -42,14 +42,15 @@ import {
 // duplicates, so the skipped AC-001 assertions cannot pass vacuously.
 test("AC-001 checks: the feed oracle rejects an unknown reason, missing age/action and duplicate rows", () => {
   const now = new Date();
+  const parkedAt = new Date(now.getTime() - 60_000).toISOString();
   const item = {
     id: "ws:a",
     kind: "scope",
     workstreamId: "ws-a",
     reason: FEED_REASONS.scope,
     summary: "needs the shared types",
-    since: new Date(now.getTime() - 10_000).toISOString(),
-    ageSeconds: 10,
+    since: parkedAt,
+    ageSeconds: 60,
     action: { kind: "widen_and_resume", method: "POST", path: "/v1/workstreams/ws-a/scope-decision" },
   };
   const feed = { asOf: now.toISOString(), count: 1, items: [item] };
@@ -91,6 +92,32 @@ test("AC-001 checks: the feed oracle rejects an unknown reason, missing age/acti
     "asking for one row per stream must catch duplicates"
   );
 });
+
+for (const [label, mutation] of [
+  ["resume only", { action: "resume" }],
+  ["wrong target", { action: { kind: "widen_and_resume", method: "POST", path: "/v1/workstreams/ws-b/scope-decision" } }],
+  ["reset age", { ageSeconds: 0, since: "2026-01-01T00:01:00.000Z" }],
+]) {
+  test(`AC-001 F-001: the scope feed oracle rejects ${label}`, () => {
+    const parkedAt = "2026-01-01T00:00:00.000Z";
+    const feed = { asOf: "2026-01-01T00:01:00.000Z" };
+    const item = {
+      workstreamId: "ws-a",
+      kind: "scope",
+      reason: "scope_gap",
+      summary: "needs shared types",
+      since: parkedAt,
+      ageSeconds: 60,
+      action: { kind: "widen_and_resume", method: "POST", path: "/v1/workstreams/ws-a/scope-decision" },
+    };
+    function check(row) {
+      assertFeedItem(row, { reason: FEED_REASONS.scope, actionPattern: FEED_ACTION_PATTERNS.scope });
+      assertFeedAge(row, feed, "scope", parkedAt);
+    }
+    check(item);
+    assert.throws(() => check({ ...item, ...mutation }), assert.AssertionError);
+  });
+}
 
 test.skip(
   "AC-001: the feed lists every waiting_human stream and unapproved plan exactly once with its park reason, age and action",
@@ -345,11 +372,14 @@ test.skip(
       ],
     });
     const ws = seeded.byKey.A;
+    const parkedAt = new Date();
+    t.mock.timers.enable({ apis: ["Date"], now: parkedAt });
     await w.parkScopeGap(ws, {
       paths: ["lib/types.ts", "pkg/covered.ts", "lib/extra/**"],
       reason: "needs shared types",
     });
 
+    t.mock.timers.tick(60_000);
     const feedBefore = await w.feed();
     assertFeedEnvelope(feedBefore);
     const card = assertSingleFeedItemForWorkstream(feedBefore, ws.id, "scope-gap stream");
@@ -358,7 +388,8 @@ test.skip(
       reason: FEED_REASONS.scope,
       actionPattern: FEED_ACTION_PATTERNS.scope,
     });
-    assertFeedAge(card, feedBefore);
+    assertFeedAge(card, feedBefore, "scope-gap stream", parkedAt);
+    assert.equal(card.ageSeconds, 60);
     assert.deepEqual([...card.scope.current].sort(), ["pkg/**"]);
     assert.deepEqual(
       [...card.scope.asked].sort(),
@@ -369,7 +400,7 @@ test.skip(
     assert.equal(scopeAuditRows(w.store, ws.id).length, 0, "nothing audited before the decision");
 
     const reason = "Owner approved the shared types from the card";
-    const decision = await w.scopeDecision(ws.id, {
+    const decision = await w.call(card.action.method, card.action.path, {
       actor: "owner",
       reason,
       globs: card.scope.asked,
@@ -438,7 +469,7 @@ test.skip(
     );
 
     const reason = "Review needs shared state before the fix round";
-    const decision = await w.scopeDecision(ws.id, {
+    const decision = await w.call(card.action.method, card.action.path, {
       actor: "owner",
       reason,
       globs: card.scope.asked,
@@ -514,7 +545,7 @@ test.skip(
 
     // The single Widen and resume action with the held path is refused without
     // partially widening the free path or resuming the stream.
-    const refused = await w.scopeDecision(A.id, {
+    const refused = await w.call(card.action.method, card.action.path, {
       actor: "owner",
       reason: "try widening both paths",
       globs: card.scope.asked,
@@ -568,7 +599,7 @@ test.skip(
     assert.ok(rowB.scopeGlobs.includes("lib/b/**"), "holder keeps its other paths");
 
     const reason = "Widen from the card after sharing the held file";
-    const decision = await w.scopeDecision(A.id, {
+    const decision = await w.call(card.action.method, card.action.path, {
       actor: "owner",
       reason,
       globs: ["lib/types.ts", "lib/free.ts"],
