@@ -172,7 +172,23 @@ async function waitForRouteReady(page, route, viewport) {
   );
 }
 
+async function assertFixtureRendered(page, route) {
+  const failure = page.locator("#seos-token:visible, .state-error:visible").first();
+  if (await failure.count()) {
+    const detail = await failure.evaluate((element) =>
+      element.id === "seos-token" ? "Sign-in prompt displayed" : element.innerText,
+    );
+    throw new Error(`Fixture failed for ${route.path}: ${detail}`);
+  }
+}
+
 async function captureRoute(page, { baseUrl, route, viewport, outDir }) {
+  let unauthorized = false;
+  page.on("response", (response) => {
+    if (response.status() === 401 && new URL(response.url()).pathname.startsWith("/v1/")) {
+      unauthorized = true;
+    }
+  });
   const response = await page.goto(`${baseUrl}${route.path}`, {
     waitUntil: "domcontentloaded",
     timeout: 30_000,
@@ -186,10 +202,8 @@ async function captureRoute(page, { baseUrl, route, viewport, outDir }) {
   if (new URL(page.url()).pathname !== route.path) {
     throw new Error(`Expected ${route.path}, rendered ${page.url()}`);
   }
-  const failure = page.locator(".state-error:visible").first();
-  if (await failure.count()) {
-    throw new Error(`Fixture failed for ${route.path}: ${await failure.innerText()}`);
-  }
+  if (unauthorized) throw new Error(`Fixture failed for ${route.path}: HTTP 401`);
+  await assertFixtureRendered(page, route);
 
   const metrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
@@ -199,7 +213,6 @@ async function captureRoute(page, { baseUrl, route, viewport, outDir }) {
       document.body?.scrollHeight ?? 0,
     ),
   }));
-
   const relativeFile = `${viewport.name}/${route.name}.png`;
   const file = join(outDir, viewport.name, `${route.name}.png`);
   await mkdir(join(outDir, viewport.name), { recursive: true });

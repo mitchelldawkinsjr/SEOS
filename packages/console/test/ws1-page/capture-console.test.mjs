@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CONSOLE_ROUTES, VIEWPORTS } from "../fixtures/m1-console-fixture.mjs";
+import { buildConsoleFixture, CONSOLE_ROUTES, VIEWPORTS } from "../fixtures/m1-console-fixture.mjs";
 import {
   loadReviewArtifacts,
   startControlPlaneSentinel,
@@ -136,6 +136,18 @@ test("WS1: captureConsolePages captures every route at desktop and phone sizes a
 
   // The screenshot manifest must not look like the WS2 review report.
   assert.deepEqual(loadReviewArtifacts({ root: outDir }).sources, []);
+});
+
+test("WS1: rejected fixture credentials cannot produce a sign-in screenshot", async (t) => {
+  const outDir = tempDir(t);
+  const fixture = buildConsoleFixture();
+  fixture.resolveFixtureRequest = () => ({ status: 401, body: { message: "Unauthorized" } });
+  await assert.rejects(
+    captureConsolePages({ outDir, fixture, routes: [CONSOLE_ROUTES[0]], viewports: [VIEWPORTS[0]] }),
+    /Fixture failed for \//,
+  );
+  assert.equal(existsSync(join(outDir, "desktop/home.png")), false);
+  assert.equal(existsSync(join(outDir, "screenshots.json")), false);
 });
 
 test("WS1: one CLI command captures all screenshots without touching a live control plane", async (t) => {
