@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { buildConsoleFixture } from "../fixtures/m1-console-fixture.mjs";
 import {
   EPICS_NAV_ITEM,
   EPICS_PAGE_TITLE,
@@ -88,5 +89,19 @@ test("WS1 API: /v1/epics-summary is canonical and /v1/portfolio is an equal alia
     undefined,
   ]) {
     assert.equal(isEpicsSummaryPath(path), false, String(path));
+  }
+});
+
+test("WS1 fixture: canonical and legacy summary paths serve the same payload", () => {
+  const fixture = buildConsoleFixture();
+  const canonical = fixture.resolveFixtureRequest({ pathname: "/v1/epics-summary" });
+  const legacy = fixture.resolveFixtureRequest({ pathname: "/v1/portfolio" });
+  assert.equal(canonical.status, 200);
+  assert.equal(legacy.status, 200);
+  assert.deepEqual(canonical.body, legacy.body);
+  for (const path of ["/v1/epics-summary/", "/v1/portfolio/", "/v1/portfolio?fresh=true"]) {
+    const response = fixture.resolveFixtureRequest({ pathname: path });
+    assert.equal(response.status, 200, path);
+    assert.deepEqual(response.body, legacy.body, path);
   }
 });
