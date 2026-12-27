@@ -10,6 +10,7 @@
  * (external_source, external_id) upserts and the API key, records every write,
  * and can fail or block one write to exercise partial and concurrent retries.
  */
+import assert from "node:assert/strict";
 import { createServer as createHttpServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { createPlaneIntegration } from "../../../src/v2/plane-sync.mjs";
@@ -21,6 +22,12 @@ export const PLANE_WORKSPACE = "acme";
 export const REPO = "acme/widgets";
 export const OTHER_REPO = "acme/other";
 
+// The Plane contract AC-001 pins, stated here rather than read from the implementation:
+// an epic's work item is identified by (EPIC_SOURCE, SEOS epic id), and one managed label,
+// named exactly WAITING_LABEL, marks epics with something waiting on the owner.
+export const EPIC_SOURCE = "seos";
+export const WAITING_LABEL = "waiting";
+
 const jsonResponse = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
     status,
@@ -28,6 +35,42 @@ const jsonResponse = (data, status = 200, headers = {}) =>
   });
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
+
+/** The provider identity an epic must have in Plane, derived from the SEOS epic alone. */
+export const epicIdentity = (epic) => `${EPIC_SOURCE}:${epic.id}`;
+
+/** Every epic is in Plane exactly once under its own identity, and nothing else is. */
+export function assertEpicIdentities(items, epics) {
+  assert.deepEqual(
+    items.map((item) => `${item.external_source}:${item.external_id}`).sort(),
+    epics.map(epicIdentity).sort(),
+    "Plane items must carry exactly the seeded epics' identities, once each"
+  );
+}
+
+/** The managed waiting label, matched by its exact name; look-alikes such as "Not waiting" fail. */
+export function managedWaitingLabel(labels) {
+  assert.deepEqual(
+    labels.map((label) => label.name).filter((name) => /waiting/i.test(name)),
+    [WAITING_LABEL],
+    `sync creates exactly one waiting label, named "${WAITING_LABEL}"`
+  );
+  return labels.find((label) => label.name === WAITING_LABEL);
+}
+
+/** Epics in `waitingEpics` carry the managed label (checked by id); every other item does not. */
+export function assertWaitingLabels(fake, waitingEpics) {
+  const label = managedWaitingLabel(fake.db.labels);
+  const waiting = new Set(waitingEpics.map(epicIdentity));
+  for (const item of fake.db.items) {
+    const expected = waiting.has(`${item.external_source}:${item.external_id}`);
+    assert.equal(
+      (item.label_ids || []).filter((id) => id === label.id).length,
+      expected ? 1 : 0,
+      `${item.name} must ${expected ? "" : "not "}carry the waiting label`
+    );
+  }
+}
 
 /** In-memory Plane v2 API double for SEOS epics. Identity is (external_source, external_id). */
 export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPACE } = {}) {
@@ -180,7 +223,7 @@ export function createFakePlane({ apiKey = PLANE_KEY, workspace = PLANE_WORKSPAC
     },
     labelsFor,
     waitingLabels(item) {
-      return labelsFor(item).filter((label) => /waiting/i.test(label.name));
+      return labelsFor(item).filter((label) => label.name === WAITING_LABEL);
     },
     snapshot() {
       return clone(db);

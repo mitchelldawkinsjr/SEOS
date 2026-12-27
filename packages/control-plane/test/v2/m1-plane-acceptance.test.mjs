@@ -13,6 +13,9 @@ import {
   PLANE_WORKSPACE,
   REPO,
   OTHER_REPO,
+  WAITING_LABEL,
+  assertEpicIdentities,
+  assertWaitingLabels,
   createFakePlane,
   createPlaneHarness,
   startFakePlaneHttpServer,
@@ -23,6 +26,48 @@ import { M1_TOKEN, sleep, startM1Server, waitFor } from "./fixtures/m1.mjs";
 const accepted = (status) => [200, 201, 202].includes(status);
 const describe = (res) => `status ${res.status}: ${JSON.stringify(res.data ?? res.json ?? res)}`;
 const runFailed = (run) => ["partial", "failed"].includes(run?.status);
+
+// These two run today: they prove the AC-001 assertions below reject a wrong sync, which the
+// skipped tests cannot show until WS1 lands.
+const EPICS = ["ep-1", "ep-2", "ep-3", "ep-4", "ep-5"].map((id) => ({ id }));
+
+function syncedPlane({ labelName = WAITING_LABEL, ids = EPICS.map((epic) => epic.id) } = {}) {
+  const fake = createFakePlane();
+  fake.db.labels.push({ id: "label-1", name: labelName });
+  ids.forEach((id, index) =>
+    fake.db.items.push({
+      id: `item-${index}`,
+      name: "Same title",
+      external_source: "seos",
+      external_id: id,
+      label_ids: index < 2 ? ["label-1"] : [],
+    })
+  );
+  return fake;
+}
+
+test("AC-001 checks: one epic exported twice in place of another fails the identity check", () => {
+  assertEpicIdentities(syncedPlane().db.items, EPICS);
+  for (const ids of [
+    ["ep-1", "ep-2", "ep-3", "ep-3-copy", "ep-5"], // second identity for ep-3, ep-4 omitted
+    ["ep-1", "ep-2", "ep-3", "ep-3", "ep-5"],
+    ["ep-1", "ep-2", "ep-3", "ep-5"],
+  ]) {
+    assert.throws(() => assertEpicIdentities(syncedPlane({ ids }).db.items, EPICS), assert.AssertionError);
+  }
+});
+
+test("AC-001 checks: a waiting label with another name, or on the wrong epics, fails", () => {
+  const waiting = EPICS.slice(0, 2);
+  assertWaitingLabels(syncedPlane(), waiting);
+  for (const labelName of ["Not waiting", "Waiting", "awaiting review"]) {
+    const fake = syncedPlane({ labelName });
+    assert.throws(() => assertWaitingLabels(fake, waiting), assert.AssertionError);
+    assert.equal(fake.waitingLabels(fake.db.items[0]).length, 0, `${labelName} is not the waiting label`);
+  }
+  assert.throws(() => assertWaitingLabels(syncedPlane(), EPICS.slice(0, 1)), assert.AssertionError);
+  assert.throws(() => assertWaitingLabels(syncedPlane(), EPICS.slice(0, 3)), assert.AssertionError);
+});
 
 test.skip(
   "AC-001: one repo's epics appear in Plane once each with the waiting label",
@@ -65,30 +110,16 @@ test.skip(
       assert.notEqual(item.name, "Other repo epic");
       assert.notEqual(item.name, "Other tenant epic");
     }
-    assert.notEqual(activeOne.epic.id, activeTwo.epic.id);
     assert.equal(activeOne.epic.repo, REPO);
 
+    // Each epic under its own identity: one epic exported twice cannot stand in for another.
+    assertEpicIdentities(
+      items,
+      [waitingPlan, waitingPaused, activeOne, activeTwo, draft].map((seeded) => seeded.epic)
+    );
+
     // Waiting label: exactly one managed label, applied only to epics with something waiting on the owner.
-    const waitingLabels = h.fake.db.labels.filter((label) => /waiting/i.test(label.name));
-    assert.equal(waitingLabels.length, 1, "sync creates exactly one waiting label");
-    const waitingNamed = new Set([waitingPlan.epic.title, waitingPaused.epic.title]);
-    for (const item of items) {
-      const attached = h.fake.waitingLabels(item);
-      if (waitingNamed.has(item.name)) {
-        assert.equal(
-          attached.length,
-          1,
-          `${item.name} must carry the waiting label, got [${attached.map((l) => l.name)}]`
-        );
-        assert.equal(attached[0].id, waitingLabels[0].id);
-      } else {
-        assert.equal(
-          attached.length,
-          0,
-          `${item.name} must not carry the waiting label, got [${attached.map((l) => l.name)}]`
-        );
-      }
-    }
+    assertWaitingLabels(h.fake, [waitingPlan.epic, waitingPaused.epic]);
 
     // Rerunning the same sync changes nothing and performs no writes.
     const snapshot = h.fake.snapshot();
