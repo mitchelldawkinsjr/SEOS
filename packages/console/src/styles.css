@@ -1915,6 +1915,11 @@ tr.gate-human td:first-child,
     overflow-x: auto;
   }
 
+  .ops-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ops-grid > *,
   .hero-actions,
   .hero-actions label {
     min-width: 0;

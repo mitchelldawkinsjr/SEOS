@@ -165,20 +165,14 @@ test("WS2 review covers Runtime and epic workspace at both sizes with reproducib
   assertFinding(report, "runtime", "desktop", "should", "data-raw-clock-time");
   assertFinding(report, "runtime", "desktop", "should", "words-internal-id-label");
   assertFinding(report, "runtime", "desktop", "should", "controls-duplicate-button-name");
-  assertFinding(report, "runtime", "phone", "blocker", "layout-horizontal-overflow");
   assertFinding(report, "epic-workspace", "desktop", "should", "controls-primary-action-count");
   assertFinding(report, "epic-workspace", "desktop", "should", "design-amber-reserved");
   assertFinding(report, "epic-workspace", "desktop", "should", "controls-duplicate-button-name");
   assertFinding(report, "epic-workspace", "desktop", "nice", "layout-numeric-alignment");
-  assertFinding(report, "epic-workspace", "phone", "blocker", "layout-horizontal-overflow");
-  assert.ok(
-    !report.findings.some(
-      (finding) =>
-        finding.page === "runtime" &&
-        finding.size === "desktop" &&
-        finding.check === "layout-horizontal-overflow",
-    ),
-    "desktop Runtime must not be flagged for horizontal overflow",
+  assert.deepEqual(
+    report.findings.filter((finding) => finding.check === "layout-horizontal-overflow"),
+    [],
+    "neither page may scroll sideways at desktop or phone width",
   );
 
   const runtimeOverflow = assertFinding(
