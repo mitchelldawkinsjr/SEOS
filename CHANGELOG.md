@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A cloud claim wakes one parked stream at most**: a cloud worker whose rescued stream is still waiting for its launch gets `rescued.pending` back instead of resuming another stream, and no rescue happens while every scheduler slot is busy (a rescue waiting for its launch counts as busy). Claiming twice while slots were full used to wake a second parked stream that then waited, unheld, for any worker.
+- **Fix rounds reach cloud workers with their findings**: a cloud claim for a fix round now carries the stream's PR and the open findings of its latest rejected review (`launch.reviewFindings`), and the brief lists them when the task text does not.
 - **Claude connector sign-in finishes**: the SEOS MCP sign-in page now lets its form redirect to the hosts allowed for registration (`SEOS_MCP_OAUTH_REDIRECT_HOSTS`). Its `form-action 'self'` rule made browsers block the return to Claude after Allow.
 - **Merge conflicts finish in a sandbox**: the Mac worker stages conflicted files itself once the agent has removed their markers. The Codex sandbox refuses `git add` in a worktree, so a resolved merge was reported as `unresolved_conflicts` until the stream parked. Binary, `-merge` and delete conflicts still stop the run.
 - **Steward agent**: `SEOS_V2_STEWARD_ACTORS` names agent identities that may resume parked streams (not owner pauses or exhausted escalation), grant a capped number of fixups after the repair limit (`SEOS_V2_STEWARD_MAX_FIXUPS`, default 1) and widen a stream's scope through the new add-only `POST /v1/workstreams/:id/scope`. Every steward action is logged with `steward: true` and its reason. Empty by default, so nothing changes until the owner opts in.
