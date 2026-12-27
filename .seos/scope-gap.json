@@ -1,1 +1,11 @@
-{"paths":["package.json","packages/control-plane/test/v2/m1-acceptance.test.mjs","packages/control-plane/src/v2/routes.mjs"],"reason":"WS1 requires CI to discover the scoped regression tests, enabling the existing two pause AC-001 tests, and production routing to install pause support on createV2Store. These shared paths are outside the approved fixup scope."}
+{
+  "paths": [
+    "packages/console/src/pages/Epics.tsx",
+    "packages/console/src/api/client.ts",
+    "packages/control-plane/src/v2/routes.mjs",
+    "packages/console/test/fixtures/m1-console-fixture.mjs",
+    "packages/console/test/m1/ac-001-console.test.mjs",
+    "packages/console/test/m1/ac-001-api.test.mjs"
+  ],
+  "reason": "WS1's runnable rename contract and tests live in packages/console/src/ws1-rename/** and packages/console/test/ws1-rename/**. The shared console page still renders /v1/portfolio, the API client still calls /v1/portfolio, and the control-plane router does not yet serve /v1/epics-summary; the fixture and the skipped AC-001 console/API acceptance tests need the same wiring. App.tsx and Shell.tsx already render Epics at /epics and redirect /portfolio, so they need no edit."
+}
