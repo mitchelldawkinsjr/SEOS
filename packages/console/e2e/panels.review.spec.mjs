@@ -1,39 +1,29 @@
-/**
- * Panel review: opens every Command Center page at desktop and phone width, saves a
- * screenshot of each, and fails on the problems a reviewer would otherwise have to spot
- * by eye. The screenshots plus review/CHECKLIST.md are what a review agent reads.
- *
- * Run with a control plane on VITE_API_URL (mock mode is fine):
- *   npx playwright test -c playwright.config.mjs panels.review
- * Screenshots land in review/out/<viewport>/<page>.png (git-ignored).
- */
+// The two reviewed routes use the same fixture, viewport and PNG as the report.
 import { test, expect } from "@playwright/test";
 import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { CONSOLE_ROUTES, VIEWPORTS } from "../test/fixtures/m1-console-fixture.mjs";
+import { installFixtureRoutes, REVIEW_PAGES, runTwoPageReview } from "../src/ws2-review/index.mjs";
 
-const PAGES = [
-  { name: "home", path: "/" },
-  { name: "epics", path: "/epics" },
-  { name: "economics", path: "/economics" },
-  { name: "context", path: "/context" },
-  { name: "needs-you", path: "/needs-you" },
-  { name: "runtime", path: "/runtime" },
-  { name: "inbox", path: "/inbox" },
-  { name: "plane", path: "/integrations/plane" },
-  { name: "settings", path: "/settings" },
-];
+const OUT = fileURLToPath(new URL("../review/out/", import.meta.url));
 
-const VIEWPORTS = [
-  { name: "desktop", width: 1440, height: 900 },
-  { name: "phone", width: 390, height: 844 },
-];
-
-const OUT = new URL("../review/out/", import.meta.url).pathname;
+test("Runtime and epic workspace review", async ({ browser, baseURL }) => {
+  test.setTimeout(120_000);
+  await runTwoPageReview({
+    browser,
+    baseUrl: baseURL,
+    screenshotDir: OUT,
+    reportPath: `${OUT}ws2-review.json`,
+    markdownPath: `${OUT}ws2-review.md`,
+  });
+});
 
 for (const vp of VIEWPORTS) {
   test.describe(`panels at ${vp.name} width`, () => {
     test.use({ viewport: { width: vp.width, height: vp.height } });
 
-    for (const pg of PAGES) {
+    for (const pg of CONSOLE_ROUTES) {
+      if (REVIEW_PAGES.includes(pg.name)) continue;
       test(`${pg.name} reads cleanly`, async ({ page }) => {
         const consoleErrors = [];
         page.on("console", (msg) => {
@@ -41,6 +31,7 @@ for (const vp of VIEWPORTS) {
         });
         page.on("pageerror", (err) => consoleErrors.push(String(err)));
 
+        await installFixtureRoutes(page.context());
         await page.goto(pg.path);
         // Wait for every panel to leave its loading state.
         await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
