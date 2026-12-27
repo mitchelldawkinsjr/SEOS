@@ -61,6 +61,19 @@ SEOS_V2_CLOUD_SILENCE_S=1200   # reclaim after this long without a heartbeat
 SEOS_V2_CLOUD_HARD_MAX_S=7200  # longest one claim may run
 ```
 
+## In the Command Center
+
+The worker strip, the Status roster and the Runtime page show each cloud agent by name with the stream (or SEOS improvement task) it holds:
+
+| Status | Meaning |
+| --- | --- |
+| working | It holds work and was heard from within `SEOS_V2_CLOUD_SILENCE_S`. |
+| no word | It holds work but has been silent longer than that; SEOS takes the launch back. |
+| waiting | It holds nothing and claimed in the last 90 seconds. |
+| ended | It holds nothing and stopped claiming. It leaves the strip and stays in the Status roster for 6 hours. |
+
+When none is working, the strip and the roster say so and when one was last here.
+
 ## API (plane)
 
 | Route | Body | Answer |
