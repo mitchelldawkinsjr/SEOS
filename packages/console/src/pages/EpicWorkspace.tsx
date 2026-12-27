@@ -4,6 +4,7 @@ import { api, listField } from "../api/client";
 import type { TimelineEvent, Workstream } from "../api/types";
 import { AttachLightbox } from "../components/AttachLightbox";
 import { DataState } from "../components/DataState";
+import { EpicCompletion } from "../components/EpicCompletion";
 import { MoneyCell } from "../components/MoneyCell";
 import { MilestonePanel } from "../components/MilestonePanel";
 import { ScopeEditor } from "../components/ScopeEditor";
@@ -127,6 +128,8 @@ export function EpicWorkspacePage() {
     const data = epic.state.status === "success" ? epic.state.data : epic.state.data!;
     return data.plan || data.planRevision || null;
   }, [epic.state]);
+
+  const completed = epic.state.status !== "idle" && epic.state.data?.status === "completed";
 
   const wsRows = useMemo(() => {
     const data =
@@ -282,8 +285,14 @@ export function EpicWorkspacePage() {
               </p>
             </header>
 
+            <EpicCompletion
+              epic={data}
+              onChanged={() => Promise.all([epic.reload(), timeline.reload(), workstreams.reload()])}
+            />
+
             <MilestonePanel
               epicId={epicId}
+              completed={completed}
               onChanged={() => void Promise.all([epic.reload(), timeline.reload(), workstreams.reload()])}
             />
 
@@ -298,7 +307,7 @@ export function EpicWorkspacePage() {
                     type="button"
                     className="btn btn-secondary"
                     onClick={runPlan}
-                    disabled={busy !== null}
+                    disabled={busy !== null || completed}
                   >
                     {busy === "plan" ? "Proposing…" : "Propose next milestone"}
                   </button>
@@ -306,7 +315,7 @@ export function EpicWorkspacePage() {
                     type="button"
                     className="btn btn-primary"
                     onClick={runApprove}
-                    disabled={busy !== null || !plan?.digest}
+                    disabled={busy !== null || completed || !plan?.digest}
                   >
                     {busy === "approve" ? "Approving…" : "Approve plan"}
                   </button>
@@ -681,10 +690,12 @@ export function EpicWorkspacePage() {
                               Cancel
                             </button>
                           ) : null}
-                          <RestoreButton
-                            workstream={w}
-                            onRestored={() => Promise.all([timeline.reload(), workstreams.reload()]).then(() => {})}
-                          />
+                          {completed ? null : (
+                            <RestoreButton
+                              workstream={w}
+                              onRestored={() => Promise.all([timeline.reload(), workstreams.reload()]).then(() => {})}
+                            />
+                          )}
                         </div>
                       </td>
                     </tr>

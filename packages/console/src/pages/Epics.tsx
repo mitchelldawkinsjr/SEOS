@@ -13,7 +13,7 @@ export function EpicsPage() {
   const [title, setTitle] = useState("");
   const [objective, setObjective] = useState("");
   const [repo, setRepo] = useState("");
-  const [filter, setFilter] = useState<"all" | "awaiting" | "draft">("all");
+  const [filter, setFilter] = useState<"open" | "all" | "awaiting" | "draft" | "completed">("open");
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -71,11 +71,15 @@ export function EpicsPage() {
             const all = rows(data);
             const awaiting = all.filter((epic) => epic.awaitingApproval);
             const drafts = all.filter((epic) => epic.status === "draft");
-            const visible =
-              filter === "awaiting" ? awaiting : filter === "draft" ? drafts : all;
+            const completed = all.filter((epic) => epic.status === "completed");
+            const open = all.filter((epic) => epic.status !== "completed" && epic.status !== "cancelled");
+            const visible = { open, all, awaiting, draft: drafts, completed }[filter];
             return (
             <>
             <div className="filter-row" role="group" aria-label="Filter epics by status">
+              <button type="button" aria-pressed={filter === "open"} onClick={() => setFilter("open")}>
+                status: open ({open.length})
+              </button>
               <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
                 status: all ({all.length})
               </button>
@@ -88,6 +92,13 @@ export function EpicsPage() {
               </button>
               <button type="button" aria-pressed={filter === "draft"} onClick={() => setFilter("draft")}>
                 status: draft ({drafts.length})
+              </button>
+              <button
+                type="button"
+                aria-pressed={filter === "completed"}
+                onClick={() => setFilter("completed")}
+              >
+                status: completed ({completed.length})
               </button>
             </div>
             <table className="data-table">
