@@ -34,7 +34,8 @@ export async function startConsoleServer({ root = CONSOLE_ROOT, port = null } = 
     cacheDir,
     configFile: join(root, "vite.config.ts"),
     logLevel: "silent",
-    server: { host: "127.0.0.1", port: listenPort, strictPort: true },
+    // Nothing edits files during a review, and a watcher still scanning at close() keeps the process alive.
+    server: { host: "127.0.0.1", port: listenPort, strictPort: true, watch: { ignored: () => true } },
     optimizeDeps: {
       include: [
         "react",

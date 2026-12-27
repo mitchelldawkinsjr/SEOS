@@ -10,7 +10,7 @@ async function loadRestoreButton(t) {
     root: fileURLToPath(new URL("../../", import.meta.url)),
     appType: "custom",
     logLevel: "silent",
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: { ignored: () => true } },
   });
   t.after(() => server.close());
   const mod = await server.ssrLoadModule("/src/ws2-restore/RestoreButton.tsx");

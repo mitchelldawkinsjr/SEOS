@@ -13,7 +13,7 @@ test.skip("AC-001: legacy links load one accurate Epics row per epic at desktop 
   const fixtures = await seedEpicRows(control);
   const server = await createServer({
     root: fileURLToPath(new URL("../../", import.meta.url)),
-    server: { host: "127.0.0.1", port: 0 },
+    server: { host: "127.0.0.1", port: 0, watch: { ignored: () => true } },
   });
   t.after(() => server.close());
   await server.listen();
