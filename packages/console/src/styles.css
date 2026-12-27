@@ -1907,3 +1907,21 @@ tr.gate-human td:first-child,
   max-width: none;
   margin-left: 0;
 }
+
+/* Phone width: wide tables scroll inside their panel instead of pushing the page sideways. */
+@media (max-width: 720px) {
+  .data-table {
+    display: block;
+    overflow-x: auto;
+  }
+
+  .hero-actions,
+  .hero-actions label {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .hero-actions select {
+    max-width: 100%;
+  }
+}
