@@ -17,7 +17,8 @@
  * 1. a fix round already queued: the stream with the most rejected reviews first, then streams
  *    whose earlier launches failed;
  * 2. a parked stream it may unstick (rescueParkedForCloud), when SEOS_V2_CLOUD_STEWARD_ACTOR
- *    names a configured steward; the fix launch then waits for this worker for a few minutes;
+ *    names a configured steward and a scheduler slot is free; the fix launch then waits for this
+ *    worker for a few minutes, and the worker rescues nothing else until it has claimed it;
  * 3. only then, new work.
  * Whatever it finishes, it can suggest one change to SEOS (a rule or a repository check); the
  * suggestion waits in Learning for the owner's decision like the analyst's proposals.
@@ -95,7 +96,7 @@ export function cloudPriority(intent, info = {}) {
 const isFixWork = (intent, info) => cloudPriority(intent, info) < 300;
 
 /** The instructions a cloud agent follows, wrapped around the task text the scheduler wrote. */
-export function cloudBrief(launch, { branch, workerId, timings = cloudTimings(), reviewRounds = 0 }) {
+export function cloudBrief(launch, { branch, workerId, timings = cloudTimings(), reviewRounds = 0, findings = [], prRef = null }) {
   const intent = launch.intent || {};
   const base = baseBranch(intent);
   const minutes = Math.max(1, Math.floor(timings.silenceSeconds / 60) - 5);
@@ -115,7 +116,14 @@ export function cloudBrief(launch, { branch, workerId, timings = cloudTimings(),
     ...(intent.repair
       ? [
           "",
-          `This is a fix round${reviewRounds > 1 ? ` after ${reviewRounds} rejected reviews` : ""}. Read every finding in the task below and on the stream's PR, fix each open one at its cause, and check the earlier findings stay fixed. Do not patch only the newest finding.`,
+          `This is a fix round${reviewRounds > 1 ? ` after ${reviewRounds} rejected reviews` : ""}. Read every finding in the task below and on the stream's PR${prRef ? ` (${prRef})` : ""}, fix each open one at its cause, and check the earlier findings stay fixed. Do not patch only the newest finding.`,
+          // The scheduler's fix-round task usually lists them already; add them only when it does not.
+          ...(findings.length && !/Open blocking findings:/.test(String(intent.prompt || ""))
+            ? [
+                "Open findings from the latest review:",
+                ...findings.map((f) => `- ${f.id || "Finding"} [${f.severity || "?"}] ${f.path || "?"}${f.line ? `:${f.line}` : ""} ${f.issue || ""}${f.fix ? ` Expected: ${f.fix}` : ""}`),
+              ]
+            : []),
         ]
       : []),
     "",
@@ -125,6 +133,23 @@ export function cloudBrief(launch, { branch, workerId, timings = cloudTimings(),
     "Task from SEOS:",
     intent.prompt || intent.title || "(no task text)",
   ].join("\n");
+}
+
+/** The open findings of the stream's latest rejected review, for a fix round. */
+export function openReviewFindings(verdict) {
+  if (!verdict || verdict.accepted !== false) return [];
+  return (Array.isArray(verdict.findings) ? verdict.findings : [])
+    .filter((f) => f && f.blocking !== false && !["verified", "invalidated", "deferred"].includes(f.status))
+    .slice(0, 30)
+    .map((f) => ({
+      id: f.id || null,
+      severity: f.severity || null,
+      path: f.path || null,
+      line: f.line ?? null,
+      issue: f.issue ? String(f.issue).slice(0, 1000) : null,
+      fix: f.fix ? String(f.fix).slice(0, 1000) : null,
+      verification: f.verification ? String(f.verification).slice(0, 500) : null,
+    }));
 }
 
 function launchView(launch, branch) {
@@ -142,6 +167,8 @@ function launchView(launch, branch) {
     scopeGlobs: intent.scopeGlobs || [],
     repair: Boolean(intent.repair),
     reviewRounds: Number(launch.reviewRounds) || 0,
+    prRef: launch.prRef || null,
+    reviewFindings: launch.reviewFindings || [],
     acceptanceChecks: (intent.acceptanceChecks || []).map((c) => ({ id: c.id || null, text: c.text || null, verify: c.verify || null })),
   };
 }
@@ -168,6 +195,16 @@ export function claimCloudLaunch(store, body = {}) {
   });
   if (!launch) {
     const rescued = store.rescueParkedForCloud(workerId, { repos, actor: cloudStewardActor() });
+    if (rescued?.pending) {
+      // Its earlier rescue has not reached the queue yet: wait for that one, take nothing else.
+      return {
+        workerId,
+        launch: null,
+        rescued,
+        retryAfterSeconds: 20,
+        note: `${rescued.key} is still waiting for its launch, which SEOS holds for you. Claim again shortly; nothing else was resumed.`,
+      };
+    }
     if (rescued) {
       return {
         workerId,
@@ -197,10 +234,12 @@ export function claimCloudLaunch(store, body = {}) {
   }
   store.heartbeatRemoteLaunch(launch.id, workerId);
   const reviewRounds = store.rejectedReviewCount(launch.workstreamId);
+  const findings = launch.intent?.repair ? openReviewFindings(store.latestReviewVerdict(launch.workstreamId)) : [];
+  const prRef = ws?.prRef || null;
   return {
     workerId,
-    launch: launchView({ ...launch, reviewRounds }, branch),
-    brief: cloudBrief(launch, { branch, workerId, timings, reviewRounds }),
+    launch: launchView({ ...launch, reviewRounds, reviewFindings: findings, prRef }, branch),
+    brief: cloudBrief(launch, { branch, workerId, timings, reviewRounds, findings, prRef }),
     heartbeatEverySeconds: Math.max(60, timings.silenceSeconds - 300),
     maxRunSeconds: timings.hardMaxSeconds,
   };
