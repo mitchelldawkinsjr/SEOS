@@ -1,23 +1,29 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useResource } from "../hooks/useResource";
+import {
+  ago,
+  attachedSummary,
+  cloudSentence,
+  cloudShort,
+  stripTone,
+  workerLabel,
+  workerStatus,
+  workerTone,
+  workText,
+} from "../lib/workerStrip";
 import { ClaudeLoginActions } from "./ClaudeLoginActions";
 
-function ago(iso: string | undefined, nowMs: number): string {
-  if (!iso) return "never";
-  const s = Math.max(0, Math.round((nowMs - Date.parse(iso)) / 1000));
-  if (s < 60) return `${s}s ago`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.round(m / 60);
-  return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
-}
-
-/** Worker health strip under the top bar: each worker, busy or idle, last seen, Claude login. */
+/**
+ * Worker health strip under the top bar: attached workers and cloud agents, what each is doing,
+ * last seen, Claude login. On a phone it is one line that opens the list.
+ */
 export function WorkerStrip() {
   const { state, reload } = useResource(() => api.getWorkersV2(), []);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [open, setOpen] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     const t = window.setInterval(() => {
@@ -28,25 +34,46 @@ export function WorkerStrip() {
   }, [reload]);
 
   if (state.status !== "success") return null;
-  const workers = state.data.workers || [];
-  if (!workers.length) return null;
+  const { cloud } = state.data;
+  // Attached workers first, then cloud agents.
+  const workers = [...(state.data.workers || [])].sort((a, b) => Number(Boolean(a.cloud)) - Number(Boolean(b.cloud)));
+  if (!workers.length && !cloud?.last) return null;
 
   return (
-    <div className="worker-strip" role="region" aria-label="Worker health">
-      <div className="worker-strip-inner">
+    <div className={`worker-strip${expanded ? " is-open" : ""}`} role="region" aria-label="Worker health">
+      <button
+        type="button"
+        className={`worker-summary worker-${stripTone(workers)}`}
+        aria-expanded={expanded}
+        aria-controls="worker-list"
+        onClick={() => setExpanded(!expanded)}
+      >
+        <span className="worker-dot" aria-hidden="true" />
+        <span className="worker-summary-text">{attachedSummary(workers)}</span>
+        <span className="worker-summary-cloud">{cloudShort(cloud)}</span>
+        <span className="material-symbols-outlined" aria-hidden="true">
+          {expanded ? "expand_less" : "expand_more"}
+        </span>
+      </button>
+      <div className="worker-strip-inner" id="worker-list">
         {workers.map((w) => {
-          const name = String(w.meta?.hostname || w.id);
           const login = w.claudeLogin?.needed;
-          const tone = login ? "danger" : w.healthy === false ? "warn" : "ok";
+          const work = workText(w);
           return (
-            <div key={w.id} className={`worker-chip worker-${tone}`}>
+            <div key={w.id} className={`worker-chip worker-${workerTone(w)}${w.cloud ? " worker-cloud" : ""}`}>
               <span className="worker-dot" aria-hidden="true" />
               <span className="mono worker-name" title={w.id}>
-                {name}
+                {workerLabel(w)}
               </span>
+              {w.cloud ? <span className="worker-tag">cloud</span> : null}
               <span className="muted">
-                {w.healthy === false ? "offline" : w.busy ? "busy" : "idle"} · {ago(w.lastSeenAt, nowMs)}
+                {workerStatus(w)} · {ago(w.lastSeenAt, nowMs)}
               </span>
+              {work ? (
+                <span className="worker-work" title={work}>
+                  {w.work?.epicId ? <Link to={`/epics/${encodeURIComponent(w.work.epicId)}`}>{work}</Link> : work}
+                </span>
+              ) : null}
               {login ? (
                 <button
                   type="button"
@@ -65,6 +92,7 @@ export function WorkerStrip() {
             </div>
           );
         })}
+        {workers.some((w) => w.cloud) ? null : <span className="muted worker-none">{cloudSentence(cloud, nowMs)}</span>}
       </div>
     </div>
   );
