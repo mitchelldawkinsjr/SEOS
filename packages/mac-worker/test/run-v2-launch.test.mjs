@@ -19,6 +19,7 @@ import {
   syncWithBase,
   branchHasWork,
   leftoverConflicts,
+  stageResolvedConflicts,
   readScopeGap,
   scopeGapBaseline,
 } from "../src/run-v2-launch.mjs";
@@ -254,6 +255,80 @@ test("stale branch is merged with base; leftover conflicts block the push", () =
     writeFileSync(join(wt, "index.md"), "- one\n- f\n- g\n");
     git(wt, "add", "index.md");
     assert.deepEqual(leftoverConflicts(wt), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A worktree mid-merge: every entry of `files` was changed on both sides ([ours, theirs]; null deletes). */
+function conflictedWorktree(repo, env, files, base = {}) {
+  const put = (cwd, path, body) => (body === null ? rmSync(join(cwd, path)) : writeFileSync(join(cwd, path), body));
+  git(repo, "remote", "add", "origin", repo);
+  for (const path of Object.keys(files)) writeFileSync(join(repo, path), "base\n");
+  for (const [path, body] of Object.entries(base)) writeFileSync(join(repo, path), body);
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "base files");
+  git(repo, "fetch", "-q", "origin");
+  const wt = prepareWorktree(repo, "seos/AB", "main", env);
+  for (const [path, [ours]] of Object.entries(files)) put(wt, path, ours);
+  git(wt, "commit", "-qam", "ours");
+  for (const [path, [, theirs]] of Object.entries(files)) put(repo, path, theirs);
+  git(repo, "commit", "-qam", "theirs");
+  assert.deepEqual(syncWithBase(wt, "main").sort(), Object.keys(files).sort());
+  return wt;
+}
+
+test("a merge the agent resolved but could not stage is staged, committed and pushed", async () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    const wt = conflictedWorktree(repo, env, { "service one.mjs": ["ours\n", "theirs\n"] });
+    // What a sandboxed agent leaves: markers gone, index still unmerged.
+    writeFileSync(join(wt, "service one.mjs"), "ours\ntheirs\n");
+    assert.deepEqual(leftoverConflicts(wt), ["service one.mjs"]);
+    const r = await runV2Launch(
+      { id: "rl_ab", correlationId: "c_ab", intent: { repo: "acme/widgets", role: "implementer", branch: "seos/AB", prompt: "x" } },
+      { ...env, SEOS_WORKER_REPOS: `acme/widgets:${repo}`, SEOS_V2_MODE: "mock", SEOS_V2_VERIFY: "0" }
+    );
+    assert.equal(r.ok, true);
+    assert.deepEqual(leftoverConflicts(wt), []);
+    assert.equal(commitAndPushBranch(wt, "seos/AB", "x"), true);
+    assert.equal(git(repo, "show", "seos/AB:service one.mjs"), "ours\ntheirs");
+    assert.equal(git(repo, "log", "-1", "--format=%P", "seos/AB").split(" ").length, 2, "a real merge commit");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("conflicts that carry no proof of being resolved stay unmerged", () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    const wt = conflictedWorktree(
+      repo,
+      env,
+      {
+        "done.md": ["ours\n", "theirs\n"],
+        "marked.md": ["ours\n", "theirs\n"],
+        "logo.bin": ["ours\0\n", "theirs\0\n"],
+        "pinned.lock": ["ours\n", "theirs\n"],
+        "deleted-here.md": [null, "theirs\n"],
+        "deleted-there.md": ["ours\n", null],
+        "removed.md": ["ours\n", "theirs\n"],
+      },
+      { ".gitattributes": "*.lock -merge\n" }
+    );
+    writeFileSync(join(wt, "done.md"), "ours\ntheirs\n");
+    rmSync(join(wt, "removed.md"));
+    assert.deepEqual(stageResolvedConflicts(wt), ["done.md"]);
+    assert.deepEqual(leftoverConflicts(wt).sort(), [
+      "deleted-here.md",
+      "deleted-there.md",
+      "logo.bin",
+      "marked.md",
+      "pinned.lock",
+      "removed.md",
+    ]);
+    assert.equal(commitAndPushBranch(wt, "seos/AB", "x"), false);
+    assert.deepEqual(stageResolvedConflicts(repo), [], "no merge in progress: nothing to do");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
