@@ -19,15 +19,25 @@
  * 2. a parked stream it may unstick (rescueParkedForCloud), when SEOS_V2_CLOUD_STEWARD_ACTOR
  *    names a configured steward and a scheduler slot is free; the fix launch then waits for this
  *    worker for a few minutes, and the worker rescues nothing else until it has claimed it;
- * 3. only then, new work.
+ * 3. one SEOS improvement task (cloud-improvement.mjs), when the owner turned them on and the
+ *    worker can push to the SEOS repository: at most one at a time and one a day by default;
+ * 4. only then, new work.
  * Whatever it finishes, it can suggest one change to SEOS (a rule or a repository check); the
  * suggestion waits in Learning for the owner's decision like the analyst's proposals.
  */
 import { createHash } from "node:crypto";
 import { cloudTimings, isCloudWorkerId } from "./store.mjs";
 import { CHECK_KINDS, RULE_VERSION } from "./learning.mjs";
+import {
+  claimCloudImprovement,
+  completeCloudImprovement,
+  currentImprovement,
+  heartbeatCloudImprovement,
+  isImprovementId,
+} from "./cloud-improvement.mjs";
 
-export const CLOUD_AGENTS = ["claude-code", "codex", "cursor", "other"];
+// chatgpt: ChatGPT's agent; codex: Codex cloud tasks. Kept apart so model performance can tell them apart.
+export const CLOUD_AGENTS = ["claude-code", "codex", "chatgpt", "cursor", "other"];
 
 // Failure codes a cloud agent may report as they are; anything else becomes cloud_agent_failed.
 const AGENT_FAILURE_CODES = new Set(["no_changes", "verification_failed", "verification_env", "worker_shutdown", "cloud_agent_failed"]);
@@ -48,6 +58,22 @@ export function cloudWorkerId(agent, session) {
   const s = String(session || "").toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   if (!s) throw new CloudWorkerError("session is required: a short id that stays the same for this agent session");
   return `cloud-${a}-${s}`;
+}
+
+/** The agent part of a cloud worker id; "claude-code" and other names with a dash stay whole. */
+export function agentOf(workerId) {
+  const rest = String(workerId || "").replace(/^cloud-/, "");
+  return CLOUD_AGENTS.find((a) => rest === a || rest.startsWith(`${a}-`)) || "other";
+}
+
+// Which agent names each sign-in may use, so one app cannot report its work as another's.
+const AGENTS_BY_SIGN_IN = { "claude.ai": ["claude-code"], "claude.com": ["claude-code"], "chatgpt.com": ["codex", "chatgpt"] };
+
+export function checkAgentMatchesSignIn(agent, via) {
+  const allowed = via ? AGENTS_BY_SIGN_IN[via] : null;
+  if (allowed && !allowed.includes(agent)) {
+    throw new CloudWorkerError(`this session signed in through ${via}; claim as ${allowed.join(" or ")}`, { code: "agent_mismatch" });
+  }
 }
 
 function requireCloudWorker(workerId) {
@@ -178,14 +204,28 @@ export function claimCloudLaunch(store, body = {}) {
   const workerId = body.workerId ? requireCloudWorker(body.workerId) : cloudWorkerId(body.agent, body.session);
   const repos = normalizeRepos(body.repos);
   const prefix = normalizePrefix(body.branchPrefix);
-  const agent = String(workerId.split("-")[1] || "other");
+  const agent = agentOf(workerId);
+  const via = body.via ? String(body.via).toLowerCase().slice(0, 100) : null;
+  checkAgentMatchesSignIn(agent, via);
   store.upsertWorkerHeartbeat({
     id: workerId,
     capabilities: ["v2-remote", "cloud"],
     busy: false,
-    meta: { kind: "cloud", agent, hostname: `${agent} cloud`, runtime: agent, v2: true, branchPrefix: prefix || null },
+    meta: {
+      kind: "cloud",
+      agent,
+      hostname: `${agent} cloud`,
+      runtime: agent,
+      v2: true,
+      branchPrefix: prefix || null,
+      ...(via ? { via } : {}),
+      ...(body.model ? { model: String(body.model).slice(0, 80) } : {}),
+    },
     mergeMeta: true,
   });
+  // A worker holding the improvement task gets it back, like a held launch.
+  const heldImprovement = currentImprovement(store);
+  if (heldImprovement?.workerId === workerId) return improvementAnswer(store, workerId, repos, prefix);
   const canTake = (intent, ws) => !isReviewer(intent) && cloudBranch(intent, ws, prefix) !== null;
   // Fix work first; then try to unstick a parked stream; new work only when neither applies.
   let launch = store.claimRemoteLaunch(workerId, {
@@ -214,6 +254,9 @@ export function claimCloudLaunch(store, body = {}) {
         note: `${rescued.key} was ${rescued.how === "fixup" ? "given a fix round" : "resumed"} for you. SEOS queues its launch within a minute and holds it for you; claim again shortly.`,
       };
     }
+    // Nothing to fix: improve SEOS itself before starting new work, when that is turned on.
+    const improvement = improvementAnswer(store, workerId, repos, prefix);
+    if (improvement) return improvement;
     launch = store.claimRemoteLaunch(workerId, { repos, accept: canTake, rank: cloudPriority });
   }
   const timings = cloudTimings();
@@ -245,6 +288,20 @@ export function claimCloudLaunch(store, body = {}) {
   };
 }
 
+function improvementAnswer(store, workerId, repos, prefix) {
+  const got = claimCloudImprovement(store, { workerId, repos, prefix });
+  if (!got) return null;
+  const timings = cloudTimings();
+  const { task } = got;
+  return {
+    workerId,
+    launch: { id: task.id, kind: "improvement", repo: task.repo, baseBranch: task.baseBranch, branch: task.branch, role: "implementer" },
+    brief: got.brief,
+    heartbeatEverySeconds: Math.max(60, timings.silenceSeconds - 300),
+    maxRunSeconds: timings.hardMaxSeconds,
+  };
+}
+
 /** The steward identity cloud rescues use; empty (the default) turns rescues off. */
 function cloudStewardActor(env = process.env) {
   return String(env.SEOS_V2_CLOUD_STEWARD_ACTOR || "").trim().toLowerCase() || null;
@@ -255,6 +312,11 @@ export function heartbeatCloudLaunch(store, body = {}) {
   const workerId = requireCloudWorker(body.workerId);
   if (!body.launchId) throw new CloudWorkerError("launchId is required");
   store.upsertWorkerHeartbeat({ id: workerId, busy: true, meta: {}, mergeMeta: true });
+  if (isImprovementId(body.launchId)) {
+    const held = heartbeatCloudImprovement(store, String(body.launchId), workerId);
+    if (!held) store.upsertWorkerHeartbeat({ id: workerId, busy: false, meta: {}, mergeMeta: true });
+    return { workerId, launchId: String(body.launchId), held };
+  }
   const held = store.heartbeatRemoteLaunch(String(body.launchId), workerId);
   if (body.note) {
     try {
@@ -334,6 +396,11 @@ function recordImprovement(store, body, ctx) {
  */
 export async function completeCloudLaunch(store, github, launchId, body = {}) {
   const workerId = requireCloudWorker(body.workerId);
+  if (isImprovementId(launchId)) {
+    const out = await completeCloudImprovement(store, github, String(launchId), { ...body, workerId });
+    store.upsertWorkerHeartbeat({ id: workerId, busy: false, meta: {}, mergeMeta: true });
+    return out;
+  }
   const launch = store.getRemoteLaunch(String(launchId));
   if (!launch) throw new CloudWorkerError("launch not found", { status: 404, code: "not_found" });
   if (["done", "failed"].includes(launch.state)) return { launch, duplicate: true };
@@ -341,7 +408,7 @@ export async function completeCloudLaunch(store, github, launchId, body = {}) {
     throw new CloudWorkerError(`launch is not held by ${workerId}; push nothing`, { status: 409, code: "stale_worker" });
   }
   const intent = launch.intent || {};
-  const agent = String(workerId.split("-")[1] || "other");
+  const agent = agentOf(workerId);
   const model = body.model ? String(body.model).slice(0, 80) : `${agent} cloud`;
   const runRef = `cloud:${workerId}:${launch.id}`;
   const base = { runRef, sessionRef: body.sessionRef ? String(body.sessionRef).slice(0, 200) : runRef, model };
