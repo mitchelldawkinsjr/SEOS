@@ -92,7 +92,8 @@ export async function startFixtureConsole({ rootDir = PACKAGE_ROOT, fixture } = 
     vite = await createViteServer({
       root: rootDir,
       configFile: join(rootDir, "vite.config.ts"),
-      cacheDir,
+      // The React plugin only skips Babel on paths with a node_modules segment.
+      cacheDir: join(cacheDir, "node_modules"),
       logLevel: "silent",
       server: {
         host: "127.0.0.1",
@@ -303,6 +304,10 @@ export async function captureConsolePages({
         await context.route("**/*", (route) => {
           const requestUrl = new URL(route.request().url());
           if (requestUrl.origin === runtime.baseUrl) return route.continue();
+          // An aborted stylesheet logs a console error, which the panel checks would blame on the page.
+          if (requestUrl.hostname === "fonts.googleapis.com") {
+            return route.fulfill({ status: 200, contentType: "text/css", body: "" });
+          }
           return route.abort();
         });
 

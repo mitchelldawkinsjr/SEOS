@@ -31,7 +31,8 @@ export async function startConsoleServer({ root = CONSOLE_ROOT, port = null } = 
   const cacheDir = mkdtempSync(join(tmpdir(), "seos-console-vite-"));
   const vite = await createServer({
     root,
-    cacheDir,
+    // The React plugin only skips Babel on paths with a node_modules segment; without it every cold load compiles react-dom.
+    cacheDir: join(cacheDir, "node_modules"),
     configFile: join(root, "vite.config.ts"),
     logLevel: "silent",
     // Nothing edits files during a review, and a watcher still scanning at close() keeps the process alive.
