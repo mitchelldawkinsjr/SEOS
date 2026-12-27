@@ -79,7 +79,7 @@ When none is working, the strip and the roster say so and when one was last here
 | Route | Body | Answer |
 | --- | --- | --- |
 | `POST /v1/workers/v2/cloud/claim` | `agent` (`claude-code`, `codex`, `chatgpt`, `cursor`, `other`), `session`, `repos`, optional `branchPrefix` (`claude/`), `model`; the MCP server adds `via` | `launch` (with `prRef` and, for a fix round, `reviewFindings`), `brief`, `heartbeatEverySeconds`; or `launch: null` with `rescued` (`pending: true` while its launch is not queued yet) or `retryAfterSeconds` |
-| `POST /v1/workers/v2/cloud/heartbeat` | `workerId`, `launchId`, optional `note` | `held` (false: stop, push nothing) |
+| `POST /v1/workers/v2/cloud/heartbeat` | `workerId`, `launchId`, optional `note`, `ackMessageIds` | `held` (false: stop, push nothing), and `messages` when a manager has written since the last call (see [MANAGER-INBOX.md](MANAGER-INBOX.md)) |
 | `POST /v1/workers/v2/cloud/launches/:id/complete` | `workerId` and one of: `branch` (the plane opens the draft PR), `prRef` (must carry `seos:workstream:<id>`), `scopeGap`, or `ok: false` with `code` and `message`; optional `summary`, `model`, `improvement` | the launch result |
 
 Cloud ids (`cloud-<agent>-<session>`) are refused on the plain `/v1/workers/v2/claim` route.

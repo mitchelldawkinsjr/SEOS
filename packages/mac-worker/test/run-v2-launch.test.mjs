@@ -22,6 +22,7 @@ import {
   stageResolvedConflicts,
   readScopeGap,
   scopeGapBaseline,
+  takeAgentMessages,
 } from "../src/run-v2-launch.mjs";
 
 const git = (cwd, ...args) =>
@@ -592,6 +593,33 @@ test("existingScaffoldRoots reports roots only when every one already has a pack
     assert.deepEqual(existingScaffoldRoots(dir, ["packages/console/**", ".github/**"]), ["packages/console"]);
     assert.equal(existingScaffoldRoots(dir, ["packages/console/**", "packages/new/**"]), null);
     assert.equal(existingScaffoldRoots(dir, [".github/**"]), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("messages the agent leaves for the managers are read once and never reach the branch", async () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    const wt = prepareWorktree(repo, "seos/MSG", "main", env);
+    mkdirSync(join(wt, ".seos"), { recursive: true });
+    const file = join(wt, ".seos", "messages.json");
+    assert.equal(takeAgentMessages(wt), null);
+    writeFileSync(file, JSON.stringify({ blockers: [{ summary: "No key", decision: "Which key?" }], replies: "nope" }));
+    assert.deepEqual(takeAgentMessages(wt), { blockers: [{ summary: "No key", decision: "Which key?" }], replies: [] });
+    assert.equal(existsSync(file), false);
+    writeFileSync(file, "{ not json");
+    assert.match(takeAgentMessages(wt).blockers[0].summary, /not valid JSON/);
+    assert.equal(existsSync(file), false);
+    // A file left by a crashed run is dropped before the next run, so it is not sent as that run's words.
+    writeFileSync(file, JSON.stringify({ replies: [{ to: "msg_old", body: "stale" }] }));
+    const r = await runV2Launch(
+      { id: "rl_msg", correlationId: "c_msg", intent: { repo: "acme/widgets", role: "implementer", branch: "seos/MSG", prompt: "x" } },
+      { ...env, SEOS_WORKER_REPOS: `acme/widgets:${repo}`, SEOS_V2_MODE: "mock", SEOS_V2_VERIFY: "0" }
+    );
+    assert.equal(r.ok, true);
+    assert.equal(r.messages, undefined);
+    assert.equal(existsSync(file), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

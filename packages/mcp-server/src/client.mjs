@@ -50,6 +50,10 @@ export function createControlPlaneClient({ baseUrl, token, fetchImpl = globalThi
   }
 
   const enc = encodeURIComponent;
+  const query = (params) => {
+    const pairs = Object.entries(params).filter(([, v]) => v !== undefined && v !== null);
+    return pairs.length ? `?${pairs.map(([k, v]) => `${k}=${enc(v)}`).join("&")}` : "";
+  };
   return {
     baseUrl: root,
     listEpics: async () => (await request("GET", "/v1/epics")).epics || [],
@@ -66,6 +70,13 @@ export function createControlPlaneClient({ baseUrl, token, fetchImpl = globalThi
     getSettings: async () => (await request("GET", "/v1/settings")).settings || [],
     approvePlan: (epicId, body) => request("POST", `/v1/epics/${enc(epicId)}/approve`, body),
     editMilestones: (epicId, body) => request("POST", `/v1/epics/${enc(epicId)}/milestones`, body),
+    getInbox: ({ via } = {}) => request("GET", `/v1/inbox${query({ via })}`),
+    listMessages: ({ via, workstreamId, unread, afterSeq, limit } = {}) =>
+      request("GET", `/v1/inbox/messages${query({ via, workstreamId, unread: unread ? 1 : undefined, afterSeq, limit })}`),
+    sendMessage: (body) => request("POST", "/v1/inbox/messages", body),
+    ackMessages: (body) => request("POST", "/v1/inbox/ack", body),
+    setStreamManager: (body) => request("POST", "/v1/inbox/managers", body),
+    sendWorkerMessage: (body) => request("POST", "/v1/inbox/worker", body),
     cloudClaim: (body) => request("POST", "/v1/workers/v2/cloud/claim", body),
     cloudHeartbeat: (body) => request("POST", "/v1/workers/v2/cloud/heartbeat", body),
     cloudComplete: (launchId, body) => request("POST", `/v1/workers/v2/cloud/launches/${enc(launchId)}/complete`, body),

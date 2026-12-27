@@ -68,6 +68,7 @@ function workerMeta() {
     runtime: v2Enabled ? process.env.SEOS_V2_MODE || "opencode" : null,
     harness: process.env.SEOS_WORKER_HARNESS || "dry",
     v2: v2Enabled,
+    inbox: true, // this worker reports what its agent leaves in .seos/messages.json
   };
 }
 

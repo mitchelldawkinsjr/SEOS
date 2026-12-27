@@ -161,12 +161,12 @@ export function createOAuth({
     return { status: 302, redirect: withParams(p.redirect_uri, { code, state: p.state }) };
   }
 
-  function issueTokens(clientId) {
+  function issueTokens(clientId, via) {
     const access = randomToken();
     const refresh = randomToken();
     const t = now();
-    state.access[sha256(access)] = { clientId, expiresAt: t + ACCESS_TTL_MS };
-    state.refresh[sha256(refresh)] = { clientId, expiresAt: t + REFRESH_TTL_MS };
+    state.access[sha256(access)] = { clientId, via, expiresAt: t + ACCESS_TTL_MS };
+    state.refresh[sha256(refresh)] = { clientId, via, expiresAt: t + REFRESH_TTL_MS };
     save();
     return {
       access_token: access,
@@ -188,7 +188,7 @@ export function createOAuth({
       if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return bad("invalid_grant");
       if (createHash("sha256").update(verifier).digest("base64url") !== entry.challenge) return bad("invalid_grant");
       if (!state.clients[entry.clientId]) return bad("invalid_client", 401);
-      return [200, issueTokens(entry.clientId)];
+      return [200, issueTokens(entry.clientId, hostOf(entry.redirectUri))];
     }
     if (p.grant_type === "refresh_token") {
       const key = sha256(p.refresh_token || "");
@@ -196,23 +196,21 @@ export function createOAuth({
       if (!entry || entry.expiresAt <= now() || (p.client_id && p.client_id !== entry.clientId)) return bad("invalid_grant");
       if (!state.clients[entry.clientId]) return bad("invalid_client", 401);
       delete state.refresh[key]; // rotate
-      return [200, issueTokens(entry.clientId)];
+      return [200, issueTokens(entry.clientId, entry.via || onlyHost(state.clients[entry.clientId]))];
     }
     return bad("unsupported_grant_type");
   }
 
-  /** The app behind an access token, by the host it signed in from ("claude.ai", "chatgpt.com"). */
+  /**
+   * The app behind an access token, by the host the owner sent its sign-in code to ("claude.ai",
+   * "chatgpt.com"). A client may register several redirect hosts, so the one used is what counts;
+   * a sign-in from before that was recorded is named only when its client has a single host.
+   */
   function callerOf(tok) {
     const entry = tok ? state.access[sha256(tok)] : null;
     const client = entry && entry.expiresAt > now() ? state.clients[entry.clientId] : null;
     if (!client) return null;
-    let via = null;
-    try {
-      via = new URL(client.redirectUris[0]).hostname.toLowerCase();
-    } catch {
-      via = null;
-    }
-    return { via, name: client.name || null };
+    return { via: entry.via || onlyHost(client), name: client.name || null };
   }
 
   function verifyAccessToken(tok) {
@@ -293,6 +291,19 @@ export function createOAuth({
     challengeHeader: `Bearer resource_metadata="${resourceMetadataUrl}"`,
     metadata: { protectedResource, authServer },
   };
+}
+
+function hostOf(uri) {
+  try {
+    return new URL(uri).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function onlyHost(client) {
+  const hosts = new Set((client?.redirectUris || []).map(hostOf));
+  return hosts.size === 1 ? [...hosts][0] : null;
 }
 
 function withParams(uri, params) {

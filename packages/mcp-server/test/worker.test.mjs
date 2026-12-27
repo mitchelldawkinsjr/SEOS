@@ -22,6 +22,7 @@ test("worker tools are off unless SEOS_MCP_ENABLE_WORKER=1", async () => {
     "seos_worker_claim",
     "seos_worker_heartbeat",
     "seos_worker_complete",
+    "seos_worker_reply",
   ]);
   assert.equal((await names(mcp({ enableWorker: true }))).includes("seos_resume"), false, "worker tools do not turn on steward actions");
   assert.equal(configFromEnv({ SEOS_MCP_ENABLE_WORKER: "1" }).enableWorker, true);

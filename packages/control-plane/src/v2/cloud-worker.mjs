@@ -28,6 +28,7 @@
 import { createHash } from "node:crypto";
 import { cloudTimings, isCloudWorkerId } from "./store.mjs";
 import { CHECK_KINDS, RULE_VERSION } from "./learning.mjs";
+import { ackWorkerMessages, deliverToLaunch, messagesText, WORKER_RULES } from "./inbox.mjs";
 import {
   claimCloudImprovement,
   completeCloudImprovement,
@@ -122,7 +123,7 @@ export function cloudPriority(intent, info = {}) {
 const isFixWork = (intent, info) => cloudPriority(intent, info) < 300;
 
 /** The instructions a cloud agent follows, wrapped around the task text the scheduler wrote. */
-export function cloudBrief(launch, { branch, workerId, timings = cloudTimings(), reviewRounds = 0, findings = [], prRef = null }) {
+export function cloudBrief(launch, { branch, workerId, timings = cloudTimings(), reviewRounds = 0, findings = [], prRef = null, messages = [] }) {
   const intent = launch.intent || {};
   const base = baseBranch(intent);
   const minutes = Math.max(1, Math.floor(timings.silenceSeconds / 60) - 5);
@@ -139,6 +140,7 @@ export function cloudBrief(launch, { branch, workerId, timings = cloudTimings(),
     "6. Call seos_worker_complete with the branch you pushed and a 3 to 6 bullet summary. SEOS opens the draft PR, and a reviewer stream reviews it. Do not merge anything.",
     "7. If you cannot finish, call seos_worker_complete with ok false and a short message, so the stream goes back in the queue.",
     "8. If this stream failed or went round in review because of SEOS itself (an unclear task, a scope that cannot fit the work, a check that cannot pass, a missing tool), add improvement to seos_worker_complete: one concrete change, with target implementer, reviewer, owner or repository (repository needs a check kind and detail). The owner decides whether it is adopted.",
+    "9. If you cannot go on without a decision, call seos_report_blocker with what stops you and the decision you need, then carry on with what you can. Messages from the agents managing this work come with this brief and in heartbeat answers: answer one with seos_worker_reply, or list its id in ackMessageIds on your next heartbeat.",
     ...(intent.repair
       ? [
           "",
@@ -158,6 +160,7 @@ export function cloudBrief(launch, { branch, workerId, timings = cloudTimings(),
     "",
     "Task from SEOS:",
     intent.prompt || intent.title || "(no task text)",
+    ...(messages.length ? ["", messagesText(messages)] : []),
   ].join("\n");
 }
 
@@ -279,10 +282,12 @@ export function claimCloudLaunch(store, body = {}) {
   const reviewRounds = store.rejectedReviewCount(launch.workstreamId);
   const findings = launch.intent?.repair ? openReviewFindings(store.latestReviewVerdict(launch.workstreamId)) : [];
   const prRef = ws?.prRef || null;
+  const messages = deliverToLaunch(store, { workerId, launchId: launch.id });
   return {
     workerId,
     launch: launchView({ ...launch, reviewRounds, reviewFindings: findings, prRef }, branch),
-    brief: cloudBrief(launch, { branch, workerId, timings, reviewRounds, findings, prRef }),
+    brief: cloudBrief(launch, { branch, workerId, timings, reviewRounds, findings, prRef, messages }),
+    ...(messages.length ? { messages } : {}),
     heartbeatEverySeconds: Math.max(60, timings.silenceSeconds - 300),
     maxRunSeconds: timings.hardMaxSeconds,
   };
@@ -325,8 +330,20 @@ export function heartbeatCloudLaunch(store, body = {}) {
       /* the progress line is best-effort; the heartbeat above already counted */
     }
   }
-  if (!held) store.upsertWorkerHeartbeat({ id: workerId, busy: false, meta: {}, mergeMeta: true });
-  return { workerId, launchId: String(body.launchId), held };
+  if (!held) {
+    store.upsertWorkerHeartbeat({ id: workerId, busy: false, meta: {}, mergeMeta: true });
+    return { workerId, launchId: String(body.launchId), held };
+  }
+  const launchId = String(body.launchId);
+  const acknowledged = body.ackMessageIds ? ackWorkerMessages(store, { workerId, launchId, messageIds: body.ackMessageIds }) : [];
+  const messages = deliverToLaunch(store, { workerId, launchId, onlyNew: true });
+  return {
+    workerId,
+    launchId,
+    held,
+    ...(acknowledged.length ? { acknowledged } : {}),
+    ...(messages.length ? { messages, messagesNote: `New messages from the agents managing this work. ${WORKER_RULES}` } : {}),
+  };
 }
 
 function repoOf(prRef) {

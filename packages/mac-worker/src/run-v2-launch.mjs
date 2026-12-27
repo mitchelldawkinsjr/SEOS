@@ -228,6 +228,33 @@ export function readScopeGap(worktree, base = "main", before = null) {
 }
 
 /**
+ * What the agent left for the managers in .seos/messages.json: { blockers, replies }, or null.
+ * The file is removed so it never reaches the branch. SEOS checks and stores the entries.
+ */
+export function takeAgentMessages(worktree) {
+  if (!worktree) return null;
+  const file = join(worktree, ".seos", "messages.json");
+  if (!existsSync(file)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    const list = (v) => (Array.isArray(v) ? v : []).slice(0, 10);
+    const blockers = list(raw?.blockers);
+    const replies = list(raw?.replies);
+    return blockers.length || replies.length ? { blockers, replies } : null;
+  } catch {
+    return { blockers: [{ summary: "The agent wrote .seos/messages.json, but it is not valid JSON, so its message was lost." }], replies: [] };
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+
+/** Later messages of the same run after the earlier ones. */
+function addMessages(a, b) {
+  if (!a || !b) return a || b;
+  return { blockers: [...a.blockers, ...b.blockers], replies: [...a.replies, ...b.replies] };
+}
+
+/**
  * A resumed branch may have moved on GitHub (an owner merged main into it, another worker
  * pushed a fixup). Merge origin/<branch> into the local copy first, so the run builds on
  * GitHub's latest and its push fast-forwards. Never rebases or resets; on a conflict the
@@ -586,6 +613,12 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     reverts && intent.repo ? { repo: intent.repo, prNumbers: reverts, ...(fixes ? { fixedPrNumbers: fixes.fixed } : {}) } : null;
   const where = {
     ...(revertScan ? { revertScan } : {}), cwd: intent.cwd, repoCwd, worktree: intent.cwd, branch, disposable: reviewer };
+  // Everything returned after the agent ran carries what it told the managers, failures included.
+  const collectMessages = () => {
+    const messages = reviewer ? null : addMessages(where.messages, takeAgentMessages(intent.cwd));
+    if (messages) where.messages = messages;
+  };
+  if (!reviewer) takeAgentMessages(intent.cwd); // left over from a run that crashed
   // Dashboard-sized streams often need >10m on Go models; default 20m.
   intent.timeoutMs = Number(env.SEOS_WORKER_TIMEOUT_MS || 1_200_000);
 
@@ -628,6 +661,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     }
   }
   if (!started) started = await adapter.start(intent, launch.correlationId);
+  collectMessages();
   if (started && started.ok === false) {
     return {
       ok: false,
@@ -697,6 +731,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
         { ...intent, prompt: `${verificationFixPrompt(verification)}\n\n---\nOriginal task:\n${intent.prompt || ""}` },
         `${launch.correlationId}:verify${i + 1}`
       );
+      collectMessages();
       if (!again || again.ok === false) break;
       usage = sumUsage(usage, again.usage || null);
       commitLocal(intent.cwd, `${msg} — verification fix ${i + 1}`);

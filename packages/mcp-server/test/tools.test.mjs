@@ -31,13 +31,13 @@ test("initialize negotiates the protocol version and advertises tools", async ()
 test("read-only by default: no action tools are listed", async () => {
   const { result } = await mcp().handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   const names = result.tools.map((t) => t.name);
-  assert.deepEqual(names, ["seos_overview", "seos_list_workstreams", "seos_get_workstream", "seos_find_stuck", "seos_find_needs_review", "seos_get_milestones"]);
+  assert.deepEqual(names, ["seos_overview", "seos_list_workstreams", "seos_get_workstream", "seos_find_stuck", "seos_find_needs_review", "seos_get_milestones", "seos_list_messages"]);
   assert.ok(result.tools.every((t) => t.annotations.readOnlyHint === true));
 });
 
 test("actions enabled: six action tools, marked destructive, needing reason", async () => {
   const { result } = await mcp({ enableActions: true }).handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-  const actions = result.tools.filter((t) => !t.annotations.readOnlyHint);
+  const actions = result.tools.filter((t) => t.annotations.destructiveHint);
   assert.deepEqual(actions.map((t) => t.name), [
     "seos_resume",
     "seos_allow_fixup",
@@ -50,6 +50,9 @@ test("actions enabled: six action tools, marked destructive, needing reason", as
     assert.equal(t.annotations.destructiveHint, true);
     assert.ok(t.inputSchema.required.includes("reason"));
   }
+  // The other writes are the managers' inbox: messages and who has a stream, which decide nothing.
+  const writes = result.tools.filter((t) => !t.annotations.readOnlyHint && !t.annotations.destructiveHint);
+  assert.deepEqual(writes.map((t) => t.name), ["seos_send_message", "seos_ack_messages", "seos_manage_stream"]);
 });
 
 test("an action actor that is not an agent name is refused at startup", () => {

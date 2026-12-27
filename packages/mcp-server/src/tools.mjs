@@ -6,6 +6,7 @@ import {
   groupEventsByWorkstream,
   summarizeWorkstream,
 } from "./analysis.mjs";
+import { inboxReadTool, managerInboxTools, workerInboxTools } from "./inbox-tools.mjs";
 
 const DONE_STATES = new Set(["merged", "cancelled"]);
 const RUNNING_STATES = new Set(["leased", "running"]);
@@ -41,6 +42,26 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
     return { ws };
   }
 
+  /** Unread counts and who has which stream; null on a control plane without the inbox. */
+  async function getInbox(ctx = {}) {
+    try {
+      return await client.getInbox({ via: ctx.via });
+    } catch (err) {
+      if (err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /** Two managers must not steer one stream: refuse the one who does not have it. */
+  async function refuseIfManagedByOther(ws, ctx) {
+    const inbox = await getInbox(ctx);
+    const managed = inbox?.managedStreams?.find((m) => m.workstreamId === ws.id) || null;
+    if (managed && inbox.you && managed.manager !== inbox.you) {
+      throw new ToolError(`${ws.key} is managed by ${managed.managerName} since ${managed.since}${managed.note ? ` (${managed.note})` : ""}. Message them with seos_send_message instead of steering it.`);
+    }
+    return managed;
+  }
+
   const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   const epicIdProp = { type: "string", description: "Limit to one epic (optional)." };
 
@@ -49,14 +70,15 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
       name: "seos_overview",
       title: "SEOS overview",
       description:
-        "Snapshot of SEOS v2: epics, work streams by state, how many are stuck or need another review, and live workers. Start here.",
+        "Snapshot of SEOS v2: epics, work streams by state, how many are stuck or need another review, live workers, and your inbox (unread messages, open blockers, which manager has which stream). Start here.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       annotations: read,
-      async handler() {
-        const [epics, workstreams, agents] = await Promise.all([
+      async handler(_input, ctx = {}) {
+        const [epics, workstreams, agents, inbox] = await Promise.all([
           client.listEpics(),
           client.listWorkstreams(),
           client.getAgents().catch((err) => ({ error: err.message })),
+          getInbox(ctx),
         ]);
         const events = await loadEvents(workstreams);
         const stuck = findStuck(workstreams, events, { now: now() });
@@ -69,6 +91,7 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
           workers: Array.isArray(agents?.agents)
             ? agents.agents.map((a) => ({ name: a.displayName, status: a.status, assignment: a.currentAssignment }))
             : agents,
+          inbox,
           actionsEnabled: enableActions,
         };
       },
@@ -111,12 +134,13 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
         additionalProperties: false,
       },
       annotations: read,
-      async handler({ workstreamId, events = 20 } = {}) {
+      async handler({ workstreamId, events = 20 } = {}, ctx = {}) {
         const { ws } = await getWorkstream(workstreamId);
-        const timeline = ws.epicId ? await client.getTimeline(ws.epicId) : [];
+        const [timeline, inbox] = await Promise.all([ws.epicId ? client.getTimeline(ws.epicId) : [], getInbox(ctx)]);
         const mine = timeline.filter((e) => e.workstreamId === ws.id).slice(-events);
         return {
           workstream: { ...summarizeWorkstream(ws), checkpoint: ws.checkpoint || null, session: ws.session || null },
+          managedBy: inbox?.managedStreams?.find((m) => m.workstreamId === ws.id) || null,
           events: mine.map((e) => ({ at: e.createdAt, type: e.type, summary: e.payload?.summary || null, code: e.payload?.code || null })),
         };
       },
@@ -220,8 +244,10 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
     };
   }
 
-  if (enableWorker) tools.push(...workerTools(client));
+  tools.push(inboxReadTool({ client, getWorkstream, annotations: read }));
+  if (enableWorker) tools.push(...workerTools(client), ...workerInboxTools({ client }));
   if (!enableActions) return tools;
+  tools.push(...managerInboxTools({ client, getWorkstream }));
 
   const confirmProp = {
     type: "string",
@@ -249,12 +275,13 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
         additionalProperties: false,
       },
       annotations: act,
-      async handler(input = {}) {
+      async handler(input = {}, ctx = {}) {
         const reason = String(input.reason || "").trim();
         if (reason.length < 3) throw new ToolError("reason is required");
         const args = argsOf ? argsOf(input) : {};
         const { ws } = await getWorkstream(input.workstreamId);
         check(ws, args);
+        const managed = await refuseIfManagedByOther(ws, ctx);
         const token = confirmToken(name, ws, { ...args, reason });
         if (!input.confirm) {
           return {
@@ -263,6 +290,7 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
             actor,
             workstream: summarizeWorkstream(ws),
             change: describe(ws, args),
+            ...(managed ? { managedBy: managed.managerName } : {}),
             reason,
             confirmToken: token,
             next: "Show this to the person. Call again with the same arguments and confirm set to confirmToken only after they say yes.",
@@ -559,15 +587,15 @@ function workerTools(client) {
     {
       name: "seos_worker_heartbeat",
       title: "Report progress on a SEOS launch",
-      description: "Tell SEOS you are still working, as often as the claim's heartbeatEverySeconds says and right before you push. If held is false, SEOS took the launch back: stop and push nothing.",
+      description: "Tell SEOS you are still working, as often as the claim's heartbeatEverySeconds says and right before you push. If held is false, SEOS took the launch back: stop and push nothing. The answer can carry new messages from the managers.",
       inputSchema: {
         type: "object",
-        properties: { workerId, launchId: { type: "string" }, note: { type: "string", description: "One line on where you are (optional)." } },
+        properties: { workerId, launchId: { type: "string" }, note: { type: "string", description: "One line on where you are (optional)." }, ackMessageIds: { type: "array", items: { type: "string" }, maxItems: 50, description: "Messages from the managers you have read and will act on (optional)." } },
         required: ["workerId", "launchId"],
         additionalProperties: false,
       },
       annotations: work,
-      handler: (input = {}) => client.cloudHeartbeat(pick(input, ["workerId", "launchId", "note"])),
+      handler: (input = {}) => client.cloudHeartbeat(pick(input, ["workerId", "launchId", "note", "ackMessageIds"])),
     },
     {
       name: "seos_worker_complete",

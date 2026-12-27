@@ -16,6 +16,9 @@ Read-only (always on):
 | `seos_find_stuck` | Parked (`waiting_human`, with the park reason), failed, `recovery_required`, `waiting_quota`, and frozen streams (active but silent for `staleMinutes`, default 120). Each has a suggested next step. |
 | `seos_find_needs_review` | Implementers whose last review asked for changes, that finished a fixup since, with no newer review and no reviewer queued or running. Suggests the reviewer to re-run. |
 | `seos_get_milestones` | An epic's milestones with status and checklist, the milestone picked to plan next, the drafted plan waiting for approval, and whether Agent approvals is on. |
+| `seos_list_messages` | The shared inbox: messages between the managers and the workers, unread ones for the app that signed in, or one stream's conversation. |
+
+Managers' inbox (with `SEOS_MCP_ENABLE_ACTIONS=1`): `seos_send_message`, `seos_ack_messages` and `seos_manage_stream`. The sender is the app that signed in (Claude or ChatGPT), so the fixed token can read messages but not send them. No preview step, because a message decides nothing. See [docs/MANAGER-INBOX.md](../../docs/MANAGER-INBOX.md).
 
 Actions (only with `SEOS_MCP_ENABLE_ACTIONS=1`):
 
@@ -57,6 +60,7 @@ With `SEOS_MCP_ENABLE_WORKER=1`, a cloud agent (Claude Code on the web, a Cursor
 | `seos_worker_claim` | `POST /v1/workers/v2/cloud/claim` |
 | `seos_worker_heartbeat` | `POST /v1/workers/v2/cloud/heartbeat` |
 | `seos_worker_complete` | `POST /v1/workers/v2/cloud/launches/:id/complete` |
+| `seos_report_blocker`, `seos_worker_reply` | `POST /v1/inbox/worker` |
 
 The plane decides what the agent gets. Fix rounds after rejected reviews come first, then streams whose runs failed, then parked streams it may unstick, and new work only when nothing needs fixing. It checks the holder, the branch and the PR marker before it binds anything. The claim returns a brief the agent follows step by step. These tools have no preview step, because they are the worker protocol, not owner decisions; reviews, merges and owner actions are not among them. See [docs/CLOUD-WORKERS.md](../../docs/CLOUD-WORKERS.md).
 

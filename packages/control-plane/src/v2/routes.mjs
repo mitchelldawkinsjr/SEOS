@@ -17,6 +17,7 @@ import { installPauseSupport } from "../ws1-pause/store.mjs";
 import { createV2Store, isCloudWorkerId } from "./store.mjs";
 import { backupV2Db } from "./db.mjs";
 import { claimLimitMs, rosterBoard, workerBoard } from "./worker-board.mjs";
+import { handleInbox, recordReportedMessages, withStreamMessages } from "./inbox.mjs";
 
 // Default: a finished milestone only PROPOSES the next plan; a human reviews
 // scopes/dependencies and approves it in the console. Opt in to auto-run with =1.
@@ -85,6 +86,9 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
     try {
       if (pathname.startsWith("/v1/integrations/plane")) {
         return await planeSync.handle(req, res, { pathname, send, readBody });
+      }
+      if (pathname === "/v1/inbox" || pathname.startsWith("/v1/inbox/")) {
+        return await handleInbox(req, res, { store, pathname, send, readBody });
       }
       if (req.method === "GET" && pathname === "/v1/capabilities") {
         return send(res, 200, store.getCapabilities());
@@ -812,7 +816,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
           repos: Array.isArray(body.repos) ? body.repos : undefined,
         });
         if (!launch) return send(res, 204, {});
-        return send(res, 200, { launch });
+        return send(res, 200, { launch: withStreamMessages(store, launch, { workerId, canReply: body.meta?.inbox === true }) });
       }
 
       const launchDone = pathname.match(/^\/v1\/workers\/v2\/launches\/([^/]+)\/complete$/);
@@ -840,9 +844,14 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
             }
           }
         }
+        // Before the launch closes: only the worker holding it can speak for the stream.
+        const inbox = reported.messages
+          ? recordReportedMessages(store, { workerId: body.workerId, launchId, messages: reported.messages })
+          : null;
         const result = store.completeRemoteLaunch(launchId, reported, {
           workerId: body.workerId || null,
         });
+        if (inbox) result.inbox = inbox;
         if (result?.bind?.review?.targetState === "awaiting_merge") {
           result.autoMerge = await maybeAutoMerge(
             store,

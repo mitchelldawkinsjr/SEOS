@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { configFromEnv, createHttpServer, createOAuth, createSeosMcp } from "../src/index.mjs";
@@ -112,7 +112,7 @@ test("oauth: full sign-in, token works on /mcp, refresh rotates, static token st
     assert.equal(t1.token_type, "Bearer");
 
     const tools = await (await mcp(base, t1.access_token)).json();
-    assert.equal(tools.result.tools.length, 6);
+    assert.equal(tools.result.tools.length, 7);
     // The token knows which app signed in, so steering actions can name it.
     assert.deepEqual(oauth.callerOf(t1.access_token), { via: "claude.ai", name: "Claude" });
     assert.equal(oauth.callerOf(OWNER), null);
@@ -260,4 +260,38 @@ test("oauth: prototype-name client_ids are unknown clients, not a 500", async ()
   } finally {
     await srv.close();
   }
+});
+
+test("oauth: a client with redirects on two apps is named by the one its sign-in went to", async () => {
+  const { base, oauth, close } = await start();
+  try {
+    const reg = await fetch(`${base}/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_name: "ChatGPT", redirect_uris: ["https://claude.com/cb", REDIRECT] }),
+    });
+    const { client_id } = await reg.json();
+    const { verifier, challenge } = pkce();
+    const code = new URL((await signIn(base, client_id, challenge)).headers.get("location")).searchParams.get("code");
+    const t1 = await (await exchange(base, { grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id, code_verifier: verifier })).json();
+    assert.equal(oauth.callerOf(t1.access_token).via, "claude.ai", "the redirect used, not the first registered or the client's own name");
+    const t2 = await (await exchange(base, { grant_type: "refresh_token", refresh_token: t1.refresh_token, client_id })).json();
+    assert.equal(oauth.callerOf(t2.access_token).via, "claude.ai", "kept through a refresh");
+  } finally {
+    await close();
+  }
+});
+
+test("oauth: a sign-in stored before the redirect was recorded is named only when its client has one host", async () => {
+  const storePath = join(dir, "old-oauth.json");
+  const key = (t) => createHash("sha256").update(t).digest("hex");
+  const expiresAt = Date.now() + 60_000;
+  writeFileSync(storePath, JSON.stringify({
+    clients: { one: { redirectUris: [REDIRECT], name: "Claude", createdAt: 1 }, two: { redirectUris: [REDIRECT, "https://claude.com/cb"], name: "x", createdAt: 2 } },
+    access: { [key("tok-one")]: { clientId: "one", expiresAt }, [key("tok-two")]: { clientId: "two", expiresAt } },
+    refresh: {},
+  }));
+  const oauth = createOAuth({ issuer: ISSUER, ownerSecret: OWNER, storePath });
+  assert.equal(oauth.callerOf("tok-one").via, "claude.ai");
+  assert.equal(oauth.callerOf("tok-two").via, null);
 });
