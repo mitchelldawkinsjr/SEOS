@@ -130,3 +130,28 @@ test("WS1: an audit write failure rolls back the scope widening and resume", (t)
     1
   );
 });
+
+test("AC-001: plan age survives issue refresh and restarts on a new proposal", (t) => {
+  const start = Date.parse("2026-01-01T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const workstreams = [{ key: "A", role: "backend", scopeGlobs: ["pkg/**"] }];
+  const { store, epic } = setup(t, workstreams);
+  const propose = (objective) => store.proposePlan(epic.id, { objective, workstreams, dependencies: [] });
+  const check = (since, ageSeconds) => {
+    const { items } = store.listNeedsYou();
+    assert.equal(items.length, 1);
+    assert.equal(items[0].epicId, epic.id);
+    assert.equal(items[0].reason, "plan_approval");
+    assert.equal(items[0].since, new Date(since).toISOString());
+    assert.equal(items[0].ageSeconds, ageSeconds);
+  };
+
+  propose("first");
+  check(start, 0);
+  t.mock.timers.tick(60_000);
+  store.refreshEpicFromIssue(epic.id, { title: "Renamed" });
+  check(start, 60);
+  t.mock.timers.tick(5_000);
+  propose("second");
+  check(start + 65_000, 0);
+});

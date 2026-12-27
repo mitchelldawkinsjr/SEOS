@@ -153,8 +153,8 @@ function streamAction(workstreamId, kind) {
   };
 }
 
-function planItem(epic, asOfMs) {
-  const since = isoOr(epic.updatedAt, new Date(asOfMs).toISOString());
+function planItem(epic, proposedAt, asOfMs) {
+  const since = isoOr(proposedAt, isoOr(epic.updatedAt, new Date(asOfMs).toISOString()));
   return {
     id: `plan:${epic.id}`,
     kind: "plan",
@@ -214,7 +214,12 @@ export function listWaitingFeed(store, { asOf = now() } = {}) {
 
   for (const epic of store.listEpics()) {
     if (epic.state !== "awaiting_approval") continue;
-    items.push(planItem(epic, asOfMs));
+    const proposal = db.prepare(
+      `SELECT created_at FROM events
+       WHERE org_id = ? AND epic_id = ? AND type = 'decision_proposed'
+       ORDER BY sequence DESC LIMIT 1`
+    ).get(orgId, epic.id);
+    items.push(planItem(epic, proposal?.created_at, asOfMs));
   }
 
   const streams = db
