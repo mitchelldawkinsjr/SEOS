@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Claude connector sign-in finishes**: the SEOS MCP sign-in page now lets its form redirect to the hosts allowed for registration (`SEOS_MCP_OAUTH_REDIRECT_HOSTS`). Its `form-action 'self'` rule made browsers block the return to Claude after Allow.
 - **Merge conflicts finish in a sandbox**: the Mac worker stages conflicted files itself once the agent has removed their markers. The Codex sandbox refuses `git add` in a worktree, so a resolved merge was reported as `unresolved_conflicts` until the stream parked. Binary, `-merge` and delete conflicts still stop the run.
 - **Steward agent**: `SEOS_V2_STEWARD_ACTORS` names agent identities that may resume parked streams (not owner pauses or exhausted escalation), grant a capped number of fixups after the repair limit (`SEOS_V2_STEWARD_MAX_FIXUPS`, default 1) and widen a stream's scope through the new add-only `POST /v1/workstreams/:id/scope`. Every steward action is logged with `steward: true` and its reason. Empty by default, so nothing changes until the owner opts in.
 - **Claude 5-hour fallback**: a Claude Pro 5-hour limit retries that stream on GPT-6.2 Sol and keeps later Claude Pro launches on Sol until the window ends, instead of parking for the owner.

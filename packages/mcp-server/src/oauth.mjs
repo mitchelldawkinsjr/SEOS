@@ -76,6 +76,10 @@ export function createOAuth({
     token_endpoint_auth_methods_supported: ["none"],
   };
 
+  // Browsers apply form-action to the redirect after a form post, so the sign-in form must be
+  // allowed to end on the same hosts redirectAllowed accepts.
+  const formAction = ["'self'", ...redirectHosts.flatMap((h) => [`https://${h}`, `https://*.${h}`])].join(" ");
+
   function redirectAllowed(uri) {
     try {
       const u = new URL(uri);
@@ -236,7 +240,7 @@ export function createOAuth({
         const check = checkAuthorize(p);
         if (check.redirect) return redirect(res, check.redirect), true;
         if (!check.ok) return page(res, check.status, errorPage(check.error)), true;
-        page(res, 200, signInPage(p, state.clients[p.client_id]?.name));
+        page(res, 200, signInPage(p, state.clients[p.client_id]?.name), formAction);
         return true;
       }
       if (req.method === "POST") {
@@ -244,7 +248,7 @@ export function createOAuth({
         const { owner_secret: secret, ...p } = form;
         const out = approve(p, secret);
         if (out.redirect) return redirect(res, out.redirect), true;
-        if (out.retry) return page(res, out.status, signInPage(p, state.clients[p.client_id]?.name, out.error)), true;
+        if (out.retry) return page(res, out.status, signInPage(p, state.clients[p.client_id]?.name, out.error), formAction), true;
         page(res, out.status, errorPage(out.error));
         return true;
       }
@@ -290,12 +294,12 @@ function redirect(res, location) {
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-function page(res, status, html) {
+function page(res, status, html, formAction = "'self'") {
   res.writeHead(status, {
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-store",
     "x-frame-options": "DENY",
-    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'`,
     "referrer-policy": "no-referrer",
   });
   res.end(html);
