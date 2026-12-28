@@ -67,7 +67,14 @@ export function agentOf(workerId) {
 }
 
 // Which agent names each sign-in may use, so one app cannot report its work as another's.
-const AGENTS_BY_SIGN_IN = { "claude.ai": ["claude-code"], "claude.com": ["claude-code"], "chatgpt.com": ["codex", "chatgpt"] };
+const AGENTS_BY_SIGN_IN = {
+  "claude.ai": ["claude-code"],
+  "claude.com": ["claude-code"],
+  "chatgpt.com": ["codex", "chatgpt"],
+  // Cursor's web app and cloud agents sign in from www.cursor.com/agents/mcp/oauth/callback.
+  "cursor.com": ["cursor"],
+  "www.cursor.com": ["cursor"],
+};
 
 export function checkAgentMatchesSignIn(agent, via) {
   const allowed = via ? AGENTS_BY_SIGN_IN[via] : null;
