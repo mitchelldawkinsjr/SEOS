@@ -482,6 +482,24 @@ export function buildConsoleFixture({
       ],
       draft: null,
     },
+    "/v1/epics/epic-m0/milestones": {
+      epicId: "epic-m0",
+      autoApprove: false,
+      digest: "milestone-digest-m0-done",
+      nextPicked: null,
+      milestones: [
+        {
+          id: "M0",
+          title: "Console scaffold",
+          status: "done",
+          next: false,
+          bullets: [{ checked: true, text: "Scaffold packages/console" }],
+          progress: { merged: 1, total: 1 },
+          digest: "milestone-digest-m0",
+        },
+      ],
+      draft: null,
+    },
     "/v1/workstreams": { workstreams },
     "/v1/scheduler/status": {
       enabled: true,
@@ -859,9 +877,8 @@ export function buildConsoleFixture({
       const rest = path.slice("/v1/epics/".length);
       const [rawId, suffix] = rest.split("/");
       const id = decodeURIComponent(rawId || "");
-      if (id !== epicId) return { status: 404, body: { message: `Unknown epic ${id}` } };
-      const key = suffix ? `/v1/epics/${epicId}/${suffix}` : `/v1/epics/${epicId}`;
-      if (!responses[key]) return { status: 404, body: { message: `Unknown route ${path}` } };
+      const key = suffix ? `/v1/epics/${id}/${suffix}` : `/v1/epics/${id}`;
+      if (!responses[key]) return { status: 404, body: { message: `Unknown epic ${id}` } };
       return { status: 200, body: clone(responses[key]) };
     }
     if (path === "/v1/scheduler/status" || path === "/v1/settings/model-matrix") {

@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "test": "node --test test/*/*.test.mjs",
     "test:e2e": "playwright test -c playwright.config.mjs",
-    "review:ui": "playwright test -c playwright.config.mjs panels.review"
+    "review:ui": "node scripts/review-ui.mjs"
   },
   "engines": {
     "node": ">=20"

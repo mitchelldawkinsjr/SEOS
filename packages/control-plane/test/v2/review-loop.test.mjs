@@ -37,7 +37,13 @@ function setup() {
   return { store, key, runNext, cleanup: () => (store.close(), rmSync(dir, { recursive: true, force: true })) };
 }
 
-test("reviewer reviews the PR, requests a fixup, then approves", async () => {
+test("reviewer reviews the PR, requests a fixup, then approves", async (t) => {
+  const previousCursorLive = process.env.SEOS_V2_CURSOR_LIVE;
+  delete process.env.SEOS_V2_CURSOR_LIVE;
+  t.after(() => {
+    if (previousCursorLive === undefined) delete process.env.SEOS_V2_CURSOR_LIVE;
+    else process.env.SEOS_V2_CURSOR_LIVE = previousCursorLive;
+  });
   const { store, key, runNext, cleanup } = setup();
   try {
     const f1 = await runNext(() => ({ prRef: PR, branch: "seos/F-x" }));

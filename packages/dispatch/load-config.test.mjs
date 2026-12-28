@@ -129,16 +129,23 @@ test("loadConfig defaults to cursor-only implementation strategy", async () => {
 test("loadConfig parses local-first agents and controlPlane", async () => {
   await mkdir(FIXTURE, { recursive: true });
   await writeFile(join(FIXTURE, "local.yml"), LOCAL_FIRST_SAMPLE);
-  const config = await loadConfig(join(FIXTURE, "local.yml"));
-  assert.equal(config.agents.implementation.strategy, "local-first");
-  assert.equal(config.agents.implementation.primary.worker, "mac-m1-max");
-  assert.equal(config.agents.implementation.primary.model, "qwen2.5-coder:7b");
-  assert.equal(config.agents.implementation.fallback.provider, "cursor-cloud");
-  assert.equal(config.agents.implementation.policy.maxLocalAttempts, 3);
-  assert.equal(config.agents.implementation.policy.timeoutMinutes, 40);
-  assert.equal(config.agents.implementation.policy.requireValidation, false);
-  assert.equal(config.controlPlane.url, "https://seos.example.com");
-  await rm(FIXTURE, { recursive: true, force: true });
+  const prev = process.env.CONTROL_PLANE_URL;
+  delete process.env.CONTROL_PLANE_URL;
+  try {
+    const config = await loadConfig(join(FIXTURE, "local.yml"));
+    assert.equal(config.agents.implementation.strategy, "local-first");
+    assert.equal(config.agents.implementation.primary.worker, "mac-m1-max");
+    assert.equal(config.agents.implementation.primary.model, "qwen2.5-coder:7b");
+    assert.equal(config.agents.implementation.fallback.provider, "cursor-cloud");
+    assert.equal(config.agents.implementation.policy.maxLocalAttempts, 3);
+    assert.equal(config.agents.implementation.policy.timeoutMinutes, 40);
+    assert.equal(config.agents.implementation.policy.requireValidation, false);
+    assert.equal(config.controlPlane.url, "https://seos.example.com");
+  } finally {
+    if (prev === undefined) delete process.env.CONTROL_PLANE_URL;
+    else process.env.CONTROL_PLANE_URL = prev;
+    await rm(FIXTURE, { recursive: true, force: true });
+  }
 });
 
 test("loadConfig honors CONTROL_PLANE_URL env override", async () => {

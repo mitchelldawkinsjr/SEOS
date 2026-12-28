@@ -1,19 +1,14 @@
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
-import { api, listField } from "../api/client";
-import { DataState } from "../components/DataState";
-import { MoneyCell } from "../components/MoneyCell";
-import { useResource } from "../hooks/useResource";
-import { formatWhen } from "../lib/format";
-import type { EpicSummary } from "../api/types";
+import { api } from "../api/client";
 import { EPICS_SUMMARY_PATH } from "../ws1-rename/index.js";
+import { EpicRows } from "../ws2-one/EpicRows";
 
 export function EpicsPage() {
-  const { state, reload } = useResource(() => api.getEpicsOverview(), []);
   const [title, setTitle] = useState("");
   const [objective, setObjective] = useState("");
   const [repo, setRepo] = useState("");
   const [filter, setFilter] = useState<"open" | "all" | "awaiting" | "draft" | "completed">("open");
+  const [refreshKey, setRefreshKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -31,16 +26,12 @@ export function EpicsPage() {
       setTitle("");
       setObjective("");
       setRepo("");
-      await reload();
+      setRefreshKey((key) => key + 1);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
-  }
-
-  function rows(data: { epics?: EpicSummary[]; items?: EpicSummary[] }) {
-    return listField<EpicSummary>(data, ["epics", "items"]);
   }
 
   return (
@@ -153,6 +144,7 @@ export function EpicsPage() {
             );
           }}
         </DataState>
+        <EpicRows key={refreshKey} />
       </section>
 
       <section className="surface-panel" aria-labelledby="create-epic">
