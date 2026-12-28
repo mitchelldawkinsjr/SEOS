@@ -482,6 +482,24 @@ export function buildConsoleFixture({
       ],
       draft: null,
     },
+    "/v1/epics/epic-m0/milestones": {
+      epicId: "epic-m0",
+      autoApprove: false,
+      digest: "milestone-digest-m0-done",
+      nextPicked: null,
+      milestones: [
+        {
+          id: "M0",
+          title: "Console scaffold",
+          status: "done",
+          next: false,
+          bullets: [{ checked: true, text: "Scaffold packages/console" }],
+          progress: { merged: 1, total: 1 },
+          digest: "milestone-digest-m0",
+        },
+      ],
+      draft: null,
+    },
     "/v1/workstreams": { workstreams },
     "/v1/scheduler/status": {
       enabled: true,
@@ -796,6 +814,7 @@ export function buildConsoleFixture({
       baseUrl: "https://api.plane.so",
       workspace: null,
       schedule: { enabled: false, intervalMin: 30, lastTickAt: null },
+      epicSchedule: { enabled: false, intervalMin: 15, lastTickAt: null },
       repos: [],
       runs: [],
     },
@@ -847,16 +866,19 @@ export function buildConsoleFixture({
         body: { ...clone(events), events: clone(rows) },
       };
     }
-    if (path === "/v1/epics" || path === "/v1/portfolio") {
-      return { status: 200, body: clone(responses[path]) };
+    const summaryPath = path.replace(/\/+$/, "") || "/";
+    if (summaryPath === "/v1/epics-summary") {
+      return { status: 200, body: clone(responses["/v1/portfolio"]) };
+    }
+    if (summaryPath === "/v1/epics" || summaryPath === "/v1/portfolio") {
+      return { status: 200, body: clone(responses[summaryPath]) };
     }
     if (path.startsWith("/v1/epics/")) {
       const rest = path.slice("/v1/epics/".length);
       const [rawId, suffix] = rest.split("/");
       const id = decodeURIComponent(rawId || "");
-      if (id !== epicId) return { status: 404, body: { message: `Unknown epic ${id}` } };
-      const key = suffix ? `/v1/epics/${epicId}/${suffix}` : `/v1/epics/${epicId}`;
-      if (!responses[key]) return { status: 404, body: { message: `Unknown route ${path}` } };
+      const key = suffix ? `/v1/epics/${id}/${suffix}` : `/v1/epics/${id}`;
+      if (!responses[key]) return { status: 404, body: { message: `Unknown epic ${id}` } };
       return { status: 200, body: clone(responses[key]) };
     }
     if (path === "/v1/scheduler/status" || path === "/v1/settings/model-matrix") {

@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { browserMissing } from "../fixtures/browser.mjs";
 
 const epicId = "epic-m1";
 const streamId = "ws-cancelled-target";
 const reason = "Cancelled by mistake";
 
-test("AC-001: Restore on the cancelled stream sends its reason and makes it resumable", async (t) => {
+test("AC-001: Restore on the cancelled stream sends its reason and makes it resumable", { skip: browserMissing }, async (t) => {
   const { createServer } = await import("vite");
   const { chromium, expect } = await import("@playwright/test");
   // Other test servers run at the same time: keep off 5174 (the Playwright review reuses whatever
@@ -19,7 +20,7 @@ test("AC-001: Restore on the cancelled stream sends its reason and makes it resu
   const server = await createServer({
     root: fileURLToPath(new URL("../../", import.meta.url)),
     cacheDir,
-    server: { host: "127.0.0.1", port: 5290 },
+    server: { host: "127.0.0.1", port: 5290, watch: { ignored: () => true } },
     optimizeDeps: { include: ["react", "react-dom/client", "react/jsx-dev-runtime", "react-router-dom"] },
   });
   t.after(() => server.close());

@@ -82,7 +82,9 @@ test("dev server starts and serves the app shell and entry point", async () => {
     root: pkgDir,
     configFile: join(pkgDir, "vite.config.ts"),
     logLevel: "silent",
-    server: { host: "127.0.0.1", port: 0 },
+    // The file watcher's first scan can outlive close(); the watches it adds late keep this process alive for good.
+    // `watch: null` would be dropped when Vite merges in vite.config.ts, so ignore every path instead.
+    server: { host: "127.0.0.1", port: 0, watch: { ignored: () => true } },
     // close() hangs if it interrupts the startup dependency scan, so skip the scan.
     optimizeDeps: { noDiscovery: true, include: [] },
   });

@@ -3,9 +3,8 @@
  * "screenshots and the two-page review run from one command; full suite green
  * (gate runs `npm test`)".
  *
- * Verification-first: every test is skipped until WS1/WS2/E implement the
- * fixture-backed screenshot + review command and wire the console suite into
- * the root npm test gate. Feature streams enable these tests as they land.
+ * Enabled after WS1/WS2 implemented the fixture-backed screenshot + review
+ * command and E wired the console suite into the root npm test gate.
  *
  * The public entry point is the existing console command `npm run review:ui`
  * (from packages/console). It must serve the console against fixture data,
@@ -15,7 +14,7 @@
  * plane running.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
@@ -31,6 +30,7 @@ import {
   reportSignature,
   runReviewCommandOnce,
 } from "../fixtures/m1-review.mjs";
+import { browserMissing } from "../fixtures/browser.mjs";
 
 const EXPECTED_REVIEW_COVERAGE = REVIEW_PAGES.flatMap((page) =>
   VIEWPORTS.map((viewport) => ({ page, size: viewport.name })),
@@ -78,7 +78,7 @@ function testScriptCovers(script, relativeFile) {
   );
 }
 
-test.skip(
+test(
   "AC-001: one command captures every console route at desktop and phone sizes without a live control plane",
   async () => {
     assertOneCommandWired();
@@ -109,6 +109,7 @@ test.skip(
 
 test(
   "AC-001: the same one command records the Runtime and epic workspace review findings with page, size and severity",
+  { skip: browserMissing },
   async () => {
     assertOneCommandWired();
     const run = await firstRun();
@@ -157,6 +158,7 @@ test(
 
 test(
   "AC-001: the two-page review lists axe-core accessibility violations by axe rule",
+  { skip: browserMissing },
   async () => {
     assertOneCommandWired();
     const run = await firstRun();
@@ -200,6 +202,7 @@ test(
 
 test(
   "AC-001: re-running the one command reproduces the same review findings and axe rule list",
+  { skip: browserMissing },
   async () => {
     assertOneCommandWired();
     const first = await firstRun();
@@ -228,7 +231,7 @@ test(
   },
 );
 
-test.skip(
+test(
   "AC-001: npm test at the repository root discovers and runs the console acceptance suite",
   () => {
     const rootManifest = JSON.parse(
@@ -258,3 +261,22 @@ test.skip(
     );
   },
 );
+
+test("F-001: review:ui rejects an undefined provider on /economics", { skip: browserMissing }, async () => {
+  const { run, controlPlaneHits, review } = await runReviewCommandOnce({
+    prepareCopy(cwd) {
+      const file = join(cwd, "test/fixtures/m1-console-fixture.mjs");
+      const fixture = readFileSync(file, "utf8");
+      const invalid = fixture.replace(
+        /(modelId: "opencode\/deepseek-v4.1-flash",\s*provider: )"OpenCode Go"/,
+        '$1"undefined"',
+      );
+      assert.notEqual(invalid, fixture);
+      writeFileSync(file, invalid);
+    },
+  });
+  assert.deepEqual(controlPlaneHits, []);
+  assert.equal(run.code, 1, run.stderr);
+  assert.match(run.stderr, /\/economics.*undefined/);
+  assert.ok(review.hasFindingsField, "panel failures must still produce the two-page review");
+});

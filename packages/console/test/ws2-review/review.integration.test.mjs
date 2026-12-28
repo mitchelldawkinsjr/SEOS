@@ -25,6 +25,7 @@ import { runTwoPageReview } from "../../src/ws2-review/review.mjs";
 import { installFixtureRoutes } from "../../src/ws2-review/fixture.mjs";
 import { startConsoleServer } from "../../src/ws2-review/server.mjs";
 import { evaluateSnapshot } from "../../src/ws2-review/checks.mjs";
+import { browserMissing } from "../fixtures/browser.mjs";
 
 const EXPECTED_REVIEW = REVIEW_PAGES.flatMap((page) =>
   VIEWPORTS.map((viewport) => `${page}:${viewport.name}`),
@@ -98,7 +99,7 @@ function assertFinding(report, page, size, severity, check) {
   return match;
 }
 
-test("WS2 review covers Runtime and epic workspace at both sizes with reproducible findings and axe rules", async (t) => {
+test("WS2 review covers Runtime and epic workspace at both sizes with reproducible findings and axe rules", { skip: browserMissing }, async (t) => {
   const sentinel = await startControlPlaneSentinel();
   t.after(() => sentinel.close());
 
@@ -273,7 +274,7 @@ test("WS2 review covers Runtime and epic workspace at both sizes with reproducib
   assert.deepEqual(sentinel.hits, [], "repeat review must not contact a live control plane");
 });
 
-test("WS2 CLI runs standalone without contacting live control-plane environment URLs", async (t) => {
+test("WS2 CLI runs standalone without contacting live control-plane environment URLs", { skip: browserMissing }, async (t) => {
   const sentinel = await startControlPlaneSentinel();
   t.after(() => sentinel.close());
   const dir = mkdtempSync(join(tmpdir(), "ws2-review-cli-"));

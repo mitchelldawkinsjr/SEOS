@@ -144,6 +144,7 @@ The framework supplies the engineering workflow. See [docs/SETUP.md](docs/SETUP.
 | [`packages/control-plane`](packages/control-plane/) | Optional local-first dispatcher (any host; queue, worker health, Cursor fallback) |
 | [`packages/mac-worker`](packages/mac-worker/) | Reference worker client for any attached machine (heartbeat → claim → harness → result) |
 | [`packages/cli`](packages/cli/) | `npx @mitchdawkinsjr/seos init` |
+| [`packages/console`](packages/console/README.md) | Command Center console (M1 screenshots, Runtime/epic workspace review) |
 | [`workflows/`](workflows/) | Canonical workflow YAML (auto-triage, spec, implement) |
 | [`context/`](context/) | Context Engine sources (guide, rules, overrides, manifest, presets) |
 
@@ -155,6 +156,8 @@ npm run sync-template    # copy workflows + context + scripts into template/
 npm run validate
 npm test
 ```
+
+M1 wiring map (screenshots, Runtime/epic-workspace review, Epics rename and rows, waiting feed, scope-gap card, Pause / Restore): [docs/M1-WIRING.md](docs/M1-WIRING.md).
 
 ## Learn more
 

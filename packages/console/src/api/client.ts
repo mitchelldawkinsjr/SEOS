@@ -24,6 +24,7 @@ import {
   normalizeWorkstreams,
   unwrapEpic,
 } from "./normalize";
+import { EPICS_SUMMARY_PATH } from "../ws1-rename/index.js";
 
 type RuntimeConfig = {
   apiUrl?: string;
@@ -217,6 +218,7 @@ export type PlaneCounts = { created: number; updated: number; unchanged: number;
 export type PlaneRun = {
   id: number;
   repo: string;
+  kind: "issues" | "epics";
   trigger: "manual" | "scheduled";
   status: "running" | "ok" | "partial" | "failed" | "interrupted";
   startedAt: string;
@@ -226,11 +228,13 @@ export type PlaneRun = {
   errors: string[];
   url: string | null;
 };
+export type PlaneSchedule = { enabled: boolean; intervalMin: number; lastTickAt: string | null };
 export type PlaneStatus = {
   configured: boolean;
   baseUrl: string;
   workspace: string | null;
-  schedule: { enabled: boolean; intervalMin: number; lastTickAt: string | null };
+  schedule: PlaneSchedule;
+  epicSchedule: PlaneSchedule;
   repos: {
     repo: string;
     includeBodies: boolean;
@@ -356,10 +360,12 @@ export const api = {
     }),
   syncPlane: (repo: string) =>
     request<{ runId: number; status: PlaneStatus }>("/v1/integrations/plane/sync", { method: "POST", body: JSON.stringify({ repo }) }),
+  syncPlaneEpics: (repo: string) =>
+    request<{ runId: number; status: PlaneStatus }>("/v1/integrations/plane/epics/sync", { method: "POST", body: JSON.stringify({ repo }) }),
   pausePlane: (target: { repo: string } | { all: true }, paused: boolean) =>
     request<PlaneStatus>("/v1/integrations/plane/pause", { method: "POST", body: JSON.stringify({ ...target, paused }) }),
-  setPlaneSchedule: (enabled: boolean, intervalMin: number) =>
-    request<PlaneStatus>("/v1/integrations/plane/schedule", { method: "POST", body: JSON.stringify({ enabled, intervalMin }) }),
+  setPlaneSchedule: (kind: PlaneRun["kind"], enabled: boolean, intervalMin: number) =>
+    request<PlaneStatus>("/v1/integrations/plane/schedule", { method: "POST", body: JSON.stringify({ kind, enabled, intervalMin }) }),
   getSettings: () => request<{ settings: SettingRow[] }>("/v1/settings"),
   /** Change one editable setting; `null` goes back to the policy file or server env. */
   setSetting: (key: string, value: string | number | boolean | null) =>
@@ -388,7 +394,7 @@ export const api = {
       body: JSON.stringify({ enabled, actor: "owner" }),
     }),
   getEpicsOverview: async () => {
-    const res = await request<unknown>("/v1/portfolio");
+    const res = await request<unknown>(EPICS_SUMMARY_PATH);
     return { data: normalizeEpicsOverview(res.data) as EpicsOverview, fetchedAt: res.fetchedAt };
   },
   getEpics: async () => {

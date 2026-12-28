@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/server.mjs",
     "start:v2": "SEOS_V2_ENABLED=1 SEOS_V2_MODE=mock CONTROL_PLANE_TOKEN=dev node src/server.mjs",
-    "test": "node --test test/*.test.mjs test/v2/*.test.mjs"
+    "test": "node --test test/*.test.mjs test/v2/*.test.mjs test/ws1-pause/*.test.mjs test/ws1-server/*.test.mjs test/ws2-scope/*.test.mjs"
   },
   "engines": {
     "node": ">=20"
