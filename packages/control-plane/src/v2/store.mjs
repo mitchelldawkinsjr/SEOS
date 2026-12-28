@@ -362,8 +362,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     /**
      * With auto-scope on, a stream parked only for a scope change gets the paths it asked
      * for (an attempt's scope-gap paths, or paths a scope-gap review names) and goes back
-     * to work: a review park through allowFixup, an attempt park through resume. Broad,
-     * risky or unreadable requests stay parked for the owner, logged once per park.
+     * to work only if every named path is covered: a review park through allowFixup,
+     * an attempt park through resume. Partial grants keep the stream parked for the
+     * owner; broad, risky or unreadable requests are logged once per park.
      */
     sweepAutoScope({ actor = "owner-auto-scope" } = {}) {
       if (!this.getAutoScope()) return [];
@@ -393,10 +394,33 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           if (!globs.length) throw new Error(heldReason(request));
           withTransaction(db, () => {
             this.widenScope(ws.id, { globs, actor, reason });
-            if (review) this.allowFixup(ws.id, { actor, reason, inScope: true });
-            else this.resumeWorkstream(ws.id, { actor, reason, inScope: true });
+            if (left.length) {
+              // Keep the safe grants but never spend a run without the remaining owner-only paths.
+              const held = heldReason({ asked: left, alreadyAllowed: [] });
+              appendEvent({
+                orgId,
+                epicId: ws.epic_id,
+                workstreamId: ws.id,
+                type: "progress",
+                payload: {
+                  summary: `${ws.key}: scope change left for the owner (${held})`,
+                  code: "auto_scope_skipped",
+                  parkEventId: ev.id,
+                  asked: left,
+                },
+              });
+            } else if (review) {
+              this.allowFixup(ws.id, { actor, reason });
+            } else {
+              this.resumeWorkstream(ws.id, { actor, reason });
+            }
           });
-          out.push({ workstreamId: ws.id, key: ws.key, added: globs });
+          out.push({
+            workstreamId: ws.id,
+            key: ws.key,
+            added: globs,
+            ...(left.length ? { skipped: heldReason({ asked: left, alreadyAllowed: [] }) } : {}),
+          });
         } catch (err) {
           appendEvent({
             orgId,
@@ -1892,7 +1916,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }
         // Resuming a scope park without its files only parks it again: say which are missing first.
         const park = latestPark(db, ws.id);
-        const left = isScopePark(park) ? scopeRequest(db, ws, { park }).asked : [];
+        const left = isScopePark(park) || park?.type === "review_verdict"
+          ? scopeRequest(db, ws, { park }).asked : [];
         if (left.length && !inScope) throw outsideScopeError(ws.key, left);
         const ts = now();
         const next = hasUnmetDependencies(db, ws.id)
@@ -3555,8 +3580,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const reason = `cloud worker ${workerId} takes the fix (${ws.review_rounds} review rounds)`;
         try {
           withTransaction(db, () => {
-            // Only a review with no scope request gets here, so the round is for in-scope findings.
-            if (how === "fixup") this.allowFixup(ws.id, { actor, reason, inScope: true });
+            // A plain latest rejection can still carry an earlier unresolved scope request.
+            // Use the same guard as an owner action, without silently opting into an in-scope round.
+            if (how === "fixup") this.allowFixup(ws.id, { actor, reason });
             else this.resumeWorkstream(ws.id, { actor, reason });
             appendEvent({
               orgId,

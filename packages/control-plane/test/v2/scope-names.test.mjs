@@ -94,9 +94,21 @@ test("replay: both files are named on every park, and a round without them is re
       ["docs/contracts/suites.json", "tests/wiring-check.mjs", "tests/widget.test.js"],
     ]);
     assert.ok(w.events("scope_widened").at(-1).summary.includes(`still outside its scope: ${LINK}`), "a partial grant says what it left");
+    assert.equal(w.stream().state, "waiting_human");
+    assert.deepEqual(w.card().scope.asked, [LINK]);
+    assert.deepEqual(w.events("auto_scope_skipped").at(-1).asked, [LINK]);
+    assert.deepEqual(w.events("fixup_granted"), [], "auto-scope never chooses to skip the owner's files");
+    assert.deepEqual(w.store.sweepAutoScope(), [], "a partial grant is logged once per park");
+    // Explicit owner choice deliberately recreates the next park for the replay.
+    w.store.allowFixup(w.stream().id, { actor: "owner", inScope: true });
 
     await w.gap([LINK, ".gitignore", "packages/player/src/encode.mjs"]);
     assert.deepEqual(w.store.sweepAutoScope().map((o) => o.added), [["packages/player/src/encode.mjs"]]);
+    assert.equal(w.stream().state, "waiting_human");
+    assert.deepEqual(w.card().scope.asked, [LINK, ".gitignore"]);
+    assert.deepEqual(w.events("auto_scope_skipped").at(-1).asked, [LINK, ".gitignore"]);
+    assert.deepEqual(w.store.sweepAutoScope(), []);
+    w.store.resumeWorkstream(w.stream().id, { actor: "owner", inScope: true });
 
     await w.gap([LINK, ".gitignore"]);
     assert.equal(w.store.sweepAutoScope()[0].skipped, `only the owner can add ${LINK}, .gitignore`);
@@ -158,7 +170,13 @@ test("a later park that names nothing keeps the files named before it, until a r
   }
 });
 
-test("a plain rejection after an unanswered request still warns about the files", async () => {
+test("a plain rejection after an unanswered request still warns about the files, including cloud rescue", async (t) => {
+  const previous = process.env.SEOS_V2_STEWARD_ACTORS;
+  process.env.SEOS_V2_STEWARD_ACTORS = "agent:cloud";
+  t.after(() => {
+    if (previous === undefined) delete process.env.SEOS_V2_STEWARD_ACTORS;
+    else process.env.SEOS_V2_STEWARD_ACTORS = previous;
+  });
   const w = setup();
   try {
     await w.gap(["package.json"], "npm test does not run this suite");
@@ -171,6 +189,14 @@ test("a plain rejection after an unanswered request still warns about the files"
     assert.equal(card.kind, "review");
     assert.deepEqual(card.scope.asked, ["package.json"]);
     assert.throws(() => w.store.allowFixup(w.stream().id), outside(["package.json"]));
+    assert.throws(() => w.store.resumeWorkstream(w.stream().id), outside(["package.json"]));
+    const rescue = () => w.store.rescueParkedForCloud("cloud-claude-code-scope-test", { repos: ["local/sandbox"], actor: "agent:cloud" });
+    assert.equal(rescue(), null, "a configured cloud steward cannot bypass carried-over requests");
+    assert.equal(w.stream().state, "waiting_human");
+    assert.equal(w.events("cloud_rescue").length, 0);
+    w.store.widenScope(w.stream().id, { globs: ["package.json"], actor: "owner" });
+    assert.equal(rescue()?.how, "fixup", "ordinary cloud rescue works after the owner covers the missing path");
+    assert.equal(w.stream().state, "changes_requested");
   } finally {
     w.cleanup();
   }
