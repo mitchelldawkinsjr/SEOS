@@ -64,7 +64,7 @@ test("auto-scope: broad or risky requests stay parked for the owner, logged once
   try {
     store.setAutoScope(true);
     const [first] = store.sweepAutoScope();
-    assert.equal(first.skipped, "only the owner can add src/**, .github/workflows/ci.yml", "names what the owner must decide");
+    assert.equal(first.skipped, "only the owner can add src/**, .github/workflows/ci.yml, package.json", "names what the owner must decide");
     assert.equal(key("F").state, "waiting_human");
     assert.deepEqual(store.sweepAutoScope(), [], "the same park is not retried every tick");
   } finally {

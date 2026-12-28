@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ScopeLock } from "../api/client";
+import { withScopeWarning } from "../lib/scopeWarning";
 
 interface Props {
   workstreamId: string;
@@ -42,11 +43,12 @@ export function ScopeEditor({ workstreamId, current, initial = [], locks = [], m
     [locks, typed, workstreamId],
   );
 
+  /** `fn` resolving to false means the owner went back to add files: nothing was sent. */
   async function run(label: string, fn: () => Promise<unknown>, okText: string) {
     setBusy(label);
     setMessage(null);
     try {
-      await fn();
+      if ((await fn()) === false) return;
       setMessage({ tone: "ok", text: okText });
       onDone?.();
     } catch (err) {
@@ -145,7 +147,7 @@ export function ScopeEditor({ workstreamId, current, initial = [], locks = [], m
               "add",
               () =>
                 mode === "decision"
-                  ? api.scopeDecision(workstreamId, typed)
+                  ? withScopeWarning((choice) => api.scopeDecision(workstreamId, typed, choice))
                   : api.widenScope(workstreamId, typed),
               mode === "decision" ? "Paths added and the stream is moving again." : "Paths added.",
             )

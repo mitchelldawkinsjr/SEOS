@@ -188,3 +188,25 @@ test("WS2: installScopeCardSupport is idempotent and decorates a wrapped feed wi
   assert.equal(login.ageSeconds, 60);
   assert.equal(feed.asOf, "2026-01-01T00:01:00.000Z");
 });
+
+test("WS2: over HTTP, a round without the named files is refused with the list, then allowed on inScope", async (t) => {
+  const w = await createWaitingFixture(t);
+  const seeded = await w.seedEpic({
+    title: "Named files",
+    workstreams: [{ key: "A", title: "Needs two files", role: "implementer", scopeGlobs: ["pkg/**"] }],
+  });
+  const ws = seeded.byKey.A;
+  w.parkScopeGap(ws, { paths: [".gitignore", "lib/types.ts"], reason: "needs both" });
+  const partial = { actor: "owner", globs: ["lib/types.ts"] };
+
+  const refused = await w.scopeDecision(ws.id, partial);
+  assert.equal(refused.status, 409, JSON.stringify(refused.json));
+  assert.equal(refused.json.code, "scope_gap");
+  assert.deepEqual(refused.json.files, [".gitignore"]);
+  assert.deepEqual((await w.getWorkstream(ws.id)).scopeGlobs, ["pkg/**"], "nothing was saved");
+  assert.equal(scopeAuditRows(w.store, ws.id).length, 0);
+
+  const allowed = await w.scopeDecision(ws.id, { ...partial, inScope: true });
+  assert.equal(allowed.status, 200, JSON.stringify(allowed.json));
+  assert.deepEqual((await w.getWorkstream(ws.id)).scopeGlobs, ["pkg/**", "lib/types.ts"]);
+});

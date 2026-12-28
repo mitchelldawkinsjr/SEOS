@@ -90,3 +90,59 @@ test("when the control plane does not list the actor as a steward, the 403 comes
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /HTTP 403, E08/);
 });
+
+const LINK = ".pnpm-store/v10/projects/0123456789";
+/** AM with a scope-gap review: one file from it and one named by an earlier park. */
+function parkForScope(scope = {}) {
+  cp.data.events.find((e) => e.workstreamId === "ws_am").payload.scopeGap = true;
+  cp.data.needsYou = [
+    { id: "ws:ws_am", workstreamId: "ws_am", kind: "scope", scope: { current: [], asked: [LINK, ".gitignore"], earlier: [".gitignore"], alreadyAllowed: [], heldBecause: null, locks: [], ...scope } },
+  ];
+}
+
+test("allow fixup: files still outside the scope are listed and no confirm token is given", async () => {
+  parkForScope();
+  const args = { workstreamId: "ws_am", reason: "one more try" };
+  const stopped = (await call("seos_allow_fixup", args)).structuredContent;
+  assert.equal(stopped.blockedBy, "scope");
+  assert.deepEqual(stopped.filesOutsideScope, [LINK, ".gitignore"]);
+  assert.equal(stopped.confirmToken, undefined);
+  assert.match(stopped.next, /seos_widen_scope/);
+
+  const go = (await call("seos_allow_fixup", { ...args, inScope: true })).structuredContent;
+  assert.match(go.warning, /stay outside its scope/);
+  const plain = await call("seos_allow_fixup", { ...args, confirm: go.confirmToken });
+  assert.equal(plain.isError, true, "the token is only good for the choice it was shown for");
+  assert.equal(posts().length, 0);
+  await call("seos_allow_fixup", { ...args, inScope: true, confirm: go.confirmToken });
+  assert.deepEqual(posts()[0].body, { inScope: true, actor: "agent:steward", reason: "one more try" });
+});
+
+test("widen scope: the preview says which requested files it leaves out", async () => {
+  parkForScope();
+  const args = { workstreamId: "ws_am", reason: "the owner allowed it", globs: [".gitignore"] };
+  assert.deepEqual((await call("seos_widen_scope", args)).structuredContent.filesOutsideScope, [LINK]);
+  const all = (await call("seos_widen_scope", { ...args, globs: [".gitignore", ".pnpm-store/**"] })).structuredContent;
+  assert.equal(all.filesOutsideScope, undefined);
+  assert.ok(all.confirmToken);
+});
+
+test("find stuck, detail and overview list the files a scope request needs", async () => {
+  parkForScope();
+  const am = (await call("seos_find_stuck", {})).structuredContent.items.find((i) => i.key === "AM");
+  assert.equal(am.reason.code, "scope_gap");
+  assert.deepEqual(am.needsScope, { files: [LINK, ".gitignore"], namedEarlier: [".gitignore"] });
+  assert.equal(am.suggested.action, "seos_widen_scope");
+  assert.deepEqual(am.suggested.globs, [LINK, ".gitignore"]);
+  assert.deepEqual((await call("seos_get_workstream", { workstreamId: "ws_am" })).structuredContent.needsScope.files, [LINK, ".gitignore"]);
+  const stuck = (await call("seos_overview", {})).structuredContent.stuck;
+  assert.deepEqual(stuck.find((s) => s.key === "AM").filesNeedingOk, [LINK, ".gitignore"]);
+
+  parkForScope({ asked: [], earlier: [] });
+  const blank = (await call("seos_find_stuck", {})).structuredContent.items.find((i) => i.key === "AM");
+  assert.match(blank.suggested.note, /no file name/);
+  parkForScope({ asked: [], earlier: [], alreadyAllowed: ["package.json"] });
+  const allowed = (await call("seos_find_stuck", {})).structuredContent.items.find((i) => i.key === "AM");
+  assert.equal(allowed.suggested.action, "seos_allow_fixup");
+  assert.match(allowed.suggested.note, /already in scope \(package\.json\)/);
+});

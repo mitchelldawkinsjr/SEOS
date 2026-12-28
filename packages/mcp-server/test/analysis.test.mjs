@@ -53,3 +53,11 @@ test("needs review: skipped inside the grace window and when a newer verdict exi
   ]);
   assert.equal(findNeedsReview(workstreams, withApproval, { now: NOW }).length, 0);
 });
+
+test("stuck: without the waiting feed, a scope park still lists the files its own event names", () => {
+  const ws = { ...workstreams.find((w) => w.id === "ws_al") };
+  const event = { type: "blocker", workstreamId: ws.id, createdAt: new Date(NOW).toISOString(), payload: { code: "scope_gap", summary: "needs files", paths: ["package.json"] } };
+  const [al] = findStuck([ws], new Map([[ws.id, [event]]]), { now: NOW });
+  assert.deepEqual(al.needsScope, { files: ["package.json"] });
+  assert.match(al.suggested.note, /package\.json.*then widen the scope and resume/);
+});

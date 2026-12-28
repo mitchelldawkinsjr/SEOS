@@ -323,4 +323,6 @@ export interface ApiErrorBody {
   error?: string;
   message?: string;
   code?: string;
+  /** With code scope_gap: the files still outside the stream's scope. */
+  files?: string[];
 }
