@@ -101,7 +101,7 @@ function suggestForPark(park, needs) {
   if (needs?.alreadyAllowed?.length) {
     return {
       action: park.type === "review_verdict" ? "seos_allow_fixup" : "seos_resume",
-      note: `Every file it names is already in scope (${needs.alreadyAllowed.join(", ")}). Run it again and say so in the reason.`,
+      note: `Every file it names is already in scope (${needs.alreadyAllowed.join(", ")}). Run it again and say so in the reason${park.type === "review_verdict" ? ", with inScope true" : ""}.`,
     };
   }
   if (needs) {

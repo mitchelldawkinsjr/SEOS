@@ -144,5 +144,5 @@ test("find stuck, detail and overview list the files a scope request needs", asy
   parkForScope({ asked: [], earlier: [], alreadyAllowed: ["package.json"] });
   const allowed = (await call("seos_find_stuck", {})).structuredContent.items.find((i) => i.key === "AM");
   assert.equal(allowed.suggested.action, "seos_allow_fixup");
-  assert.match(allowed.suggested.note, /already in scope \(package\.json\)/);
+  assert.match(allowed.suggested.note, /already in scope \(package\.json\).*inScope true/);
 });

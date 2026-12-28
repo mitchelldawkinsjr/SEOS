@@ -10,7 +10,7 @@ export function filesOutsideScope(err: unknown): string[] | null {
 export function scopeWarningText(files: string[]): string {
   if (files.length === 0) {
     return [
-      "The review says this stream needs a wider scope, and nothing was added since.",
+      "The review says this stream needs a wider scope, but SEOS sees no file left to add.",
       "",
       "Choose OK to run a round that fixes only what the scope already allows, or Cancel to add files first.",
     ].join("\n");
