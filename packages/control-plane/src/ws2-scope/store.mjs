@@ -22,7 +22,15 @@
  * preserved, and overrides `scopeDecision` / `transferScope`.
  */
 import { WorkstreamState, newId } from "@seos/execution-contracts";
-import { scopePathsFromReview } from "../v2/store.mjs";
+import {
+  heldBecause,
+  isSafeScopeGlob,
+  isScopePark,
+  latestPark,
+  normalizeScope,
+  scopeCovers,
+  scopeRequest,
+} from "../v2/scope-request.mjs";
 import { withTransaction } from "../v2/db.mjs";
 
 const INSTALLED = new WeakSet();
@@ -42,28 +50,6 @@ function parseJson(value, fallback) {
   } catch {
     return fallback;
   }
-}
-
-function normalizeScope(globs) {
-  const list = Array.isArray(globs) ? globs : globs == null ? [] : [globs];
-  return [...new Set(list.map((g) => (g == null ? "" : String(g)).trim()).filter(Boolean))];
-}
-
-/** Add-only scope coverage: exact match, or a `dir/**` glob prefix. */
-function scopeCovers(scope, glob) {
-  return scope.some(
-    (s) => s === glob || (s.endsWith("/**") && glob.startsWith(s.slice(0, -2)))
-  );
-}
-
-/** Repo-relative globs only: no absolute paths, parent segments or bare wildcards. */
-function isSafeScopeGlob(glob) {
-  const g = String(glob || "").trim();
-  if (!g || g.length > 200) return false;
-  if (g.startsWith("/") || g.startsWith("~") || /^[a-z]:/i.test(g) || g.includes("\\")) return false;
-  if (g.split("/").some((part) => part === ".." || part === ".")) return false;
-  if (/^[*/]+$/.test(g)) return false;
-  return true;
 }
 
 function isAgentActor(actor = "") {
@@ -118,23 +104,6 @@ function parkHistory(db, workstreamId, limit = 10) {
 function parkCode(ev) {
   if (ev.type === "review_verdict") return ev.payload?.scopeGap ? "scope_gap" : "review_rejected";
   return ev.payload?.code || "blocker";
-}
-
-function autoScopeSkipReason(db, workstreamId, parkEventId) {
-  if (!parkEventId) return null;
-  const row = db
-    .prepare(
-      `SELECT payload_json FROM events WHERE workstream_id = ? AND json_extract(payload_json, '$.code') = 'auto_scope_skipped'
-         AND json_extract(payload_json, '$.parkEventId') = ? ORDER BY sequence DESC LIMIT 1`
-    )
-    .get(workstreamId, parkEventId);
-  if (!row) return null;
-  const m = String(parseJson(row.payload_json, {}).summary || "").match(/left for the owner \((.*)\)$/s);
-  return m ? m[1] : null;
-}
-
-function latestPark(db, workstreamId) {
-  return parkHistory(db, workstreamId, 1)[0] || null;
 }
 
 function latestApprovedReview(db, workstreamId) {
@@ -285,7 +254,7 @@ function buildWorkstreamItem(store, ws, asOf) {
   const last = parks[0] || null;
   const p = last?.payload || {};
   const reviewPark = last?.type === "review_verdict";
-  const scopeAsk = reviewPark ? Boolean(p.scopeGap) : p.code === "scope_gap";
+  const scopeAsk = isScopePark(last);
   const kind = scopeAsk
     ? "scope"
     : reviewPark
@@ -313,25 +282,14 @@ function buildWorkstreamItem(store, ws, asOf) {
     action: actionFor(kind, ws.id),
   };
 
-  if (scopeAsk) {
-    const current = normalizeScope(parseJson(ws.scope_globs, []));
-    const rawAsked = reviewPark
-      ? scopePathsFromReview(p)
-      : Array.isArray(p.paths)
-        ? p.paths
-        : [];
-    const asked = normalizeScope(rawAsked).filter((g) => !scopeCovers(current, g));
-    const locks = [];
-    for (const g of asked) {
-      const holder = lockHolderFor(store, ws.id, g);
-      if (holder) locks.push(holder);
-    }
+  const scope = scopeAsk || reviewPark ? scopeRequest(db, ws, { park: last }) : null;
+  if (scope && (scopeAsk || scope.asked.length)) {
     item.scope = {
-      current,
-      asked,
-      heldBecause: autoScopeSkipReason(db, ws.id, last?.id),
-      locks,
+      ...scope,
+      heldBecause: heldBecause(db, ws.id, last, scope),
+      locks: scope.asked.map((g) => lockHolderFor(store, ws.id, g)).filter(Boolean),
     };
+    item.prRef = ws.pr_ref || null;
   }
 
   let repeat = 0;
@@ -513,6 +471,7 @@ function scopeDecision(store, workstreamId, options = {}) {
     globs = [],
     actor = "owner",
     reason = null,
+    inScope = false,
   } = options && typeof options === "object" ? options : {};
   assertOwnerOnly(actor, "only the owner can decide a scope request");
   const db = store.db;
@@ -564,8 +523,8 @@ function scopeDecision(store, workstreamId, options = {}) {
       actor,
       reason: why,
     });
-    if (reviewPark) store.allowFixup(ws.id, { actor, reason: why });
-    else store.resumeWorkstream(ws.id, { actor, reason: why });
+    if (reviewPark) store.allowFixup(ws.id, { actor, reason: why, inScope });
+    else store.resumeWorkstream(ws.id, { actor, reason: why, inScope });
 
     const after = db
       .prepare("SELECT scope_globs FROM workstreams WHERE id = ?")

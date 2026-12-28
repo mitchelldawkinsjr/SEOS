@@ -14,7 +14,7 @@
  * stream and each unapproved plan appears at most once.
  */
 import { WorkstreamState } from "@seos/execution-contracts";
-import { scopePathsFromReview } from "../v2/store.mjs";
+import { heldBecause, isScopePark, scopeRequest } from "../v2/scope-request.mjs";
 
 export const FEED_REASONS = Object.freeze({
   plan: "plan_approval",
@@ -37,16 +37,6 @@ function parseJson(s, fallback = null) {
   } catch {
     return fallback;
   }
-}
-
-function normalizeScope(globs) {
-  return [...new Set((globs || []).map((g) => String(g).trim()).filter(Boolean))];
-}
-
-function scopeCovers(scope, glob) {
-  return scope.some(
-    (s) => s === glob || (s.endsWith("/**") && glob.startsWith(s.slice(0, -2)))
-  );
 }
 
 /** ISO timestamp normalised to whole seconds so `Date.parse` of a Date matches it. */
@@ -84,20 +74,6 @@ function parkHistory(db, workstreamId, limit = 10) {
 function parkCode(ev) {
   if (ev.type === "review_verdict") return ev.payload?.scopeGap ? "scope_gap" : "review_rejected";
   return ev.payload?.code || "blocker";
-}
-
-/** Why auto-scope left this park for the owner, if it looked at it. */
-function autoScopeSkipReason(db, workstreamId, parkEventId) {
-  if (!parkEventId) return null;
-  const row = db
-    .prepare(
-      `SELECT payload_json FROM events WHERE workstream_id = ? AND json_extract(payload_json, '$.code') = 'auto_scope_skipped'
-         AND json_extract(payload_json, '$.parkEventId') = ? ORDER BY sequence DESC LIMIT 1`
-    )
-    .get(workstreamId, parkEventId);
-  if (!row) return null;
-  const m = String(parseJson(row.payload_json, {}).summary || "").match(/left for the owner \((.*)\)$/s);
-  return m ? m[1] : null;
 }
 
 function lockHolder(db, orgId, workstreamId, epicId, glob) {
@@ -275,7 +251,7 @@ export function listWaitingFeed(store, { asOf = now() } = {}) {
     const last = parks[0];
     const p = last?.payload || {};
     const reviewPark = last?.type === "review_verdict";
-    const scopeAsk = reviewPark ? Boolean(p.scopeGap) : p.code === "scope_gap";
+    const scopeAsk = isScopePark(last);
     const kind = scopeAsk ? "scope" : reviewPark ? "review" : p.code === "paused" ? "paused" : "parked";
     const reason = scopeAsk
       ? FEED_REASONS.scope
@@ -303,20 +279,14 @@ export function listWaitingFeed(store, { asOf = now() } = {}) {
       ageSeconds: ageSecondsOf(asOfMs, since),
       action: streamAction(ws.id, kind),
     };
-    if (scopeAsk) {
-      const current = normalizeScope(parseJson(ws.scope_globs, []));
-      const requested = reviewPark
-        ? scopePathsFromReview(p)
-        : Array.isArray(p.paths)
-          ? p.paths
-          : [];
-      const asked = normalizeScope(requested).filter((g) => !scopeCovers(current, g));
+    const scope = scopeAsk || reviewPark ? scopeRequest(db, ws, { park: last }) : null;
+    if (scope && (scopeAsk || scope.asked.length)) {
       row.scope = {
-        current,
-        asked,
-        heldBecause: autoScopeSkipReason(db, ws.id, last?.id),
-        locks: asked.map((g) => lockHolder(db, orgId, ws.id, ws.epic_id, g)).filter(Boolean),
+        ...scope,
+        heldBecause: heldBecause(db, ws.id, last, scope),
+        locks: scope.asked.map((g) => lockHolder(db, orgId, ws.id, ws.epic_id, g)).filter(Boolean),
       };
+      row.prRef = ws.pr_ref || null;
     }
     let repeat = 0;
     for (const ev of parks) {

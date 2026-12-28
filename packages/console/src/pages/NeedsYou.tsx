@@ -1,12 +1,14 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../api/client";
-import type { NeedsYouItem, NeedsYouResponse } from "../api/client";
+import type { InScopeChoice, NeedsYouItem, NeedsYouResponse } from "../api/client";
 import { DataState } from "../components/DataState";
 import { ScopeEditor } from "../components/ScopeEditor";
+import { ScopeRequestNotes } from "../components/ScopeRequestNotes";
 import { ClaudeLoginActions } from "../components/ClaudeLoginActions";
 import { useResource } from "../hooks/useResource";
 import { formatWhen } from "../lib/format";
+import { withScopeWarning } from "../lib/scopeWarning";
 
 const KIND_LABEL: Record<NeedsYouItem["kind"], string> = {
   login: "Claude login needed",
@@ -16,6 +18,9 @@ const KIND_LABEL: Record<NeedsYouItem["kind"], string> = {
   paused: "Paused",
   parked: "Parked",
 };
+
+/** Hold reasons that only repeat what ScopeRequestNotes already lists. */
+const NAMES_FILES = /^(?:only the owner can add|every file it names|no file name)/;
 
 const KIND_ORDER: NeedsYouItem["kind"][] = ["login", "plan", "scope", "review", "paused", "parked"];
 
@@ -35,10 +40,10 @@ function RowAction({ item, onDone }: { item: NeedsYouItem; onDone: () => void })
   if (!id) return null;
 
   const action =
-    item.kind === "review"
-      ? { label: "Allow fix round", fn: () => api.allowFixup(id) }
-      : item.kind === "paused" || item.kind === "parked"
-        ? { label: "Resume", fn: () => api.resumeWorkstream(id) }
+    item.kind === "review" || (item.kind === "scope" && item.scope?.parkedBy === "review")
+      ? { label: "Allow fix round", fn: (choice: InScopeChoice) => api.allowFixup(id, choice) }
+      : item.kind === "paused" || item.kind === "parked" || item.kind === "scope"
+        ? { label: "Resume", fn: (choice: InScopeChoice) => api.resumeWorkstream(id, choice) }
         : null;
   if (!action) return null;
 
@@ -52,8 +57,7 @@ function RowAction({ item, onDone }: { item: NeedsYouItem; onDone: () => void })
           setBusy(true);
           setError(null);
           try {
-            await action.fn();
-            onDone();
+            if (await withScopeWarning(action.fn)) onDone();
           } catch (err) {
             setError(err instanceof ApiError || err instanceof Error ? err.message : String(err));
           } finally {
@@ -93,9 +97,10 @@ function NeedsYouRow({ item, onDone }: { item: NeedsYouItem; onDone: () => void 
 
       {item.kind === "login" && item.workerId ? (
         <ClaudeLoginActions workerId={item.workerId} onDone={onDone} />
-      ) : item.kind === "scope" && item.scope && item.workstreamId ? (
+      ) : item.scope && item.workstreamId ? (
         <>
-          {item.scope.heldBecause ? (
+          <ScopeRequestNotes scope={item.scope} prRef={item.prRef} />
+          {item.scope.heldBecause && !NAMES_FILES.test(item.scope.heldBecause) ? (
             <p className="muted">Auto-scope left this for you: {item.scope.heldBecause}</p>
           ) : null}
           <ScopeEditor
@@ -106,6 +111,7 @@ function NeedsYouRow({ item, onDone }: { item: NeedsYouItem; onDone: () => void 
             mode="decision"
             onDone={onDone}
           />
+          {item.kind === "scope" && item.scope.asked.length ? null : <RowAction item={item} onDone={onDone} />}
         </>
       ) : (
         <RowAction item={item} onDone={onDone} />

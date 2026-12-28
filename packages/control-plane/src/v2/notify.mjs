@@ -9,6 +9,7 @@
  * Keys are recorded only after Slack accepts the post, so a failed send retries.
  */
 
+import { heldReason, listPaths } from "./scope-request.mjs";
 import { milestoneStatus } from "./seed-plan.mjs";
 
 export const NOTIFY_KINDS = ["ready", "human", "failed", "stalled", "milestone", "errors"];
@@ -43,7 +44,14 @@ export function collectAttention({ store, boardErrors = [], consoleUrl = "", now
     }
     if (ws.state === "waiting_human") {
       const v = store.latestReviewVerdict?.(ws.id);
-      const why = v?.accepted === false ? "review rejected again — repair limit reached" : "needs a decision";
+      const scope = store.openScopeRequest?.(ws.id);
+      const why = scope
+        ? scope.asked.length
+          ? `needs your OK to change ${listPaths(scope.asked.map((f) => `\`${f}\``), 10)}`
+          : `needs a scope change: ${heldReason(scope)}`
+        : v?.accepted === false
+          ? "review rejected again — repair limit reached"
+          : "needs a decision";
       items.push({
         // updatedAt: each new parking is a new notice; staying parked is not
         key: `slack:human:${ws.id}:${ws.updatedAt || ""}`,
