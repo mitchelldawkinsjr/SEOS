@@ -521,10 +521,50 @@ function structuredVerdict(input, { headSha, criteria }) {
   };
 }
 
+/** The verdict word in .seos/review.json, read even when the file is not valid JSON; null when there is none. */
+function writtenVerdict(worktree) {
+  try {
+    const text = readFileSync(join(worktree, ".seos", "review.json"), "utf8");
+    return /"verdict"\s*:\s*"([^"]*)"/.exec(text)?.[1].trim().toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+// Not spelling mistakes: the review itself does not support an approval, or covers another commit.
+const REVIEW_SUBSTANCE = /^approve (requires|with)\b|is not the PR head/;
+
+/**
+ * The reviewer finished but its verdict file is missing or malformed: ask the same session, once, to
+ * correct the file, instead of paying for a whole new review. Only the format may be repaired. An
+ * approval its own criteria or commit do not support is left for a fresh review, and a review that
+ * was written as a rejection never comes back as an approval.
+ * Returns { verdict, usage }; verdict is null when the review still cannot be used.
+ */
+async function repairReview({ adapter, intent, started, invalid, read, correlationId, onLog }) {
+  if (!started.sessionRef || invalid?.some((e) => REVIEW_SUBSTANCE.test(e))) return { verdict: null, usage: null };
+  const before = writtenVerdict(intent.cwd);
+  onLog?.({ kind: "status", text: "review file invalid · asking the reviewer to correct it" });
+  const prompt = [
+    invalid
+      ? `Your review is done, but .seos/review.json does not match the required structure:\n${invalid.slice(0, 20).map((e) => `- ${e}`).join("\n")}`
+      : "Your review is done, but .seos/review.json is missing, is not valid JSON, or has no valid verdict.",
+    "Write the file again with the exact structure from your instructions. Correct only the format: keep your verdict, findings, severities and criterion results as you found them, and do not mark anything passed that you did not verify. Change no other file and do not repeat the review.",
+  ].join("\n\n");
+  const again = await adapter.start({ ...intent, prompt, resumeSessionRef: started.sessionRef }, `${correlationId}:review-format`);
+  const usage = again?.usage || null;
+  if (!again || again.ok === false) return { verdict: null, usage };
+  const verdict = read();
+  if (!verdict || verdict.invalid) return { verdict: null, usage };
+  if (verdict.verdict === "approve" && before && before !== "approve") return { verdict: null, usage };
+  return { verdict, usage };
+}
+
 /**
  * Run a V2 remote launch on this machine using the matrix/OpenCode adapters.
  * @param {object} [opts]
  * @param {(ev: { kind?: string, text: string }) => void} [opts.onLog] live tee → CP/Runtime
+ * @param {object} [opts.adapter] runtime adapter to use instead of the configured one (tests)
  */
 export async function runV2Launch(launch, env = process.env, opts = {}) {
   const intent = { ...(launch.intent || {}) };
@@ -603,7 +643,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     };
     onLog({ kind: "status", text: `start · ${intent.role || "agent"} · ${intent.label || intent.provider || "matrix"}` });
   }
-  const adapter = await createRuntimeAdapter({
+  const adapter = opts.adapter || await createRuntimeAdapter({
     mode: env.SEOS_V2_MODE || "opencode",
     live: env.SEOS_V2_OPENCODE_LIVE !== "0",
     runners,
@@ -647,9 +687,16 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       ...where,
     };
   }
+  let usage = started.usage || null;
   let review;
   if (reviewer) {
-    const v = readReviewVerdict(intent.cwd, { headSha, criteria: target.acceptance || [] });
+    const read = () => readReviewVerdict(intent.cwd, { headSha, criteria: target.acceptance || [] });
+    let v = read();
+    if (!v || v.invalid) {
+      const fixed = await repairReview({ adapter, intent, started, invalid: v?.invalid, read, correlationId: launch.correlationId, onLog });
+      usage = sumUsage(usage, fixed.usage);
+      v = fixed.verdict || v;
+    }
     if (!v || v.invalid) {
       return {
         ok: false,
@@ -659,7 +706,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
           : "reviewer did not write a valid .seos/review.json",
         runRef: started.runRef,
         sessionRef: started.sessionRef || null,
-        usage: started.usage || null,
+        usage,
         model: started.model || null,
         ...where,
       };
@@ -672,7 +719,6 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     if (staged.length) onLog?.({ kind: "status", text: `staged resolved conflicts: ${staged.join(", ")}` });
   }
   // P2 gate (No LLM): repo checks must pass before a PR is opened and a reviewer dispatched.
-  let usage = started.usage || null;
   let verification = null;
   const base = intent.baseBranch || "main";
   // Skip when the run changed nothing (nothing to verify) or left conflict markers (the worker
