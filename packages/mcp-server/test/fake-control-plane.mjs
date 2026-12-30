@@ -84,6 +84,7 @@ export function fixture() {
     workstreams,
     events,
     milestones,
+    needsYou: [],
     settings: [{ key: "agentApprovals", value: false, editable: true }],
   };
 }
@@ -113,6 +114,7 @@ export async function startFakeControlPlane({ token = "cp-test-token", stewards 
     if (req.method === "GET" && p === "/v1/agents") {
       return send(200, { agents: [{ displayName: "macbook", status: "running", currentAssignment: "AN — AN stream" }] });
     }
+    if (req.method === "GET" && p === "/v1/needs-you") return send(200, { items: data.needsYou, count: data.needsYou.length });
     if (req.method === "GET" && p === "/v1/settings") return send(200, { settings: data.settings });
     const ms = p.match(/^\/v1\/epics\/([^/]+)\/(milestones|approve)$/);
     if (ms && ms[1] === "epic_1") {

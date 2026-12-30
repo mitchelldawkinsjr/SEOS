@@ -19,7 +19,9 @@ it into shared files.
      (plans, login warnings, WS1 kinds), then decorates each row with
      `reason`, ISO `since`, `ageSeconds`, and the clearing `action`;
    - emits scope-gap cards (`kind: "scope"`, `reason: "scope_gap"`) with
-     `scope.current`, `scope.asked` (requested paths not already covered),
+     `scope.current`, `scope.asked` (every named path not already covered, from this
+     park and earlier ones; read by `src/v2/scope-request.mjs`), `scope.earlier`,
+     `scope.alreadyAllowed`, `scope.parkedBy`,
      `scope.locks` (the other stream's key/id/running state in the same repo),
      and one `action`:
      `{ kind: "widen_and_resume", method: "POST", path: "/v1/workstreams/<id>/scope-decision" }`;
@@ -28,7 +30,8 @@ it into shared files.
      wrapped feed does not already include them;
    - overrides `store.scopeDecision`: owner-only, tenant-scoped, validates globs,
      refuses a path locked by another stream with 409/E03 without partial
-     writes, widens then resumes (or grants the fix round after a scope-gap
+     writes, refuses to leave a named file out with 409/`scope_gap` and `files`
+     unless `inScope: true`, widens then resumes (or grants the fix round after a scope-gap
      review), and writes one `workstream.scope_widen` row to `audit_log` with
      actor, reason and widened paths in the same transaction;
    - overrides `store.transferScope`: owner-only, tenant-scoped, refuses while

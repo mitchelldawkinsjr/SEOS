@@ -362,7 +362,9 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const isReviewer = String(ws.role || "").toLowerCase() === "reviewer";
   const reviewTarget = isReviewer ? findReviewTarget(store, ws) : null;
   const gateFixup = isReviewer ? null : verificationFixup(store, ws);
-  const reviewFixup = !isReviewer && (ws.state === "changes_requested" || gateFixup) ? reviewFindings(store, ws) : null;
+  // Whatever the state: a fix round whose run failed, or that was parked and resumed, is back in
+  // "ready", and its rejected review is still the latest verdict, so the retry needs the findings too.
+  const reviewFixup = isReviewer ? null : reviewFindings(store, ws);
   const fixup = [reviewFixup, gateFixup].filter(Boolean).join("\n\n");
   const retryNote = isReviewer ? null : noChangesNote(store.workstreamHistory?.(ws.id));
   const basePrompt = isReviewer && reviewTarget?.prRef

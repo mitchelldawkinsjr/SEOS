@@ -57,17 +57,63 @@ export function parkReason(events = []) {
       return { type: "blocker", code: p.code || null, summary: p.summary || null, at: e.createdAt };
     }
     if (e.type === "review_verdict" && p.repairDisposition === "owner_action_required") {
-      return { type: "review_verdict", code: "repair_limit", summary: p.summary || null, at: e.createdAt };
+      return { type: "review_verdict", code: p.scopeGap ? "scope_gap" : "repair_limit", summary: p.summary || null, at: e.createdAt };
     }
   }
   return { type: null, code: null, summary: null, at: null };
 }
 
-function suggestForPark(park) {
+/**
+ * What a scope park needs, naming the files. `scope` comes from the waiting feed; without it (an
+ * older control plane) the newest park event's own list is used.
+ */
+export function scopeNeeds(park, scope, events = []) {
+  if (!scope && park.code !== "scope_gap") return null;
+  if (scope) {
+    return {
+      files: scope.asked || [],
+      ...(scope.earlier?.length ? { namedEarlier: scope.earlier } : {}),
+      ...(scope.alreadyAllowed?.length ? { alreadyAllowed: scope.alreadyAllowed } : {}),
+      ...(scope.heldBecause ? { heldBecause: scope.heldBecause } : {}),
+      ...(scope.locks?.length ? { heldByOtherStreams: scope.locks.map((l) => ({ file: l.glob, stream: l.key, running: l.running })) } : {}),
+    };
+  }
+  return { files: eventFiles(events.findLast((e) => e.type === park.type) || {}) || [] };
+}
+
+/** Files a scope event names, or null. */
+export function eventFiles(event) {
+  const p = event.payload || {};
+  const files = p.scopePaths || p.paths || p.leftOutOfScope || null;
+  return Array.isArray(files) && files.length ? files : null;
+}
+
+function suggestForPark(park, needs) {
+  if (needs?.files.length) {
+    return {
+      action: "seos_widen_scope",
+      globs: needs.files,
+      note:
+        `The owner has to allow these files first: ${needs.files.join(", ")}. Show them the list, then widen the scope and ` +
+        (park.type === "review_verdict" ? "allow one more fixup." : "resume."),
+    };
+  }
+  if (needs?.alreadyAllowed?.length) {
+    return {
+      action: park.type === "review_verdict" ? "seos_allow_fixup" : "seos_resume",
+      note: `Every file it names is already in scope (${needs.alreadyAllowed.join(", ")}). Run it again and say so in the reason${park.type === "review_verdict" ? ", with inScope true" : ""}.`,
+    };
+  }
+  if (needs) {
+    return {
+      action: "seos_widen_scope",
+      note: "It needs a scope change, but SEOS found no file name in the request. Read the latest review on its PR and name the files to the owner before asking for an OK.",
+    };
+  }
   if (park.type === "review_verdict") {
     return {
       action: "seos_allow_fixup",
-      note: "Repair limit reached. Allow one more fixup, or widen scope first if the review says the fix needs files outside scope.",
+      note: "Repair limit reached. Allow one more fixup if the owner agrees.",
     };
   }
   if (OWNER_ONLY_PARKS.has(park.code)) {
@@ -80,14 +126,22 @@ function suggestForPark(park) {
  * Stuck = parked or failed (needs a decision), or active but silent for staleMinutes
  * (frozen: a lease or run that stopped reporting).
  */
-export function findStuck(workstreams, eventsByWs, { now = Date.now(), staleMinutes = 120 } = {}) {
+export function findStuck(workstreams, eventsByWs, { now = Date.now(), staleMinutes = 120, scopeRequests = new Map() } = {}) {
   const out = [];
   for (const ws of workstreams) {
     const events = eventsByWs.get(ws.id) || [];
     const idle = minutesSince(ws.updatedAt, now);
     if (ws.state === "waiting_human") {
       const park = parkReason(events);
-      out.push({ ...summarizeWorkstream(ws), kind: "parked", reason: park, idleMinutes: idle, suggested: suggestForPark(park) });
+      const needs = scopeNeeds(park, scopeRequests.get(ws.id), events);
+      out.push({
+        ...summarizeWorkstream(ws),
+        kind: "parked",
+        reason: park,
+        ...(needs ? { needsScope: needs } : {}),
+        idleMinutes: idle,
+        suggested: suggestForPark(park, needs),
+      });
     } else if (ws.state === "failed") {
       out.push({
         ...summarizeWorkstream(ws),

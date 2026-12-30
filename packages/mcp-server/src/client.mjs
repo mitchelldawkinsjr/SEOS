@@ -56,6 +56,9 @@ export function createControlPlaneClient({ baseUrl, token, fetchImpl = globalThi
     listWorkstreams: async ({ epicId } = {}) =>
       (await request("GET", `/v1/workstreams${epicId ? `?epicId=${enc(epicId)}` : ""}`)).workstreams || [],
     getTimeline: async (epicId) => (await request("GET", `/v1/epics/${enc(epicId)}/timeline`)).events || [],
+    /** Scope requests of parked streams, by stream id: the files each one needs the owner's OK for. */
+    getScopeRequests: async () =>
+      new Map(((await request("GET", "/v1/needs-you")).items || []).filter((i) => i.workstreamId && i.scope).map((i) => [i.workstreamId, i.scope])),
     getAgents: async () => request("GET", "/v1/agents"),
     getSchedulerStatus: async () => request("GET", "/v1/scheduler/status"),
     resume: (id, body) => request("POST", `/v1/workstreams/${enc(id)}/resume`, body),

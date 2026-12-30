@@ -1154,6 +1154,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
       return send(res, status, {
         error: err.message || "internal error",
         code: err.code || undefined,
+        files: Array.isArray(err.files) ? err.files : undefined,
       });
     }
   }
