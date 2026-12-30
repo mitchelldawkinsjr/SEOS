@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatStreamLine, createLogBatcher, createExecFileStreamingRunner } from "../src/stream-runner.mjs";
+import { formatStreamLine, toolFinished, createLogBatcher, createExecFileStreamingRunner } from "../src/stream-runner.mjs";
 import { spawnSync } from "node:child_process";
 import { writeFileSync, chmodSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -89,4 +89,31 @@ test("createExecFileStreamingRunner surfaces JSON result on non-zero exit", asyn
   assert.ok(lines.some((t) => /5-hour limit/.test(t)));
   // smoke: spawnSync finds the script
   assert.equal(spawnSync(bin).status, 1);
+});
+
+test("with a change tracker, Claude edits leave their text out and finished tools are reported", async () => {
+  const edit = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: "src/a.ts", old_string: "one", new_string: "two" } }] } });
+  assert.equal(formatStreamLine(edit, { full: true }), "Edit · src/a.ts\ntwo", "an untracked run still shows the new text");
+  assert.equal(formatStreamLine(edit, { full: true, diffs: true }), "Edit · src/a.ts");
+  const done = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "ok" }] } });
+  const patch = JSON.stringify({ type: "item.completed", item: { type: "file_change", changes: [{ path: "src/a.ts", kind: "update" }, { path: "src/b.ts", kind: "add" }], status: "completed" } });
+  assert.equal(formatStreamLine(patch), "file_change · edited src/a.ts, added src/b.ts", "Codex file edits have a line of their own");
+  assert.equal(formatStreamLine(patch.replace("item.completed", "item.started")), null);
+  const dir = mkdtempSync(join(tmpdir(), "seos-stream-"));
+  const bin = join(dir, "fake-agent");
+  writeFileSync(bin, `#!/bin/sh\ncat <<'EOF'\n${[edit, done, patch, JSON.stringify({ type: "text", text: "done" })].join("\n")}\nEOF\n`);
+  chmodSync(bin, 0o755);
+  const order = [];
+  await createExecFileStreamingRunner((ev) => order.push(ev.kind), { onToolDone: () => order.push("tool done") })(bin, []);
+  assert.deepEqual(order, ["out", "out.full", "out.full", "tool done", "out", "out.full", "tool done", "out", "out.full"]);
+});
+
+test("toolFinished knows each agent's records", () => {
+  const is = (o) => toolFinished(JSON.stringify(o));
+  assert.equal(is({ type: "tool_use", part: { tool: "edit", state: { status: "completed" } } }), true);
+  assert.equal(is({ type: "tool_use", part: { tool: "edit", state: { status: "running" } } }), false);
+  assert.equal(is({ type: "item.completed", item: { type: "command_execution" } }), true);
+  assert.equal(is({ type: "item.completed", item: { type: "agent_message" } }), false);
+  assert.equal(is({ type: "user", message: { content: "hi" } }), false);
+  assert.equal(toolFinished("plain text"), false);
 });

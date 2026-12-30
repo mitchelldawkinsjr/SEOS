@@ -525,8 +525,19 @@ function structuredVerdict(input, { headSha, criteria }) {
  * Run a V2 remote launch on this machine using the matrix/OpenCode adapters.
  * @param {object} [opts]
  * @param {(ev: { kind?: string, text: string }) => void} [opts.onLog] live tee → CP/Runtime
+ * @param {(changes: object) => void} [opts.onChanges] the whole branch diff so far → CP
  */
 export async function runV2Launch(launch, env = process.env, opts = {}) {
+  const scope = {};
+  try {
+    return await runLaunch(launch, env, opts, scope);
+  } finally {
+    await scope.tracker?.flush();
+    await scope.tracker?.close();
+  }
+}
+
+async function runLaunch(launch, env, opts, scope) {
   const intent = { ...(launch.intent || {}) };
   const onLog = typeof opts.onLog === "function" ? opts.onLog : null;
   const repoCwd = resolveRepoCwd(intent.repo, env);
@@ -596,10 +607,23 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       createOpenCodeStreamingRunner,
       createExecFileStreamingRunner,
     } = await import("./stream-runner.mjs");
+    // Reviewers only read, so there is nothing of theirs to diff.
+    if (!reviewer && env.SEOS_WORKER_DIFFS !== "0") {
+      const { createChangeTracker } = await import("./changes.mjs");
+      scope.tracker = createChangeTracker({
+        worktree: intent.cwd,
+        base: intent.baseBranch || "main",
+        onEdit: (text) => onLog({ kind: "diff", text }),
+        onChanges: opts.onChanges,
+        onError: (why) => onLog({ kind: "status", text: `code changes are no longer shown for this run: ${why}` }),
+      });
+      await scope.tracker.flush();
+    }
+    const hooks = scope.tracker ? { onToolDone: scope.tracker.poke } : {};
     runners = {
-      opencode: createOpenCodeStreamingRunner(onLog),
-      claude: createExecFileStreamingRunner(onLog),
-      codex: createExecFileStreamingRunner(onLog),
+      opencode: createOpenCodeStreamingRunner(onLog, hooks),
+      claude: createExecFileStreamingRunner(onLog, hooks),
+      codex: createExecFileStreamingRunner(onLog, hooks),
     };
     onLog({ kind: "status", text: `start · ${intent.role || "agent"} · ${intent.label || intent.provider || "matrix"}` });
   }
@@ -765,6 +789,7 @@ if (process.send && process.argv[1] && import.meta.url === pathToFileURL(process
       const result = await runV2Launch(launch, process.env, {
         workerId,
         onLog: (log) => process.send({ log }),
+        onChanges: (changes) => process.send({ changes }),
         checkHeld: () => new Promise((resolve) => {
           process.once("message", ({ held }) => resolve(held));
           process.send({ checkHeld: true });

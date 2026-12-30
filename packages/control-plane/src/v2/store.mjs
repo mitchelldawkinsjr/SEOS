@@ -68,6 +68,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     return row.m + 1;
   }
 
+  /** Only the worker that holds a launch may write its transcript or its changes. */
+  function assertLaunchHolder(id, workerId) {
+    if (!id) throw Object.assign(new Error("launchId required"), { status: 400 });
+    const row = db.prepare("SELECT claimed_by FROM remote_launches WHERE id = ?").get(id);
+    if (!row) throw Object.assign(new Error("not found"), { status: 404 });
+    if (workerId && row.claimed_by && workerId !== row.claimed_by) {
+      throw Object.assign(new Error(`launch held by ${row.claimed_by}`), { status: 409, code: "stale_worker" });
+    }
+  }
+
   function appendEvent(txFields) {
     const sequence = nextEventSequence(txFields.epicId);
     const id = txFields.id || newId("evt");
@@ -4345,15 +4355,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      */
     appendRemoteLaunchStream(launchId, events = [], { workerId = null, keep = 400 } = {}) {
       const id = String(launchId || "");
-      if (!id) throw Object.assign(new Error("launchId required"), { status: 400 });
-      const row = db.prepare("SELECT state, claimed_by FROM remote_launches WHERE id = ?").get(id);
-      if (!row) throw Object.assign(new Error("not found"), { status: 404 });
-      if (workerId && row.claimed_by && workerId !== row.claimed_by) {
-        throw Object.assign(new Error(`launch held by ${row.claimed_by}`), {
-          status: 409,
-          code: "stale_worker",
-        });
-      }
+      assertLaunchHolder(id, workerId);
       const list = Array.isArray(events) ? events : [];
       if (!list.length) {
         return { launchId: id, appended: 0, lastSeq: this.lastRemoteLaunchStreamSeq(id) };
@@ -4368,7 +4370,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       const run = db.transaction(() => {
         let n = 0;
         for (const ev of list) {
-          const text = String(ev?.text ?? ev?.line ?? "").slice(0, 2000);
+          // A `diff` line is one edit as a unified diff, already cut by the worker with a note.
+          const max = ev?.kind === "diff" ? 20_000 : 2000;
+          const text = String(ev?.text ?? ev?.line ?? "").slice(0, max);
           if (!text) continue;
           seq += 1;
           insert.run(id, seq, ev?.at || ts, String(ev?.kind || "log").slice(0, 40), text);
@@ -4385,6 +4389,39 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       });
       const appended = run();
       return { launchId: id, appended, lastSeq: seq };
+    },
+
+    /** Replace a launch's whole-branch diff. Same holder rule as the transcript. */
+    saveRemoteLaunchChanges(launchId, changes, { workerId = null } = {}) {
+      const id = String(launchId || "");
+      assertLaunchHolder(id, workerId);
+      const json = JSON.stringify(changes);
+      const { files, added, removed } = changes.totals;
+      const row = db
+        .prepare(
+          `INSERT INTO remote_launch_changes(launch_id, rev, at, files, added, removed, changes_json)
+           VALUES (?, 1, ?, ?, ?, ?, ?)
+           ON CONFLICT(launch_id) DO UPDATE SET
+             rev = rev + 1, at = excluded.at, files = excluded.files,
+             added = excluded.added, removed = excluded.removed, changes_json = excluded.changes_json
+           RETURNING rev`
+        )
+        .get(id, now(), files, added, removed, json);
+      return { launchId: id, rev: row.rev };
+    },
+
+    getRemoteLaunchChanges(launchId) {
+      const row = db.prepare("SELECT * FROM remote_launch_changes WHERE launch_id = ?").get(String(launchId));
+      return row ? { rev: row.rev, at: row.at, changes: parseJson(row.changes_json, null) } : null;
+    },
+
+    /** Counts only, so the transcript poll can label the Changes tab without sending the diff. */
+    remoteLaunchChangesSummary(launchId) {
+      return (
+        db
+          .prepare("SELECT rev, at, files, added, removed FROM remote_launch_changes WHERE launch_id = ?")
+          .get(String(launchId)) || null
+      );
     },
 
     lastRemoteLaunchStreamSeq(launchId) {
@@ -4417,6 +4454,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           text: r.text,
         })),
         lastSeq: this.lastRemoteLaunchStreamSeq(id),
+        changes: this.remoteLaunchChangesSummary(id),
       };
     },
 

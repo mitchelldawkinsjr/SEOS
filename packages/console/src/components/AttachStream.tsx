@@ -1,15 +1,17 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
-import { diffLineKind, looksLikeDiff } from "../lib/attachDiff";
+import { splitDiffs } from "../lib/attachDiff";
+import { DiffFileBlock } from "./DiffView";
+import { LaunchChanges } from "./LaunchChanges";
 
 export type StreamEvent = { seq: number; at?: string; kind?: string; text: string };
 
 const isFullKind = (kind?: string) => String(kind || "").endsWith(".full");
 
-/** Summary view hides `.full` twins; full view shows them plus lines that have no twin (status). */
+/** Summary view hides `.full` twins; full view shows them plus lines that have no twin (status, diff). */
 function inView(e: StreamEvent, full: boolean): boolean {
   if (isFullKind(e.kind)) return full;
-  return !full || e.kind === "status";
+  return !full || e.kind === "status" || e.kind === "diff";
 }
 
 function attachBody(e: StreamEvent): string | null {
@@ -28,44 +30,40 @@ function attachBody(e: StreamEvent): string | null {
   return text;
 }
 
-/** Clock prefix + optional unified-diff coloring (add/del/hunk like `git diff --color`). */
-export function renderAttachEvent(e: StreamEvent, key: string | number): ReactNode {
+/** One line of the transcript: clock, text, and any diff in it as GitHub-style blocks. */
+export const AttachEvent = memo(function AttachEvent({ event: e }: { event: StreamEvent }) {
   const text = attachBody(e);
   if (!text) return null;
   const clock = e.at ? String(e.at).slice(11, 19) : "";
   const bang = e.kind === "err" || e.kind === "err.full" ? "! " : "";
   const prefix = `${clock ? `${clock}  ` : ""}${bang}`;
   const pad = " ".repeat(prefix.length);
-  const lines = text.split("\n");
-  const asDiff = looksLikeDiff(text);
-
+  const parts = splitDiffs(text);
   return (
-    <Fragment key={key}>
-      {lines.map((line, i) => {
+    <div className="attach-event">
+      {parts.map((part, i) => {
         const lead = i === 0 ? prefix : pad;
-        const kind = asDiff ? diffLineKind(line) : null;
-        const cls =
-          kind && kind !== "ctx"
-            ? `diff-line diff-${kind}`
-            : asDiff
-              ? "diff-line"
-              : undefined;
+        if (part.type === "text") return <div key={i}>{lead + part.text.split("\n").join(`\n${pad}`)}</div>;
+        const count = part.files.length;
         return (
-          <span key={i} className={cls}>
-            {lead}
-            {line}
-            {asDiff ? null : "\n"}
-          </span>
+          <div key={i}>
+            {i === 0 ? <div className="muted">{`${lead}${count} ${count === 1 ? "file" : "files"} changed`}</div> : null}
+            {part.files.map((file, n) => (
+              <DiffFileBlock key={n} file={file} />
+            ))}
+            {part.note ? <div className="muted">{pad + part.note}</div> : null}
+          </div>
         );
       })}
-      {asDiff ? "\n" : null}
-    </Fragment>
+    </div>
   );
-}
+});
+
+type ChangesSummary = { rev: number; files: number };
 
 type Props = {
   launchId: string | null;
-  /** Extra class on the scrollable pre (e.g. lightbox taller pane). */
+  /** Extra class on the scrollable pane (e.g. lightbox taller pane). */
   className?: string;
   emptyHint?: string;
   defaultFullView?: boolean;
@@ -82,10 +80,18 @@ export function AttachStream({
 }: Props) {
   const [streamLines, setStreamLines] = useState<StreamEvent[]>([]);
   const [fullView, setFullView] = useState(defaultFullView);
+  const [tab, setTab] = useState<"output" | "changes">("output");
+  const [changes, setChanges] = useState<ChangesSummary | null>(null);
   const streamSeq = useRef(0);
-  const streamBox = useRef<HTMLPreElement | null>(null);
+  const streamBox = useRef<HTMLDivElement | null>(null);
+  // Follow new lines only while the reader is at the end, so a diff they scrolled up to stays put.
+  const atEnd = useRef(true);
+  const paneId = useId();
 
   useEffect(() => {
+    setTab("output");
+    setChanges(null);
+    atEnd.current = true;
     if (!launchId) {
       setStreamLines([]);
       streamSeq.current = 0;
@@ -102,6 +108,8 @@ export function AttachStream({
         });
         if (cancelled) return;
         const payload = res.data;
+        const next = payload.changes || null;
+        setChanges((prev) => (prev?.rev === next?.rev ? prev : next));
         const evs = Array.isArray(payload.events) ? payload.events : [];
         if (evs.length) {
           setStreamLines((prev) => [...prev, ...evs].slice(-1200));
@@ -131,45 +139,81 @@ export function AttachStream({
 
   useEffect(() => {
     const el = streamBox.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [streamLines, fullView]);
+    if (el && atEnd.current) el.scrollTop = el.scrollHeight;
+  }, [streamLines, fullView, tab]);
 
-  const attachNodes = visibleLines
-    .map((e, i) => renderAttachEvent(e, e.seq ?? i))
-    .filter(Boolean);
+  const hasText = visibleLines.some((e) => attachBody(e));
 
   const waiting = launchId
     ? emptyHint || "Waiting for the session to speak or call a tool…"
     : "No launch to attach.";
 
+  const paneClass = ["attach-stream", className].filter(Boolean).join(" ");
+  const showChanges = tab === "changes" && Boolean(launchId);
+  const tabButton = (name: "output" | "changes", label: string) => (
+    <button
+      type="button"
+      role="tab"
+      className="attach-tab"
+      aria-selected={showChanges === (name === "changes")}
+      aria-controls={paneId}
+      onClick={() => setTab(name)}
+    >
+      {label}
+    </button>
+  );
+
   return (
     <div className="attach-stream-wrap">
       {showToolbar ? (
         <div className="attach-toolbar">
-          <label className="attach-full-toggle">
-            <input
-              type="checkbox"
-              checked={fullView}
-              onChange={(e) => setFullView(e.target.checked)}
-            />
-            Full output
-          </label>
-          <span className="muted">
-            {visibleLines.length ? `${visibleLines.length} lines` : "no lines yet"}
-          </span>
+          {launchId ? (
+            <div className="attach-tabs" role="tablist" aria-label="Session view">
+              {tabButton("output", "Output")}
+              {tabButton("changes", changes?.files ? `Changes (${changes.files})` : "Changes")}
+            </div>
+          ) : null}
+          {showChanges ? null : (
+            <>
+              <label className="attach-full-toggle">
+                <input
+                  type="checkbox"
+                  checked={fullView}
+                  onChange={(e) => setFullView(e.target.checked)}
+                />
+                Full output
+              </label>
+              <span className="muted">
+                {visibleLines.length ? `${visibleLines.length} lines` : "no lines yet"}
+              </span>
+            </>
+          )}
         </div>
       ) : null}
-      <pre
-        className={["attach-stream", className].filter(Boolean).join(" ")}
-        ref={streamBox}
-        aria-live="polite"
-      >
-        {visibleLines.length
-          ? attachNodes.length
-            ? attachNodes
-            : "No session text yet — waiting for the model to speak or call a tool."
-          : waiting}
-      </pre>
+      {showChanges && launchId ? (
+        <div className={`${paneClass} attach-changes`} id={paneId} role="tabpanel" aria-label="Changes" tabIndex={0}>
+          <LaunchChanges key={launchId} launchId={launchId} rev={changes?.rev ?? 0} />
+        </div>
+      ) : (
+        <div
+          className={paneClass}
+          id={paneId}
+          ref={streamBox}
+          role="log"
+          aria-label="Session output"
+          tabIndex={0}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          }}
+        >
+          {!visibleLines.length
+            ? waiting
+            : hasText
+              ? visibleLines.map((e, i) => <AttachEvent key={e.seq ?? i} event={e} />)
+              : "No session text yet — waiting for the model to speak or call a tool."}
+        </div>
+      )}
     </div>
   );
 }

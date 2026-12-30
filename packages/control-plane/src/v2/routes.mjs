@@ -17,6 +17,7 @@ import { installPauseSupport } from "../ws1-pause/store.mjs";
 import { installWaitingSupport } from "../ws1-server/index.mjs";
 import { installScopeCardSupport } from "../ws2-scope/index.mjs";
 import { assertEpicOpen, createV2Store, isCloudWorkerId } from "./store.mjs";
+import { cleanChanges, launchChangesView } from "./launch-changes.mjs";
 import { backupV2Db } from "./db.mjs";
 import { claimLimitMs, rosterBoard, workerBoard } from "./worker-board.mjs";
 
@@ -885,6 +886,23 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
           { workerId: body.workerId || body.id || null, keep: 1200 }
         );
         return send(res, 200, result);
+      }
+
+      const launchChanges = pathname.match(/^\/v1\/workers\/v2\/launches\/([^/]+)\/changes$/);
+      if (req.method === "POST" && launchChanges) {
+        const body = await readBody(req);
+        return send(
+          res,
+          200,
+          store.saveRemoteLaunchChanges(decodeURIComponent(launchChanges[1]), cleanChanges(body.changes), {
+            workerId: body.workerId || null,
+          })
+        );
+      }
+
+      const changesView = pathname.match(/^\/v1\/remote-launches\/([^/]+)\/changes$/);
+      if (req.method === "GET" && changesView) {
+        return send(res, 200, launchChangesView(store, decodeURIComponent(changesView[1])));
       }
 
       const launchStream = pathname.match(/^\/v1\/remote-launches\/([^/]+)\/events$/);
