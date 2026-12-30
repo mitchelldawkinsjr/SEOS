@@ -83,6 +83,31 @@ function resolveApiToken(): string {
   return storedToken() || runtimeConfig().token || import.meta.env.VITE_API_TOKEN || "dev";
 }
 
+/** Everything a launch has changed on its branch so far (the Changes tab). */
+export interface LaunchChanges {
+  launchId: string;
+  state: string;
+  /** `cloud` has no Mac worktree, `reviewer` changes nothing, `worker` is a Mac worker. */
+  source: "worker" | "cloud" | "reviewer";
+  rev: number;
+  at: string | null;
+  changes: {
+    base: string;
+    baseSha: string | null;
+    files: Array<{
+      path: string;
+      oldPath: string | null;
+      status: "added" | "deleted" | "renamed" | "copied" | "modified";
+      added: number;
+      removed: number;
+      patch: string;
+    }>;
+    moreFiles: number;
+    totals: { files: number; added: number; removed: number };
+  } | null;
+  link?: { kind: "pull_request" | "branch"; url: string };
+}
+
 export interface ScopeLock {
   glob: string;
   workstreamId: string;
@@ -650,8 +675,13 @@ export const api = {
       launchId?: string;
       lastSeq?: number;
       events?: Array<{ seq: number; at?: string; kind?: string; text: string }>;
+      /** Counts of the whole diff, null until the worker has sent one. */
+      changes?: { rev: number; at: string; files: number; added: number; removed: number } | null;
     }>(`/v1/remote-launches/${encodeURIComponent(launchId)}/events${suffix}`);
   },
+  /** Everything a launch has changed on its branch so far, before a PR exists. */
+  getRemoteLaunchChanges: (launchId: string) =>
+    request<LaunchChanges>(`/v1/remote-launches/${encodeURIComponent(launchId)}/changes`),
   getDoctor: () => request<Record<string, unknown>>("/v1/doctor"),
   getWorkersV2: () =>
     request<{
