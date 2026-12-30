@@ -151,6 +151,13 @@ async function openSession({ width, height, changes = CHANGES }) {
   return { page, close: () => context.close() };
 }
 
+/** Contrast, names and roles in the session window, by the axe build the page review uses. */
+async function accessibility(page) {
+  await page.addScriptTag({ path: join(CONSOLE_ROOT, "src/ws2-review/vendor/axe.min.js") });
+  const found = await page.evaluate(() => window.axe.run(".attach-lightbox-panel"));
+  return found.violations.map((v) => `${v.id}: ${v.nodes[0].target.join(" ")}`);
+}
+
 for (const [name, width, height] of [["desktop", 1280, 900], ["phone", 390, 844]]) {
   test(`${name}: both views show the diffs without sideways scrolling`, { skip: browserMissing }, async () => {
     const { page, close } = await openSession({ width, height });
@@ -165,6 +172,7 @@ for (const [name, width, height] of [["desktop", 1280, 900], ["phone", 390, 844]
       assert.equal(await output.locator(".diff-file").count(), 2, "one block per edit, and none for the list in the test output");
       assert.match(await output.innerText(), /- list item\s+\+ another/);
       assert.equal(await wide(), 0);
+      assert.deepEqual(await accessibility(page), []);
       await shot("edits");
 
       await page.getByRole("tab", { name: "Changes (3)" }).click();
@@ -174,6 +182,16 @@ for (const [name, width, height] of [["desktop", 1280, 900], ["phone", 390, 844]
       const removed = panel.locator(".diff-row.diff-del");
       assert.deepEqual(await removed.locator("span").allInnerTexts(), ["15", "", "−", "  return subtotal;"]);
       assert.equal(await wide(), 0);
+      const look = await panel.locator(".diff-file").last().evaluate((el) => {
+        const bg = (sel) => getComputedStyle(el.querySelector(sel)).backgroundColor;
+        return {
+          columns: new Set([...el.querySelectorAll(".diff-code")].map((c) => Math.round(c.getBoundingClientRect().left))).size,
+          backgrounds: new Set([bg(".diff-add"), bg(".diff-del"), bg(".diff-ctx"), bg(".diff-hunk")]).size,
+          inPanel: el.getBoundingClientRect().right <= el.closest(".attach-lightbox-panel").getBoundingClientRect().right,
+        };
+      });
+      assert.deepEqual(look, { columns: 1, backgrounds: 4, inPanel: true }, "code lines up, and each kind of line has its own colour");
+      assert.deepEqual(await accessibility(page), []);
       await shot("changes");
       await page.getByRole("tab", { name: "Output" }).click();
       await output.waitFor();

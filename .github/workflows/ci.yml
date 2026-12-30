@@ -43,13 +43,6 @@ jobs:
       - name: Console scaffold tests
         run: npm test
         working-directory: packages/console
-        env:
-          SEOS_SHOTS_DIR: ${{ runner.temp }}/shots
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: diff-shots
-          path: ${{ runner.temp }}/shots
       - name: Console type-check
         run: npx tsc -b
         working-directory: packages/console

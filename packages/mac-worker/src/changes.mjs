@@ -112,10 +112,8 @@ function boundFiles(files, patches, limits) {
  * @param {(message: string) => void} [o.onError] called once, when tracking stops
  */
 export function createChangeTracker({ worktree, base = "main", onEdit, onChanges, onError, minGapMs = 4_000 }) {
-  const dir = mkdtempSync(join(tmpdir(), "seos-changes-"));
-  const objects = join(dir, "objects");
-  mkdirSync(objects);
-  const index = join(dir, "index");
+  let dir = null;
+  let index = null;
   let env = null;
   let realIndex = null;
   let baseRef = null;
@@ -138,8 +136,13 @@ export function createChangeTracker({ worktree, base = "main", onEdit, onChanges
     ).stdout;
   const gitPath = async (name) => resolve(worktree, (await git(["rev-parse", "--git-path", name])).trim());
 
+  // Runs inside the first look, so a full or read-only temp folder ends the tracking and never the launch.
   async function init() {
     const shared = await gitPath("objects");
+    dir ??= mkdtempSync(join(tmpdir(), "seos-changes-"));
+    index = join(dir, "index");
+    const objects = join(dir, "objects");
+    mkdirSync(objects, { recursive: true });
     realIndex = await gitPath("index");
     baseRef = await git(["rev-parse", "--verify", "--quiet", `origin/${base}`]).then(() => `origin/${base}`, () => base);
     env = {
@@ -261,7 +264,7 @@ export function createChangeTracker({ worktree, base = "main", onEdit, onChanges
       stopped = true;
       clearTimeout(later);
       await running;
-      rmSync(dir, { recursive: true, force: true });
+      if (dir) rmSync(dir, { recursive: true, force: true });
     },
   };
 }
