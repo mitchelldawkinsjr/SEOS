@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { getApiConfig } from "../api/client";
 import { DataState } from "../components/DataState";
@@ -95,6 +96,33 @@ export function EpicRowsTable({ rows }: { rows: EpicRow[] }) {
   );
 }
 
+/** Status filters of the Epics page; "closed" is an epic that never started. */
+const FILTERS = [
+  ["open", (row: EpicRow) => row.status !== "completed" && row.status !== "cancelled"],
+  ["draft", (row: EpicRow) => row.status === "draft"],
+  ["completed", (row: EpicRow) => row.status === "completed"],
+  ["closed", (row: EpicRow) => row.status === "cancelled"],
+  ["all", () => true],
+] as const;
+
+/** The rows with a status filter, opening on epics still going. */
+function FilteredEpicRows({ rows }: { rows: EpicRow[] }) {
+  const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("open");
+  const visible = rows.filter(FILTERS.find(([name]) => name === filter)![1]);
+  return (
+    <>
+      <div className="filter-row" role="group" aria-label="Filter epics by status">
+        {FILTERS.map(([name, match]) => (
+          <button key={name} type="button" aria-pressed={filter === name} onClick={() => setFilter(name)}>
+            status: {name} ({rows.filter(match).length})
+          </button>
+        ))}
+      </div>
+      {visible.length ? <EpicRowsTable rows={visible} /> : <p className="muted">No epics in this status.</p>}
+    </>
+  );
+}
+
 /** Self-fetching Epics list: drop-in replacement for the legacy epic table. */
 export function EpicRows() {
   const { state, reload } = useResource(async () => {
@@ -109,7 +137,7 @@ export function EpicRows() {
       empty={state.status === "success" && state.data.length === 0}
       emptyMessage="No managed epics yet."
     >
-      {(rows) => <EpicRowsTable rows={rows} />}
+      {(rows) => <FilteredEpicRows rows={rows} />}
     </DataState>
   );
 }

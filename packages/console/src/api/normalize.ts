@@ -58,6 +58,7 @@ export function unwrapEpic(payload: unknown): EpicDetail {
     updatedAt: epic.updatedAt != null ? String(epic.updatedAt) : null,
     awaitingApproval: state === "awaiting_approval",
     blocked: state === "blocked",
+    completion: epic.completion && typeof epic.completion === "object" ? epic.completion : null,
     plan,
     planRevision: plan,
     approvedDigest: approved ? String(asRecord(approved).digest || "") : null,

@@ -234,6 +234,17 @@ export type MilestoneEditPreview = {
   recordedBy: string;
 };
 
+/** What marking an epic completed would cancel, and what isn't done. */
+export type EpicCompletionPreview = {
+  epicId: string;
+  state: string;
+  /** "cancelled" when no plan was ever approved: the epic is closed, not completed. */
+  outcome: "completed" | "cancelled";
+  open: { id: string; key: string; title: string; role: string; state: string; prRef: string | null }[];
+  merged: number;
+  unfinishedMilestones: { id: string; title: string; status: Milestone["status"] }[];
+};
+
 export type PlaneCounts = { created: number; updated: number; unchanged: number; skipped: number; failed: number };
 export type PlaneRun = {
   id: number;
@@ -479,6 +490,22 @@ export const api = {
     });
     return { data: unwrapEpic(res.data) as EpicDetail, fetchedAt: res.fetchedAt };
   },
+  previewEpicCompletion: (id: string) =>
+    request<EpicCompletionPreview>(`/v1/epics/${encodeURIComponent(id)}/complete`, {
+      method: "POST",
+      body: JSON.stringify({ dryRun: true }),
+    }),
+  /** `cancelStreams`: every stream still open, as shown to the owner; the server refuses if one is missing. */
+  completeEpic: (id: string, cancelStreams: string[]) =>
+    request<{ changed: boolean }>(`/v1/epics/${encodeURIComponent(id)}/complete`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", cancelStreams }),
+    }),
+  reopenEpic: (id: string) =>
+    request<{ restored: { id: string; key: string; state: string }[] }>(`/v1/epics/${encodeURIComponent(id)}/reopen`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner" }),
+    }),
   getWorkstreams: async (epicId?: string) => {
     const q = epicId ? `?epicId=${encodeURIComponent(epicId)}` : "";
     const res = await request<unknown>(`/v1/workstreams${q}`);

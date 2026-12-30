@@ -831,6 +831,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }));
       return {
         ...serializeEpic(epic),
+        ...(CLOSED_EPIC.has(epic.state) ? { completion: latestCompletion(db, epicId) } : {}),
         plans,
         workstreams,
         dependencies: deps,
@@ -1165,6 +1166,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         if (plan.approved) {
           return this.getEpic(epicId);
         }
+        assertEpicOpen(db, epicId, "approve a plan");
         assertMilestoneOrder(this, epicId, parseJson(plan.plan_json, {}));
         const ts = now();
         db.prepare(
@@ -1219,6 +1221,176 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     },
 
     /**
+     * What marking an epic completed would do: streams still open (they would be cancelled),
+     * milestones that aren't done, and the state it ends in. An epic whose plan was never
+     * approved did no work, so it is closed (cancelled) rather than completed.
+     */
+    epicCompletionPreview(epicId) {
+      const epic = this.getEpic(epicId);
+      if (!epic) throw Object.assign(new Error("epic not found"), { status: 404 });
+      const { milestones } = milestoneStatus(epic, epic.workstreams, this.provenCriteria(epicId));
+      return {
+        epicId,
+        state: epic.state,
+        outcome: CLOSED_EPIC.has(epic.state)
+          ? epic.state
+          : epic.plans.some((p) => p.approved)
+            ? EpicState.completed
+            : EpicState.cancelled,
+        open: epic.workstreams
+          .filter(isOpenStream)
+          .map((w) => ({ id: w.id, key: w.key, title: w.title, role: w.role, state: w.state, prRef: w.prRef })),
+        merged: epic.workstreams.filter((w) => w.state === WorkstreamState.merged).length,
+        unfinishedMilestones: milestones
+          .filter((m) => m.status !== "done")
+          .map((m) => ({ id: m.id, title: m.title, status: m.status })),
+      };
+    },
+
+    /**
+     * Owner marks an epic completed, or closes one that never started. Streams still open are cancelled with it, but only when
+     * each one is named in cancelStreams, so no work is dropped unseen; otherwise 409 lists
+     * them. Pull requests on GitHub are left alone. reopenEpic undoes all of it.
+     */
+    completeEpic(epicId, { actor = "owner", reason = null, cancelStreams = [] } = {}) {
+      if (isAgentActor(actor)) {
+        throw Object.assign(new Error("only the owner can mark an epic completed"), { status: 403, code: "E08" });
+      }
+      return withTransaction(db, () => {
+        const preview = this.epicCompletionPreview(epicId);
+        if (CLOSED_EPIC.has(preview.state)) return { epic: this.getEpic(epicId), cancelled: [], changed: false };
+        const completed = preview.outcome === EpicState.completed;
+        const [code, did] = completed ? ["epic_completed", "marked the epic completed"] : ["epic_closed", "closed the epic"];
+        const named = new Set(Array.isArray(cancelStreams) ? cancelStreams : []);
+        const unnamed = preview.open.filter((w) => !named.has(w.id));
+        if (unnamed.length) {
+          throw Object.assign(
+            new Error(
+              `${unnamed.length} work stream${unnamed.length === 1 ? " is" : "s are"} still open: ` +
+                `${unnamed.map((w) => `${w.key} (${w.state})`).join(", ")}. Confirm cancelling them to ${completed ? "complete" : "close"} the epic.`
+            ),
+            { status: 409, code: "open_streams", open: preview.open }
+          );
+        }
+        const ts = now();
+        for (const w of preview.open) {
+          db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(w.id);
+          db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(w.id);
+          db.prepare("UPDATE attempts SET state = ?, updated_at = ? WHERE workstream_id = ? AND state NOT IN (?, ?)").run(
+            AttemptState.terminal,
+            ts,
+            w.id,
+            AttemptState.terminal,
+            AttemptState.lost
+          );
+          // Ended here so a launch queued before completing can't be picked up after a reopen.
+          db.prepare(
+            `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ?
+             WHERE workstream_id = ? AND state IN ('queued', 'claimed')`
+          ).run(JSON.stringify({ ok: false, code, message: `${actor} ${did}`, actor }), ts, w.id);
+          db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(WorkstreamState.cancelled, ts, w.id);
+          appendEvent({
+            orgId,
+            epicId,
+            workstreamId: w.id,
+            type: "cancelled",
+            payload: { summary: `${w.key} cancelled: ${actor} ${did}`, code, actor, previousState: w.state },
+          });
+        }
+        db.prepare("UPDATE epics SET state = ?, updated_at = ? WHERE id = ?").run(preview.outcome, ts, epicId);
+        const cancelled = preview.open.map(({ id, key, title, state }) => ({ id, key, title, state }));
+        const why = reason ? String(reason).slice(0, 500) : null;
+        const details = {
+          actor,
+          reason: why,
+          previousState: preview.state,
+          cancelled,
+          unfinishedMilestones: preview.unfinishedMilestones.map((m) => m.id),
+        };
+        appendEvent({
+          orgId,
+          epicId,
+          type: code,
+          payload: {
+            summary:
+              `${completed ? "Epic marked completed" : "Epic closed before it started"} by ${actor}` +
+              `${cancelled.length ? `; cancelled ${cancelled.map((w) => w.key).join(", ")}` : ""}${why ? `: ${why}` : ""}`,
+            ...details,
+          },
+        });
+        db.prepare(
+          "INSERT INTO audit_log(id, org_id, actor, action, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+        ).run(newId("aud"), orgId, actor, completed ? "epic.complete" : "epic.close", JSON.stringify({ epicId, ...details }), ts);
+        return { epic: this.getEpic(epicId), cancelled, changed: true };
+      });
+    },
+
+    /**
+     * Undo completeEpic: the epic goes back to the state it had, and so do the streams it
+     * cancelled. One that a worker could pick up right away waits for the owner to resume it instead.
+     */
+    reopenEpic(epicId, { actor = "owner", reason = null } = {}) {
+      if (isAgentActor(actor)) {
+        throw Object.assign(new Error("only the owner can reopen an epic"), { status: 403, code: "E08" });
+      }
+      return withTransaction(db, () => {
+        const epic = db.prepare("SELECT * FROM epics WHERE id = ? AND org_id = ?").get(epicId, orgId);
+        if (!epic) throw Object.assign(new Error("epic not found"), { status: 404 });
+        if (!CLOSED_EPIC.has(epic.state)) {
+          throw Object.assign(new Error(`cannot reopen from ${epic.state}; only a completed or closed epic can be reopened`), { status: 409 });
+        }
+        const done = latestCompletion(db, epicId);
+        const ts = now();
+        const restored = [];
+        // Dependents last, so their dependencies are already back when they are checked.
+        const waits = (w) => w.state === WorkstreamState.blocked_dependency;
+        const back = done?.cancelled || [];
+        for (const was of [...back.filter((w) => !waits(w)), ...back.filter(waits)]) {
+          const asIs = REOPEN_AS_IS.has(was.state) || (waits(was) && hasUnmetDependencies(db, was.id));
+          const state = asIs ? was.state : WorkstreamState.waiting_human;
+          const { changes } = db
+            .prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ? AND epic_id = ? AND state = ?")
+            .run(state, ts, was.id, epicId, WorkstreamState.cancelled);
+          if (!changes) continue; // merged on GitHub in the meantime
+          restored.push({ id: was.id, key: was.key, state });
+          appendEvent({
+            orgId,
+            epicId,
+            workstreamId: was.id,
+            type: state === was.state ? "restored" : "blocker",
+            payload: {
+              summary:
+                `${was.key} is back: ${actor} reopened the epic` +
+                `${state === was.state ? "" : ` (it was ${was.state}). Resume it to go on.`}`,
+              code: "epic_reopened",
+              actor,
+              previousState: was.state,
+            },
+          });
+        }
+        const state = done?.previousState || (epic.state === EpicState.cancelled ? EpicState.draft : EpicState.active);
+        db.prepare("UPDATE epics SET state = ?, updated_at = ? WHERE id = ?").run(state, ts, epicId);
+        const why = reason ? String(reason).slice(0, 500) : null;
+        const details = { actor, reason: why, state, restored };
+        appendEvent({
+          orgId,
+          epicId,
+          type: "epic_reopened",
+          payload: {
+            summary:
+              `Epic reopened by ${actor}` +
+              `${restored.length ? `; brought back ${restored.map((w) => w.key).join(", ")}` : ""}${why ? `: ${why}` : ""}`,
+            ...details,
+          },
+        });
+        db.prepare(
+          "INSERT INTO audit_log(id, org_id, actor, action, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+        ).run(newId("aud"), orgId, actor, "epic.reopen", JSON.stringify({ epicId, ...details }), ts);
+        return { epic: this.getEpic(epicId), restored };
+      });
+    },
+
+    /**
      * Atomic claim: lease + scope locks + optional budget reservation.
      * Concurrent callers: exactly one winner per workstream; overlapping scope blocks.
      */
@@ -1238,6 +1410,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         if (!ws) throw Object.assign(new Error("workstream not found"), { status: 404 });
 
         const epic = db.prepare("SELECT * FROM epics WHERE id = ?").get(ws.epic_id);
+        assertEpicOpen(db, ws.epic_id, `start ${ws.key}`);
         const plan = db
           .prepare(
             `SELECT * FROM plan_revisions WHERE epic_id = ? AND approved = 1 ORDER BY revision DESC LIMIT 1`
@@ -1894,6 +2067,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
         const { steward } = assertHumanOrSteward(actor, "resume", "unauthorized resume");
+        assertEpicOpen(db, ws.epic_id, `resume ${ws.key}`);
         if (ws.state !== WorkstreamState.waiting_human) {
           throw Object.assign(new Error(`cannot resume from ${ws.state}`), { status: 409 });
         }
@@ -3210,6 +3384,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
         const { steward } = assertHumanOrSteward(actor, "allow_fixup", "only a human can grant a fixup");
+        assertEpicOpen(db, ws.epic_id, `grant ${ws.key} a fixup`);
         if (steward) {
           const used = db
             .prepare(
@@ -3281,6 +3456,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        assertEpicOpen(db, ws.epic_id, `re-run ${ws.key}`);
         const role = String(ws.role).toLowerCase();
         const ok =
           ws.state === WorkstreamState.failed ||
@@ -4322,7 +4498,7 @@ function isAgentActor(actor = "") {
  * pausing, cancelling, routing and auto-merge stay human-only.
  */
 const STEWARD_ACTIONS = new Set(["resume", "allow_fixup", "widen_scope"]);
-const STEWARD_RESUME_REFUSED = new Set(["paused", "escalation_exhausted"]);
+const STEWARD_RESUME_REFUSED = new Set(["paused", "escalation_exhausted", "epic_reopened"]);
 /** Parks a cloud agent may resume: the run broke for a mechanical reason, not a decision. */
 const CLOUD_RESCUE_CODES = new Set(["launch_failures", "stale_worker", "launch_not_claimed", "claude_login", "verification_env"]);
 
@@ -4509,6 +4685,46 @@ function ensureRepo(db, orgId, fullName) {
     `INSERT INTO repositories(id, org_id, full_name, allowlisted) VALUES (?, ?, ?, 1)`
   ).run(id, orgId, fullName);
   return db.prepare("SELECT * FROM repositories WHERE id = ?").get(id);
+}
+
+/** Stream states a reopened epic returns to as they were: the scheduler starts nothing from them. */
+const REOPEN_AS_IS = new Set([
+  WorkstreamState.planned,
+  WorkstreamState.awaiting_approval,
+  WorkstreamState.waiting_human,
+  WorkstreamState.awaiting_merge,
+  WorkstreamState.completed,
+  WorkstreamState.failed,
+]);
+
+/** Work that has not landed: anything not merged or cancelled, including a finished run whose PR isn't merged. */
+function isOpenStream(w) {
+  if ([WorkstreamState.merged, WorkstreamState.cancelled].includes(w.state)) return false;
+  if (w.state !== WorkstreamState.completed) return true;
+  return Boolean(w.prRef) && String(w.role || "").toLowerCase() !== "reviewer";
+}
+
+const CLOSED_EPIC = new Set([EpicState.completed, EpicState.cancelled]);
+
+/** The newest "marked completed" or "closed" record of an epic, with the streams it cancelled. */
+function latestCompletion(db, epicId) {
+  const row = db
+    .prepare("SELECT payload_json, created_at FROM events WHERE epic_id = ? AND type IN ('epic_completed', 'epic_closed') ORDER BY sequence DESC LIMIT 1")
+    .get(epicId);
+  if (!row) return null;
+  const { summary, ...payload } = parseJson(row.payload_json, {});
+  return { at: row.created_at, ...payload };
+}
+
+/** Nothing starts in a completed or closed epic; the owner reopens it first. */
+export function assertEpicOpen(db, epicId, what) {
+  const state = db.prepare("SELECT state FROM epics WHERE id = ?").get(epicId)?.state;
+  if (!CLOSED_EPIC.has(state)) return;
+  const completed = state === EpicState.completed;
+  throw Object.assign(new Error(`can't ${what}: the epic is ${completed ? "marked completed" : "closed"}. Reopen it first.`), {
+    status: 409,
+    code: completed ? "epic_completed" : "epic_closed",
+  });
 }
 
 function serializeEpic(e) {
