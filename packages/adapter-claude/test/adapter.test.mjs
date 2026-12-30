@@ -150,3 +150,15 @@ test("start passes stream-json and parses its result line", async () => {
   assert.equal(out.result, "done");
   assert.equal(out.usage.output, 4);
 });
+
+test("a fabricated Claude run ID is never evidence of resumable reviewer identity", async () => {
+  for (const [raw, verified] of [
+    [{ session_id: "sess", result: "done" }, true],
+    [{ result: "done" }, false],
+    [{ session_id: "sess", is_error: true, result: "failed" }, false],
+  ]) {
+    const a = createClaudeAdapter({ live: true, runner: async () => ({ stdout: JSON.stringify(raw) }) });
+    const r = await a.start({ label: "Sonnet 5.5", prompt: "review" }, "corr");
+    assert.equal(r.reviewResumeVerified, verified);
+  }
+});

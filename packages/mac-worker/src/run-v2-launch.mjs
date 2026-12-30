@@ -410,9 +410,14 @@ export async function matchingHeadCi(prRef, headSha, { cwd, env = process.env, g
  * schema_version 1 (P3 structured review) is validated against the PR head and the stream's
  * acceptance criteria; an invalid structured result is never an approval.
  */
-export function readReviewVerdict(worktree, { headSha = null, criteria = [] } = {}) {
+export function readReviewVerdict(worktree, { headSha = null, criteria = [], requireStructured = false } = {}) {
   try {
-    const raw = JSON.parse(readFileSync(join(worktree, ".seos", "review.json"), "utf8"));
+    const text = readFileSync(join(worktree, ".seos", "review.json"), "utf8");
+    const raw = JSON.parse(text);
+    if (requireStructured && (raw?.schema_version !== 1 || raw.reviewed_commit !== headSha ||
+      !["approve", "changes_requested"].includes(raw.verdict) || !singleVerdictKey(text) ||
+      !Array.isArray(raw.criteria) || !Array.isArray(raw.findings) ||
+      raw.findings.some((f) => typeof f?.blocking !== "boolean"))) return null;
     if (raw?.schema_version === 1) return structuredVerdict(raw, { headSha, criteria });
     const verdict = String(raw?.verdict || "").toLowerCase().replace(/[\s-]+/g, "_");
     if (!["approve", "request_changes"].includes(verdict)) return null;
@@ -521,11 +526,20 @@ function structuredVerdict(input, { headSha, criteria }) {
   };
 }
 
-/** The verdict word in .seos/review.json, read even when the file is not valid JSON; null when there is none. */
+/** Duplicate verdict keys (including escaped spellings) are ambiguous, even if JSON.parse accepts them. */
+function singleVerdictKey(text) {
+  return [...text.matchAll(/"(?:[^"\\]|\\.)*"/gs)].filter((m) =>
+    /^\s*:/.test(text.slice(m.index + m[0].length)) && JSON.parse(m[0]) === "verdict"
+  ).length === 1;
+}
+
+/** Only an unambiguous, parsed top-level verdict can authorize a corrected approval. */
 function writtenVerdict(worktree) {
   try {
     const text = readFileSync(join(worktree, ".seos", "review.json"), "utf8");
-    return /"verdict"\s*:\s*"([^"]*)"/.exec(text)?.[1].trim().toLowerCase() || null;
+    const raw = JSON.parse(text);
+    if (!singleVerdictKey(text)) return null;
+    return typeof raw?.verdict === "string" ? raw.verdict : null;
   } catch {
     return null;
   }
@@ -541,22 +555,32 @@ const REVIEW_SUBSTANCE = /^approve (requires|with)\b|is not the PR head/;
  * was written as a rejection never comes back as an approval.
  * Returns { verdict, usage }; verdict is null when the review still cannot be used.
  */
-async function repairReview({ adapter, intent, started, invalid, read, correlationId, onLog }) {
-  if (!started.sessionRef || invalid?.some((e) => REVIEW_SUBSTANCE.test(e))) return { verdict: null, usage: null };
+async function repairReview({ adapter, intent, started, invalid, read, headSha, correlationId, onLog }) {
+  // An adapter must explicitly attest to provider-reported session identity and
+  // support continuation. A non-null run ID (or requested session ID) is not proof.
+  if (!started.sessionRef || started.reviewResumeVerified !== true ||
+      invalid?.some((e) => REVIEW_SUBSTANCE.test(e))) return { verdict: null, usage: null };
   const before = writtenVerdict(intent.cwd);
   onLog?.({ kind: "status", text: "review file invalid · asking the reviewer to correct it" });
   const prompt = [
     invalid
       ? `Your review is done, but .seos/review.json does not match the required structure:\n${invalid.slice(0, 20).map((e) => `- ${e}`).join("\n")}`
       : "Your review is done, but .seos/review.json is missing, is not valid JSON, or has no valid verdict.",
-    "Write the file again with the exact structure from your instructions. Correct only the format: keep your verdict, findings, severities and criterion results as you found them, and do not mark anything passed that you did not verify. Change no other file and do not repeat the review.",
+    `Write the file again with schema_version 1 and reviewed_commit ${headSha} (the full commit SHA), using the exact structure from your instructions. Correct only the format: keep your verdict, findings, severities and criterion results as you found them, and do not mark anything passed that you did not verify. Change no other file and do not repeat the review.`,
   ].join("\n\n");
-  const again = await adapter.start({ ...intent, prompt, resumeSessionRef: started.sessionRef }, `${correlationId}:review-format`);
+  let again;
+  try {
+    again = await adapter.start({ ...intent, prompt, resumeSessionRef: started.sessionRef }, `${correlationId}:review-format`);
+  } catch {
+    return { verdict: null, usage: null };
+  }
   const usage = again?.usage || null;
-  if (!again || again.ok === false) return { verdict: null, usage };
-  const verdict = read();
-  if (!verdict || verdict.invalid) return { verdict: null, usage };
-  if (verdict.verdict === "approve" && before && before !== "approve") return { verdict: null, usage };
+  if (!again || again.ok === false || !again.runRef ||
+      again.reviewResumeVerified !== true || again.sessionRef !== started.sessionRef) return { verdict: null, usage };
+  const verdict = read(true);
+  if (!verdict?.structured || verdict.invalid) return { verdict: null, usage };
+  // Missing, unreadable, ambiguous or rejected originals cannot become approvals.
+  if (verdict.verdict === "approve" && (before !== "approve" || !invalid?.length)) return { verdict: null, usage };
   return { verdict, usage };
 }
 
@@ -690,10 +714,10 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
   let usage = started.usage || null;
   let review;
   if (reviewer) {
-    const read = () => readReviewVerdict(intent.cwd, { headSha, criteria: target.acceptance || [] });
+    const read = (requireStructured = false) => readReviewVerdict(intent.cwd, { headSha, criteria: target.acceptance || [], requireStructured });
     let v = read();
     if (!v || v.invalid) {
-      const fixed = await repairReview({ adapter, intent, started, invalid: v?.invalid, read, correlationId: launch.correlationId, onLog });
+      const fixed = await repairReview({ adapter, intent, started, invalid: v?.invalid, read, headSha, correlationId: launch.correlationId, onLog });
       usage = sumUsage(usage, fixed.usage);
       v = fixed.verdict || v;
     }

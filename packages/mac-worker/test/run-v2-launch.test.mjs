@@ -598,7 +598,10 @@ test("existingScaffoldRoots reports roots only when every one already has a pack
 });
 
 /** Run a reviewer whose agent writes `files` to .seos/review.json, one per start (null writes nothing). */
-async function runReviewer(files, { sessionRef = "sess_r", refuseResume = false, acceptance = [] } = {}) {
+async function runReviewer(files, {
+  sessionRef = "sess_r", refuseResume = false, acceptance = [], verified = true,
+  resumedSessionRef = sessionRef, resumedVerified = verified, harness = "test",
+} = {}) {
   const { dir, repo, env } = tempRepo();
   try {
     git(repo, "branch", "seos/A");
@@ -608,14 +611,19 @@ async function runReviewer(files, { sessionRef = "sess_r", refuseResume = false,
       async start(intent, correlationId) {
         starts.push({ prompt: intent.prompt, resume: intent.resumeSessionRef || null, correlationId });
         if (refuseResume && intent.resumeSessionRef) return { ok: false, code: "launch_failed", message: "no such session" };
-        const body = files[starts.length - 1];
+        const item = files[starts.length - 1];
+        const body = typeof item === "function" ? item(head) : item;
         if (body != null) {
           mkdirSync(join(intent.cwd, ".seos"), { recursive: true });
           writeFileSync(join(intent.cwd, ".seos", "review.json"), typeof body === "string" ? body : JSON.stringify({
             schema_version: 1, reviewed_commit: head, coverage_complete: true, summary: "s", criteria: [], findings: [], ...body,
           }));
         }
-        return { ok: true, runRef: `run_${starts.length}`, sessionRef, state: "terminal", usage: { inputTotal: 100, output: 10 } };
+        return {
+          ok: true, runRef: `run_${starts.length}`, sessionRef: intent.resumeSessionRef ? resumedSessionRef : sessionRef,
+          reviewResumeVerified: intent.resumeSessionRef ? resumedVerified : verified, harness,
+          state: "terminal", usage: { inputTotal: 100, output: 10 },
+        };
       },
     };
     const target = { workstreamId: "ws_1", prRef: "https://github.com/acme/widgets/pull/1", branch: "seos/A", acceptance };
@@ -694,4 +702,58 @@ test("a review that cannot be corrected still fails as no_verdict, with the firs
   const noSession = await runReviewer([bad], { sessionRef: null });
   assert.equal(noSession.r.code, "no_verdict");
   assert.equal(noSession.starts.length, 1);
+});
+
+test("format correction must return a schema-v1 result for the full PR head", async () => {
+  const bad = { verdict: "approve", findings: [badHint] };
+  for (const corrected of [
+    '{"verdict":"approve"}',
+    { verdict: "approve", schema_version: 0 },
+    { verdict: "approve", reviewed_commit: "0000000000000000000000000000000000000000" },
+    (head) => ({ verdict: "approve", reviewed_commit: head.slice(0, 7) }),
+    { verdict: "approve", criteria: null },
+    { verdict: "approve", findings: null },
+    (head) => '{"verdict":"changes_requested",' + JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true, criteria: [], findings: [], verdict: "approve",
+    }).slice(1),
+  ]) {
+    const { r, starts } = await runReviewer([bad, corrected]);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 2);
+  }
+});
+
+test("an unreadable, ambiguous or escaped rejection cannot become an approval", async () => {
+  const rejected = { verdict: "changes_requested", findings: [badHint] };
+  for (const first of [
+    null,
+    '{"verdict":"approve",oops',
+    (head) => JSON.stringify({ schema_version: 1, reviewed_commit: head, coverage_complete: true,
+      criteria: [], findings: [badHint], verdict: "changes_requested" }).replace('"verdict"', '"\\u0076erdict"'),
+    { meta: { verdict: "approve" }, ...rejected },
+    (head) => '{"verdict":"changes_requested",' + JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true,
+      criteria: [], findings: [badHint], verdict: "approve",
+    }).slice(1),
+  ]) {
+    const { r, starts } = await runReviewer([first, { verdict: "approve" }]);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 2);
+  }
+});
+
+test("format-only resume requires provider verification before and after, not merely a session ID", async () => {
+  const bad = { verdict: "approve", findings: [badHint] };
+  const corrected = { verdict: "approve" };
+  for (const opts of [{ verified: false }, { verified: false, harness: "cursor" }]) {
+    const { r, starts } = await runReviewer([bad, corrected], opts);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 1, "never launch a blind new format-only review");
+  }
+  for (const opts of [{ resumedSessionRef: "new_session" }, { resumedVerified: false }, { resumedSessionRef: null }]) {
+    const { r, starts } = await runReviewer([bad, corrected], opts);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 2);
+    assert.equal(r.usage.inputTotal, 200, "even the unusable correction is accounted");
+  }
 });

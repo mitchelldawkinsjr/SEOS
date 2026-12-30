@@ -160,7 +160,10 @@ Reviewers write [`contracts/review-result.schema.json`](contracts/review-result.
 - `changes_requested` with only non-blocking suggestions and all criteria passed is treated as **approve**.
   Optional improvements never block.
 - An invalid structured result is **never an approval**. A missing file or a format mistake
-  is handed back once to the same reviewer session to correct. If that doesn't give a valid result, or the approval is not
+  is handed back once to a provider-verified resumable reviewer session to correct. The correction
+  must be a structured result for the full, exact PR head. Missing, unreadable or ambiguous original
+  verdicts cannot become approvals, and unsupported or unverified sessions get a fresh review.
+  If that doesn't give a valid result, or the approval is not
   supported by its own criteria, findings or commit, the reviewer run fails (`no_verdict`) and is retried. A correction
   never turns a rejection into an approval.
 - Re-reviews get the previous findings and must keep their ids (`verified` / `reopened`). This makes

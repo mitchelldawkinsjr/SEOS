@@ -224,6 +224,8 @@ export function createClaudeAdapter({
         ok: true,
         runRef,
         sessionRef: runRef,
+        // Never treat the generated fallback runRef as a resumable provider session.
+        reviewResumeVerified: typeof raw.session_id === "string" && raw.session_id.length > 0 && raw.is_error !== true,
         correlationId,
         model: resolved.modelId,
         label: resolved.label,
