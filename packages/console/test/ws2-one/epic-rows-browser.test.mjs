@@ -71,7 +71,15 @@ test("AC-001 WS2 one row: Epics rows work at desktop and phone width against a l
     res.end(asset.body);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  // Runs before the browser closes. Chromium can hold a spare connection that never sent a request, and
+  // close() waits for that one forever, so drop open connections too.
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      }),
+  );
   const base = `http://127.0.0.1:${server.address().port}/`;
 
   const browser = await chromium.launch();

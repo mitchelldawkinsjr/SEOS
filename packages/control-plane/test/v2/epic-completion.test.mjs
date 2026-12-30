@@ -192,7 +192,46 @@ test("a drafted plan survives completing and reopening, and can't be approved in
   assert.equal(h.epicState(), "active");
 });
 
-test("agents can't complete or reopen, drafts can't be completed, unknown epics are 404", async (t) => {
+test("a draft is closed, not completed: it leaves the open epics, starts nothing, and can be reopened", async (t) => {
+  const h = await seed(t);
+  const { id } = h.store.createEpic({ title: "Superseded", objective: OBJECTIVE, repoFullName: REPO, githubIssueRef: `${REPO}#9` });
+  const post = (what, body = {}) => h.request("POST", `/v1/epics/${id}/${what}`, body);
+  const preview = await post("complete", { dryRun: true });
+  assert.deepEqual([preview.data.outcome, preview.data.open], ["cancelled", []]);
+  assert.equal(h.store.getEpic(id).state, "draft", "a preview changes nothing");
+
+  const closed = await post("complete", { reason: "folded into another epic" });
+  assert.equal(closed.status, 200);
+  assert.equal(closed.data.epic.state, "cancelled");
+  assert.deepEqual([closed.data.epic.completion.previousState, closed.data.epic.completion.reason], ["draft", "folded into another epic"]);
+  assert.equal(h.store.getTimeline(id).at(-1).type, "epic_closed");
+  assert.equal(h.store.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'epic.close'").get().n, 1);
+  assert.equal((await post("complete")).data.changed, false);
+  assert.equal((await post("plan", { milestone: "M1" })).status, 409);
+
+  assert.equal((await post("reopen")).data.epic.state, "draft");
+  assert.equal((await post("plan", { milestone: "M1", includeReviewers: false })).status, 200);
+});
+
+test("an epic whose plan was drafted but never approved is closed, and only with its streams named", async (t) => {
+  const h = await seed(t);
+  const { id } = h.store.createEpic({ title: "Planned only", objective: OBJECTIVE, repoFullName: REPO });
+  const post = (what, body = {}) => h.request("POST", `/v1/epics/${id}/${what}`, body);
+  await post("plan", { milestone: "M1", includeReviewers: false });
+  const refused = await post("complete");
+  assert.equal(refused.status, 409);
+  assert.match(refused.data.error, /to close the epic/);
+  const closed = await post("complete", { cancelStreams: refused.data.open.map((w) => w.id) });
+  assert.equal(closed.data.epic.state, "cancelled");
+  // The plan it had can't be approved until the epic is back.
+  const approve = await post("approve", { actor: "owner" });
+  assert.deepEqual([approve.status, approve.data.code], [409, "epic_closed"]);
+  await post("reopen");
+  assert.equal(h.store.getEpic(id).state, "awaiting_approval");
+  assert.equal((await post("approve", { actor: "owner" })).status, 200);
+});
+
+test("agents can't complete, close or reopen; unknown epics are 404", async (t) => {
   const h = await seed(t);
   await withEnv({ SEOS_V2_STEWARD_ACTORS: "agent:steward" }, async () => {
     for (const actor of ["agent:x", "agent:steward"]) {
@@ -203,8 +242,8 @@ test("agents can't complete or reopen, drafts can't be completed, unknown epics 
     }
   });
   const draft = h.store.createEpic({ title: "Never started", objective: OBJECTIVE, repoFullName: REPO });
-  assert.match((await h.request("POST", `/v1/epics/${draft.id}/complete`, { dryRun: true })).data.refused, /never started/);
-  assert.equal((await h.request("POST", `/v1/epics/${draft.id}/complete`, {})).status, 409);
+  assert.equal((await h.request("POST", `/v1/epics/${draft.id}/complete`, { actor: "agent:x" })).status, 403);
+  assert.equal(h.store.getEpic(draft.id).state, "draft");
   assert.equal((await h.request("POST", "/v1/epics/epic_nope/complete", { dryRun: true })).status, 404);
   assert.equal((await h.request("POST", "/v1/epics/epic_nope/reopen", {})).status, 404);
 });

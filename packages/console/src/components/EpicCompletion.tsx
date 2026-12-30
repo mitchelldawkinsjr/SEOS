@@ -7,7 +7,7 @@ import { workstreamStateLabel } from "../lib/schedulerTick";
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 /**
- * Mark an epic completed, or undo it. Completing first shows the streams it would cancel and
+ * Mark an epic completed, or close one whose plan was never approved, or undo either. It first shows the streams it would cancel and
  * the milestones that aren't done; the server refuses if a stream opened since they were shown.
  */
 export function EpicCompletion({ epic, onChanged }: { epic: EpicDetail; onChanged: () => Promise<unknown> }) {
@@ -56,19 +56,21 @@ export function EpicCompletion({ epic, onChanged }: { epic: EpicDetail; onChange
     </p>
   ) : null;
 
-  if (epic.status === "completed") {
+  if (epic.status === "completed" || epic.status === "cancelled") {
+    const closed = epic.status === "cancelled";
     const done = epic.completion;
     const cancelled = done?.cancelled || [];
     return (
-      <section className="surface-panel" aria-label="Epic completed">
+      <section className="surface-panel" aria-label={closed ? "Epic closed" : "Epic completed"}>
         <p>
-          Marked completed{done?.at ? ` ${formatWhen(done.at)}` : ""}.
+          {closed ? "Closed before it started" : "Marked completed"}
+          {done?.at ? ` ${formatWhen(done.at)}` : ""}.
           {cancelled.length
             ? ` ${count(cancelled.length, "stream")} cancelled with it: ${cancelled.map((w) => w.key).join(", ")}.`
             : ""}
         </p>
         <p className="muted">
-          Nothing starts in a completed epic.
+          Nothing starts in a {closed ? "closed" : "completed"} epic.
           {cancelled.length ? " Reopening brings those streams back; none runs until you resume it." : ""}
         </p>
         {errorLine}
@@ -81,7 +83,9 @@ export function EpicCompletion({ epic, onChanged }: { epic: EpicDetail; onChange
     );
   }
 
-  if (epic.status === "draft" || epic.status === "cancelled") return null;
+  // Without an approved plan nothing was built, so the epic is closed rather than completed.
+  const closing = preview ? preview.outcome === "cancelled" : !epic.approvedDigest;
+  const verb = closing ? (epic.status === "draft" ? "Close draft" : "Close epic") : "Mark completed";
 
   if (!preview) {
     return (
@@ -89,7 +93,7 @@ export function EpicCompletion({ epic, onChanged }: { epic: EpicDetail; onChange
         {errorLine}
         <div className="hero-actions">
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void show()}>
-            Mark completed
+            {verb}
           </button>
         </div>
       </>
@@ -99,11 +103,11 @@ export function EpicCompletion({ epic, onChanged }: { epic: EpicDetail; onChange
   const { open, unfinishedMilestones: milestones } = preview;
   return (
     <section className="surface-panel" aria-labelledby="complete-title">
-      <h2 id="complete-title">Mark this epic completed?</h2>
+      <h2 id="complete-title">{closing ? "Close this epic without building it?" : "Mark this epic completed?"}</h2>
       {open.length ? (
         <>
           <p>
-            {count(open.length, "stream")} still open. Completing the epic cancels {open.length === 1 ? "it" : "them"};
+            {count(open.length, "stream")} still open. {closing ? "Closing" : "Completing"} the epic cancels {open.length === 1 ? "it" : "them"};
             pull requests on GitHub stay as they are.
           </p>
           <ul className="plain-list">
@@ -118,7 +122,7 @@ export function EpicCompletion({ epic, onChanged }: { epic: EpicDetail; onChange
           </ul>
         </>
       ) : (
-        <p>No open streams. {count(preview.merged, "stream")} merged.</p>
+        <p>{closing ? "It has no work streams." : `No open streams. ${count(preview.merged, "stream")} merged.`}</p>
       )}
       {milestones.length ? (
         <p>
@@ -131,10 +135,12 @@ export function EpicCompletion({ epic, onChanged }: { epic: EpicDetail; onChange
       <div className="hero-actions">
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void complete(preview)}>
           {busy
-            ? "Completing…"
+            ? closing
+              ? "Closing…"
+              : "Completing…"
             : open.length
-              ? `Complete and cancel ${count(open.length, "stream")}`
-              : "Mark completed"}
+              ? `${closing ? "Close" : "Complete"} and cancel ${count(open.length, "stream")}`
+              : verb}
         </button>
         <button
           type="button"

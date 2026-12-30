@@ -92,6 +92,20 @@ export interface ScopeLock {
   running: boolean;
 }
 
+/** Files a parked stream needs the owner's OK for. `asked` includes the ones in `earlier`. */
+export interface ScopeRequest {
+  current: string[];
+  asked: string[];
+  /** Named by an earlier park of this stream, not by the latest one. */
+  earlier?: string[];
+  /** Named by the latest park, but the stream may already change them. */
+  alreadyAllowed?: string[];
+  /** "review": a fix round follows. "worker": the stream resumes. */
+  parkedBy?: "review" | "worker";
+  heldBecause: string | null;
+  locks: ScopeLock[];
+}
+
 export interface NeedsYouItem {
   id: string;
   kind: "plan" | "scope" | "review" | "paused" | "parked" | "login";
@@ -104,7 +118,8 @@ export interface NeedsYouItem {
   code?: string | null;
   summary?: string;
   since?: string;
-  scope?: { current: string[]; asked: string[]; heldBecause: string | null; locks: ScopeLock[] };
+  scope?: ScopeRequest;
+  prRef?: string | null;
   repeat?: { count: number; code: string | null };
 }
 
@@ -112,6 +127,11 @@ export interface NeedsYouResponse {
   items: NeedsYouItem[];
   count: number;
   asOf: string;
+}
+
+/** inScope: true runs the stream again although files it named are still outside its scope. */
+export interface InScopeChoice {
+  inScope?: boolean;
 }
 
 export class ApiError extends Error {
@@ -218,7 +238,8 @@ export type MilestoneEditPreview = {
 export type EpicCompletionPreview = {
   epicId: string;
   state: string;
-  refused: string | null;
+  /** "cancelled" when no plan was ever approved: the epic is closed, not completed. */
+  outcome: "completed" | "cancelled";
   open: { id: string; key: string; title: string; role: string; state: string; prRef: string | null }[];
   merged: number;
   unfinishedMilestones: { id: string; title: string; status: Milestone["status"] }[];
@@ -498,21 +519,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ actor: "owner", ...body }),
     }),
-  allowFixup: (id: string) =>
+  allowFixup: (id: string, body: InScopeChoice = {}) =>
     request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/allow-fixup`, {
       method: "POST",
-      body: JSON.stringify({ actor: "owner" }),
+      body: JSON.stringify({ actor: "owner", ...body }),
     }),
-  resumeWorkstream: (id: string, body: { actor?: string } = {}) =>
+  resumeWorkstream: (id: string, body: { actor?: string } & InScopeChoice = {}) =>
     request<Record<string, unknown>>(`/v1/workstreams/${encodeURIComponent(id)}/resume`, {
       method: "POST",
       body: JSON.stringify({ actor: "owner", ...body }),
     }),
   getNeedsYou: () => request<NeedsYouResponse>("/v1/needs-you"),
-  scopeDecision: (id: string, globs: string[]) =>
+  scopeDecision: (id: string, globs: string[], body: InScopeChoice = {}) =>
     request<{ added: string[] }>(`/v1/workstreams/${encodeURIComponent(id)}/scope-decision`, {
       method: "POST",
-      body: JSON.stringify({ actor: "owner", globs }),
+      body: JSON.stringify({ actor: "owner", globs, ...body }),
     }),
   widenScope: (id: string, globs: string[]) =>
     request<{ added: string[] }>(`/v1/workstreams/${encodeURIComponent(id)}/scope`, {

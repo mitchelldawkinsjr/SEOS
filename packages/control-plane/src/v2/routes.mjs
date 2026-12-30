@@ -16,7 +16,7 @@ import { editMilestoneText, listMilestoneIds, milestonesDigest, milestoneStatus,
 import { installPauseSupport } from "../ws1-pause/store.mjs";
 import { installWaitingSupport } from "../ws1-server/index.mjs";
 import { installScopeCardSupport } from "../ws2-scope/index.mjs";
-import { assertEpicNotCompleted, createV2Store, isCloudWorkerId } from "./store.mjs";
+import { assertEpicOpen, createV2Store, isCloudWorkerId } from "./store.mjs";
 import { backupV2Db } from "./db.mjs";
 import { claimLimitMs, rosterBoard, workerBoard } from "./worker-board.mjs";
 
@@ -190,7 +190,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, { epic });
       }
 
-      // Mark an epic completed, or undo it. dryRun lists what completing would cancel and what isn't done.
+      // Mark an epic completed (a draft is closed instead), or undo it. dryRun lists what completing would cancel and what isn't done.
       const completeMatch = pathname.match(/^\/v1\/epics\/([^/]+)\/complete$/);
       if (req.method === "POST" && completeMatch) {
         const epicId = decodeURIComponent(completeMatch[1]);
@@ -1168,6 +1168,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         error: err.message || "internal error",
         code: err.code || undefined,
         open: err.open || undefined, // streams that keep an epic from being completed
+        files: Array.isArray(err.files) ? err.files : undefined,
       });
     }
   }
@@ -1281,7 +1282,7 @@ async function maybeRollForwardMilestone(store, github, mergeResult) {
 
   const epic = store.getEpic(resolvedEpicId);
   if (!epic) return { rolled: false, reason: "epic_missing" };
-  if (epic.state === "completed") return { rolled: false, reason: "epic_completed" };
+  if (epic.state === "completed" || epic.state === "cancelled") return { rolled: false, reason: `epic_${epic.state}` };
 
   const usedKeys = store.listUsedWorkstreamKeys(resolvedEpicId);
   const lastSeeded = mc.milestone || store.getLatestApprovedSeed(resolvedEpicId)?.milestone;
@@ -1492,7 +1493,7 @@ export function restoreWorkstream(
     if (ws.state !== RESTORE_FROM) {
       throw restoreError(409, `cannot restore from ${ws.state}; only cancelled streams can be restored`);
     }
-    assertEpicNotCompleted(db, ws.epic_id, `restore ${ws.key}`);
+    assertEpicOpen(db, ws.epic_id, `restore ${ws.key}`);
     const ts = clock();
     const update = db
       .prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ? AND org_id = ? AND state = ?")

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createV2Store } from "../../src/v2/store.mjs";
 import { boardStatus, createBoardSync } from "../../src/v2/board-sync.mjs";
 import { createMockGithubAdapter } from "@seos/github-adapter";
-import { createScheduler } from "@seos/core/scheduler";
+import { buildLaunchIntent, createScheduler } from "@seos/core/scheduler";
 import { createMockAdapter } from "@seos/adapter-mock";
 
 const PR = "https://github.com/o/r/pull/13";
@@ -258,6 +258,50 @@ test("owner can grant one more fixup after the repair limit parks a stream", asy
     await runNext(() => ({ review: { verdict: "approve", summary: "ok", findings: [], headSha: "y" } }));
     assert.equal(key("F").state, "awaiting_merge");
     assert.throws(() => store.allowFixup(key("F").id), /not waiting on a rejected review/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a fix round whose run fails is retried with the same review findings", async () => {
+  const { store, key, runNext, cleanup } = setup();
+  try {
+    const reject = () => ({ review: { verdict: "request_changes", summary: "still broken", findings: [{ id: "F-001", path: "src/a.ts", severity: "P1", issue: "claims not scanned", fix: "scan them" }], headSha: "x" } });
+    await runNext(() => ({ prRef: PR, branch: "seos/F-x" }));
+    await runNext(reject);
+    const lost = await runNext(() => ({ ok: false, code: "timeout", message: "provider timed out" }));
+    assert.equal(lost.intent.repair, true);
+    assert.equal(key("F").state, "ready", "the failed launch goes back in the queue");
+
+    const retry = await runNext(() => ({ prRef: PR, branch: "seos/F-x" }));
+    assert.equal(retry.intent.workstreamKey, "F");
+    assert.equal(retry.intent.repair, true);
+    assert.match(retry.intent.prompt, /FIXUP: the reviewer requested changes[\s\S]*claims not scanned/);
+    assert.equal(key("F").state, "completed");
+    assert.equal(key("J").state, "ready");
+  } finally {
+    cleanup();
+  }
+});
+
+test("a parked fix round keeps its findings after a resume, and an approval clears them", async () => {
+  const { store, key, runNext, cleanup } = setup();
+  try {
+    await runNext(() => ({ prRef: PR, branch: "seos/F-x" }));
+    await runNext(() => ({ review: { verdict: "request_changes", summary: "still broken", findings: [{ id: "F-001", severity: "P1", issue: "claims not scanned" }], headSha: "x" } }));
+    for (let i = 0; i < 3; i++) await runNext(() => ({ ok: false, code: "launch_failed", message: "provider down" }));
+    assert.equal(key("F").state, "waiting_human", "three failed launches park the stream");
+
+    store.resumeWorkstream(key("F").id, { actor: "owner" });
+    assert.equal(key("F").state, "ready");
+    const resumed = await runNext(() => ({ prRef: PR, branch: "seos/F-x" }));
+    assert.equal(resumed.intent.repair, true);
+    assert.match(resumed.intent.prompt, /claims not scanned/);
+
+    await runNext(() => ({ review: { verdict: "approve", summary: "ok", findings: [], headSha: "y" } }));
+    const after = buildLaunchIntent(store, { ...key("F"), state: "ready" }, { role: "Daily implementation", label: "Composer", provider: "Cursor Pro+" });
+    assert.equal(after.repair, false);
+    assert.doesNotMatch(after.prompt, /FIXUP|claims not scanned/);
   } finally {
     cleanup();
   }

@@ -16,6 +16,7 @@
  * organization-scoped (#404 for another tenant's id).
  */
 import { newId, WorkstreamState } from "@seos/execution-contracts";
+import { isSafeScopeGlob, isScopePark, latestPark, normalizeScope } from "../v2/scope-request.mjs";
 
 function now() {
   return new Date().toISOString();
@@ -27,19 +28,6 @@ function parseJson(s, fallback = null) {
   } catch {
     return fallback;
   }
-}
-
-function normalizeScope(globs) {
-  return [...new Set((globs || []).map((g) => String(g).trim()).filter(Boolean))];
-}
-
-function isSafeScopeGlob(glob) {
-  const g = String(glob || "").trim();
-  if (!g || g.length > 200) return false;
-  if (g.startsWith("/") || g.startsWith("~") || /^[a-z]:/i.test(g) || g.includes("\\")) return false;
-  if (g.split("/").some((part) => part === ".." || part === ".")) return false;
-  if (/^[*/]+$/.test(g)) return false;
-  return true;
 }
 
 function isAgentActor(actor = "") {
@@ -115,20 +103,6 @@ function insertAudit(db, { orgId, actor, action, details }) {
   );
 }
 
-function latestParkEvent(db, workstreamId) {
-  const row = db
-    .prepare(
-      `SELECT id, type, payload_json FROM events WHERE workstream_id = ?
-         AND (type = 'blocker'
-              OR (type = 'review_verdict' AND json_extract(payload_json, '$.repairDisposition') = 'owner_action_required'))
-       ORDER BY created_at DESC, sequence DESC LIMIT 1`
-    )
-    .get(workstreamId);
-  return row
-    ? { id: row.id, type: row.type, payload: parseJson(row.payload_json, {}) }
-    : null;
-}
-
 function lockHolder(db, orgId, workstreamId, epicId, glob) {
   const row = db
     .prepare(
@@ -159,7 +133,7 @@ function lockHolder(db, orgId, workstreamId, epicId, glob) {
 export function applyScopeDecision(
   store,
   workstreamId,
-  { globs = [], actor = "owner", reason = null } = {}
+  { globs = [], actor = "owner", reason = null, inScope = false } = {}
 ) {
   assertOwnerOnly(actor, "decide a scope request");
   const db = store.db;
@@ -175,12 +149,9 @@ export function applyScopeDecision(
       throw fail(409, `${ws.key} is not waiting on you (state ${ws.state})`);
     }
 
-    const park = latestParkEvent(db, ws.id);
+    const park = latestPark(db, ws.id);
     const reviewPark = park?.type === "review_verdict";
-    const isScopePark = Boolean(
-      park && (reviewPark ? park.payload?.scopeGap : park.payload?.code === "scope_gap")
-    );
-    if (!isScopePark) {
+    if (!isScopePark(park)) {
       throw fail(409, `${ws.key} is not waiting on a scope decision`);
     }
 
@@ -202,9 +173,9 @@ export function applyScopeDecision(
     });
 
     if (reviewPark) {
-      store.allowFixup(ws.id, { actor, reason: why });
+      store.allowFixup(ws.id, { actor, reason: why, inScope });
     } else {
-      store.resumeWorkstream(ws.id, { actor, reason: why });
+      store.resumeWorkstream(ws.id, { actor, reason: why, inScope });
     }
 
     const updated = store.getWorkstream(ws.id);

@@ -64,4 +64,19 @@ test("an epic with open streams is completed after they are shown, leaves the op
   expect((await control.request(`/v1/epics/${running.id}`)).body.epic.state).toBe("active");
   // Everything is back and nothing is running or ready to run.
   expect((await streams()).every((w) => ["waiting_human", "blocked_dependency"].includes(w.state))).toBe(true);
+
+  // A draft was never built, so it is closed instead, and has its own filter.
+  const draft = await control.createEpic({ title: "Superseded draft", repoFullName: "fixture/gamma", objective: "### M1 — Later\n- [ ] One\n" });
+  await page.goto(`${base}epics/${draft.id}`);
+  await page.getByRole("button", { name: "Close draft", exact: true }).click();
+  const askClose = page.getByRole("region", { name: "Close this epic without building it?" });
+  await expect(askClose).toContainText("It has no work streams.");
+  await askClose.getByRole("button", { name: "Close draft", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Epic closed" })).toContainText("Closed before it started");
+  await expect(page.getByRole("button", { name: "Plan M1" })).toHaveCount(0);
+  await page.goto(`${base}epics`);
+  await expect(page.getByRole("link", { name: planned.title, exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: draft.title, exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "status: closed (1)" }).click();
+  await expect(page.getByRole("link", { name: draft.title, exact: true })).toBeVisible();
 });

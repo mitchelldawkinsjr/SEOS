@@ -13,7 +13,7 @@ Read-only (always on):
 | `seos_overview` | Epics, streams by state, what is stuck or needs another review, live workers. Start here. |
 | `seos_list_workstreams` | Streams filtered by epic, state or role. |
 | `seos_get_workstream` | One stream (id or key) with its recent events. |
-| `seos_find_stuck` | Parked (`waiting_human`, with the park reason), failed, `recovery_required`, `waiting_quota`, and frozen streams (active but silent for `staleMinutes`, default 120). Each has a suggested next step. |
+| `seos_find_stuck` | Parked (`waiting_human`, with the park reason), failed, `recovery_required`, `waiting_quota`, and frozen streams (active but silent for `staleMinutes`, default 120). Each has a suggested next step. A stream that needs a scope change carries `needsScope.files`: the files waiting for the owner's OK, with `namedEarlier` for the ones an earlier park named. |
 | `seos_find_needs_review` | Implementers whose last review asked for changes, that finished a fixup since, with no newer review and no reviewer queued or running. Suggests the reviewer to re-run. |
 | `seos_get_milestones` | An epic's milestones with status and checklist, the milestone picked to plan next, the drafted plan waiting for approval, and whether Agent approvals is on. |
 
@@ -32,6 +32,7 @@ Every action:
 
 - needs a `reason`, which lands in the stream's events;
 - runs in two calls: the first returns a preview and a `confirmToken`, the second (same arguments plus `confirm`) does it. The token is a digest of the stream's id, state, version and the arguments, so it fails if anything changed in between. The client is told to show the preview and confirm only after the person says yes;
+- `seos_resume` and `seos_allow_fixup` give no `confirmToken` while files the stream asked for are still outside its scope: they return `filesOutsideScope` instead. Widen the scope first, or preview again with `inScope: true` once the owner says to go on without them;
 - acts as `SEOS_MCP_ACTOR` (default `agent:steward`), which must be an `agent:` name. The control plane allows it only if that name is in `SEOS_V2_STEWARD_ACTORS` (see [docs/SETUP-V2.md](../../docs/SETUP-V2.md#steward-agent-optional)), so the steward rules (no resuming owner pauses, fixup cap, scope locks) still apply.
 
 ### Approving plans and changing milestones in the owner's name

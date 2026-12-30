@@ -7,7 +7,6 @@ export function EpicsPage() {
   const [title, setTitle] = useState("");
   const [objective, setObjective] = useState("");
   const [repo, setRepo] = useState("");
-  const [filter, setFilter] = useState<"open" | "all" | "awaiting" | "draft" | "completed">("open");
   const [refreshKey, setRefreshKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -52,98 +51,6 @@ export function EpicsPage() {
         <div className="section-head">
           <h2 id="epics-title">Epics</h2>
         </div>
-        <DataState
-          state={state}
-          onRetry={reload}
-          empty={state.status === "success" && rows(state.data).length === 0}
-          emptyMessage="No managed epics yet. Create one below."
-        >
-          {(data) => {
-            const all = rows(data);
-            const awaiting = all.filter((epic) => epic.awaitingApproval);
-            const drafts = all.filter((epic) => epic.status === "draft");
-            const completed = all.filter((epic) => epic.status === "completed");
-            const open = all.filter((epic) => epic.status !== "completed" && epic.status !== "cancelled");
-            const visible = { open, all, awaiting, draft: drafts, completed }[filter];
-            return (
-            <>
-            <div className="filter-row" role="group" aria-label="Filter epics by status">
-              <button type="button" aria-pressed={filter === "open"} onClick={() => setFilter("open")}>
-                status: open ({open.length})
-              </button>
-              <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
-                status: all ({all.length})
-              </button>
-              <button
-                type="button"
-                aria-pressed={filter === "awaiting"}
-                onClick={() => setFilter("awaiting")}
-              >
-                status: awaiting_gate ({awaiting.length})
-              </button>
-              <button type="button" aria-pressed={filter === "draft"} onClick={() => setFilter("draft")}>
-                status: draft ({drafts.length})
-              </button>
-              <button
-                type="button"
-                aria-pressed={filter === "completed"}
-                onClick={() => setFilter("completed")}
-              >
-                status: completed ({completed.length})
-              </button>
-            </div>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Epic</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Repo</th>
-                  <th scope="col">Budget</th>
-                  <th scope="col">Actual</th>
-                  <th scope="col">Updated</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((epic) => (
-                  <tr key={epic.id}>
-                    <td>
-                      <Link to={`/epics/${encodeURIComponent(epic.id)}`}>{epic.title}</Link>
-                      <span className="epic-id mono">{epic.id}</span>
-                      {epic.awaitingApproval ? (
-                        <span className="pill pill-amber tight">approval</span>
-                      ) : null}
-                      {epic.blocked ? (
-                        <span className="pill pill-danger tight">blocked</span>
-                      ) : null}
-                    </td>
-                    <td>
-                      <span className="status-text">{epic.status}</span>
-                    </td>
-                    <td className="mono">{epic.repo || "—"}</td>
-                    <td>
-                      <MoneyCell micros={epic.budgetMicros} />
-                    </td>
-                    <td>
-                      <MoneyCell micros={epic.actualCostMicros} />
-                      {epic.estimatedCostMicros != null && epic.actualCostMicros == null ? (
-                        <>
-                          {" "}
-                          <MoneyCell micros={epic.estimatedCostMicros} estimated />
-                        </>
-                      ) : null}
-                    </td>
-                    <td>{formatWhen(epic.updatedAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {visible.length === 0 ? (
-              <p className="muted">No epics in this status.</p>
-            ) : null}
-            </>
-            );
-          }}
-        </DataState>
         <EpicRows key={refreshKey} />
       </section>
 

@@ -8,6 +8,8 @@ import { EpicCompletion } from "../components/EpicCompletion";
 import { MoneyCell } from "../components/MoneyCell";
 import { MilestonePanel } from "../components/MilestonePanel";
 import { ScopeEditor } from "../components/ScopeEditor";
+import { ScopeRequestNotes } from "../components/ScopeRequestNotes";
+import { withScopeWarning } from "../lib/scopeWarning";
 import { WorkstreamDag } from "../components/WorkstreamDag";
 import { RestoreButton } from "../ws2-restore/RestoreButton";
 import { useResource } from "../hooks/useResource";
@@ -54,6 +56,8 @@ export function EpicWorkspacePage() {
   const workstreams = useResource(() => api.getWorkstreams(epicId), [epicId]);
   const scheduler = useResource(() => api.getSchedulerStatus(), []);
   const scopeLocks = useResource(() => api.getScopeLocks(epicId), [epicId]);
+  const needsYou = useResource(() => api.getNeedsYou(), [epicId]);
+  const waiting = needsYou.state.status === "success" ? needsYou.state.data.items : [];
   const [scopeOpen, setScopeOpen] = useState<string | null>(null);
   const [attachWs, setAttachWs] = useState<Workstream | null>(null);
   const [attachLaunches, setAttachLaunches] = useState<AttachLaunch[]>([]);
@@ -129,7 +133,7 @@ export function EpicWorkspacePage() {
     return data.plan || data.planRevision || null;
   }, [epic.state]);
 
-  const completed = epic.state.status !== "idle" && epic.state.data?.status === "completed";
+  const completed = epic.state.status !== "idle" && ["completed", "cancelled"].includes(epic.state.data?.status || "");
 
   const wsRows = useMemo(() => {
     const data =
@@ -238,10 +242,10 @@ export function EpicWorkspacePage() {
     setActionError(null);
     try {
       if (action === "pause") await api.pauseWorkstream(workstreamId);
-      else if (action === "resume") await api.resumeWorkstream(workstreamId);
-      else if (action === "fixup") await api.allowFixup(workstreamId);
+      else if (action === "resume") await withScopeWarning((choice) => api.resumeWorkstream(workstreamId, choice));
+      else if (action === "fixup") await withScopeWarning((choice) => api.allowFixup(workstreamId, choice));
       else await api.cancelWorkstream(workstreamId, { reason: "cancelled from console" });
-      await Promise.all([timeline.reload(), workstreams.reload()]);
+      await Promise.all([timeline.reload(), workstreams.reload(), needsYou.reload()]);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -549,6 +553,8 @@ export function EpicWorkspacePage() {
                     const holder = w.lease?.holder || w.session?.agentId || w.agentId;
                     const humanGate =
                       status === "waiting_human" || status === "changes_requested";
+                    const request = waiting.find((i) => i.workstreamId === w.id);
+                    const scopeAsk = status === "waiting_human" ? request?.scope : undefined;
                     const canScope = canCancel && String(w.role || "").toLowerCase() !== "reviewer";
                     return (
                     <Fragment key={w.id}>
@@ -561,6 +567,7 @@ export function EpicWorkspacePage() {
                             blocked
                           </span>
                         ) : null}
+                        {scopeAsk ? <ScopeRequestNotes scope={scopeAsk} prRef={request?.prRef} /> : null}
                       </td>
                       <td>
                         <span className={workstreamStatePill(status)}>
@@ -705,10 +712,16 @@ export function EpicWorkspacePage() {
                           <ScopeEditor
                             workstreamId={w.id}
                             current={w.scopeGlobs || []}
+                            initial={scopeAsk?.asked}
                             locks={scopeLocks.state.status === "success" ? scopeLocks.state.data.locks : []}
                             mode={status === "waiting_human" ? "decision" : "widen"}
                             onDone={() =>
-                              void Promise.all([workstreams.reload(), scopeLocks.reload(), timeline.reload()])
+                              void Promise.all([
+                                workstreams.reload(),
+                                scopeLocks.reload(),
+                                timeline.reload(),
+                                needsYou.reload(),
+                              ])
                             }
                           />
                         </td>

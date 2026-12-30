@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   countByState,
+  eventFiles,
   findNeedsReview,
   findStuck,
   groupEventsByWorkstream,
@@ -26,6 +27,11 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
     const epicIds = [...new Set(workstreams.filter((w) => !DONE_STATES.has(w.state)).map((w) => w.epicId).filter(Boolean))];
     const timelines = await Promise.all(epicIds.map((id) => client.getTimeline(id)));
     return groupEventsByWorkstream(timelines.flat());
+  }
+
+  /** Files parked streams need the owner's OK for; empty when the control plane can't say. */
+  async function loadScopeRequests() {
+    return client.getScopeRequests().catch(() => new Map());
   }
 
   async function getWorkstream(id) {
@@ -58,13 +64,19 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
           client.listWorkstreams(),
           client.getAgents().catch((err) => ({ error: err.message })),
         ]);
-        const events = await loadEvents(workstreams);
-        const stuck = findStuck(workstreams, events, { now: now() });
+        const [events, scopeRequests] = await Promise.all([loadEvents(workstreams), loadScopeRequests()]);
+        const stuck = findStuck(workstreams, events, { now: now(), scopeRequests });
         const needsReview = findNeedsReview(workstreams, events, { now: now() });
         return {
           epics: epics.map((e) => ({ id: e.id, title: e.title, state: e.state, repo: e.repo || e.repoFullName || null })),
           workstreamsByState: countByState(workstreams),
-          stuck: stuck.map((s) => ({ id: s.id, key: s.key, kind: s.kind, state: s.state })),
+          stuck: stuck.map((s) => ({
+            id: s.id,
+            key: s.key,
+            kind: s.kind,
+            state: s.state,
+            ...(s.needsScope ? { filesNeedingOk: s.needsScope.files } : {}),
+          })),
           needsReview: needsReview.map((s) => ({ id: s.id, key: s.key, reviewer: s.reviewer?.key || null })),
           workers: Array.isArray(agents?.agents)
             ? agents.agents.map((a) => ({ name: a.displayName, status: a.status, assignment: a.currentAssignment }))
@@ -113,11 +125,13 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
       annotations: read,
       async handler({ workstreamId, events = 20 } = {}) {
         const { ws } = await getWorkstream(workstreamId);
-        const timeline = ws.epicId ? await client.getTimeline(ws.epicId) : [];
+        const [timeline, scopeRequests] = await Promise.all([ws.epicId ? client.getTimeline(ws.epicId) : [], loadScopeRequests()]);
         const mine = timeline.filter((e) => e.workstreamId === ws.id).slice(-events);
+        const parked = findStuck([ws], new Map([[ws.id, mine]]), { now: now(), scopeRequests })[0];
         return {
+          ...(parked?.needsScope ? { needsScope: parked.needsScope, suggested: parked.suggested } : {}),
           workstream: { ...summarizeWorkstream(ws), checkpoint: ws.checkpoint || null, session: ws.session || null },
-          events: mine.map((e) => ({ at: e.createdAt, type: e.type, summary: e.payload?.summary || null, code: e.payload?.code || null })),
+          events: mine.map((e) => ({ at: e.createdAt, type: e.type, summary: e.payload?.summary || null, code: e.payload?.code || null, ...(eventFiles(e) ? { files: eventFiles(e) } : {}) })),
         };
       },
     },
@@ -125,7 +139,7 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
       name: "seos_find_stuck",
       title: "Find stuck work streams",
       description:
-        "Work streams that need a decision (parked waiting_human, failed, recovery_required, waiting on quota) or look frozen (active but silent). Each comes with the reason and a suggested next step.",
+        "Work streams that need a decision (parked waiting_human, failed, recovery_required, waiting on quota) or look frozen (active but silent). Each comes with the reason and a suggested next step; a stream that needs a scope change lists the files waiting for the owner's OK (needsScope.files). Always show the owner that list.",
       inputSchema: {
         type: "object",
         properties: {
@@ -137,7 +151,8 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
       annotations: read,
       async handler({ epicId, staleMinutes = 120 } = {}) {
         const list = await client.listWorkstreams({ epicId });
-        const items = findStuck(list, await loadEvents(list), { now: now(), staleMinutes });
+        const [events, scopeRequests] = await Promise.all([loadEvents(list), loadScopeRequests()]);
+        const items = findStuck(list, events, { now: now(), staleMinutes, scopeRequests });
         return { count: items.length, items };
       },
     },
@@ -236,8 +251,12 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
     return createHash("sha256").update(basis).digest("hex").slice(0, 16);
   }
 
-  /** Shared preview/confirm wrapper; `check` throws ToolError when the action cannot apply. */
-  function actionTool({ name, title, description, extraProps = {}, required = [], check, describe, call, argsOf }) {
+  /**
+   * Shared preview/confirm wrapper; `check` throws ToolError when the action cannot apply.
+   * `runsAgain` marks actions that start another run: while files the stream named are still
+   * outside its scope they give no confirm token unless inScope says to go on without them.
+   */
+  function actionTool({ name, title, description, extraProps = {}, required = [], runsAgain = false, check, describe, call, argsOf }) {
     return {
       name,
       title,
@@ -252,10 +271,24 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
       async handler(input = {}) {
         const reason = String(input.reason || "").trim();
         if (reason.length < 3) throw new ToolError("reason is required");
-        const args = argsOf ? argsOf(input) : {};
+        const args = { ...(argsOf ? argsOf(input) : {}), ...(runsAgain && input.inScope === true ? { inScope: true } : {}) };
         const { ws } = await getWorkstream(input.workstreamId);
         check(ws, args);
         const token = confirmToken(name, ws, { ...args, reason });
+        const outside = input.confirm ? [] : (await loadScopeRequests()).get(ws.id)?.asked || [];
+        const left = args.globs ? outside.filter((f) => !args.globs.some((g) => covers(g, f))) : outside;
+        if (runsAgain && left.length && !args.inScope) {
+          return {
+            preview: true,
+            action: name,
+            actor,
+            workstream: summarizeWorkstream(ws),
+            blockedBy: "scope",
+            filesOutsideScope: left,
+            warning: `${ws.key} still needs files outside its scope: ${left.join(", ")}. Another round without them will most likely park again.`,
+            next: "Show the owner these files. If they allow them, use seos_widen_scope first. If they want a round without them, preview this again with inScope true.",
+          };
+        }
         if (!input.confirm) {
           return {
             preview: true,
@@ -263,6 +296,7 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
             actor,
             workstream: summarizeWorkstream(ws),
             change: describe(ws, args),
+            ...(left.length ? { filesOutsideScope: left, warning: `These files the stream asked for stay outside its scope: ${left.join(", ")}.` } : {}),
             reason,
             confirmToken: token,
             next: "Show this to the person. Call again with the same arguments and confirm set to confirmToken only after they say yes.",
@@ -284,6 +318,17 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
     };
   }
 
+  function covers(glob, file) {
+    return glob === file || (glob.endsWith("/**") && file.startsWith(glob.slice(0, -2)));
+  }
+
+  const inScopeProp = {
+    inScope: {
+      type: "boolean",
+      description: "Only after the owner says to go on without the files listed in filesOutsideScope: run again without widening the scope.",
+    },
+  };
+
   function notRunning(ws) {
     if (DONE_STATES.has(ws.state)) throw new ToolError(`${ws.key} is ${ws.state}; nothing to do`);
     if (RUNNING_STATES.has(ws.state)) throw new ToolError(`${ws.key} is ${ws.state}; wait for the run to finish`);
@@ -293,7 +338,9 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
     actionTool({
       name: "seos_resume",
       title: "Resume a parked work stream",
-      description: "Resume a work stream parked in waiting_human (for example after launch failures).",
+      description: "Resume a work stream parked in waiting_human (for example after launch failures). Refused while files it asked for are still outside its scope.",
+      extraProps: inScopeProp,
+      runsAgain: true,
       check(ws) {
         if (ws.state !== "waiting_human") throw new ToolError(`${ws.key} is ${ws.state}, not waiting_human`);
       },
@@ -303,7 +350,9 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
     actionTool({
       name: "seos_allow_fixup",
       title: "Allow one more fixup",
-      description: "Grant one more repair attempt to a stream that hit the repair limit after a rejected review.",
+      description: "Grant one more repair attempt to a stream that hit the repair limit after a rejected review. Refused while files it asked for are still outside its scope.",
+      extraProps: inScopeProp,
+      runsAgain: true,
       check(ws) {
         notRunning(ws);
       },

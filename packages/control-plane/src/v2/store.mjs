@@ -21,8 +21,21 @@ import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
 import { describeMilestones, editMilestoneText, milestonesDigest, milestoneStatus, unacceptedCriteria } from "./seed-plan.mjs";
 import { computeIntelligence } from "./intelligence.mjs";
 import { checkPlan, MAX_PROSE_RULES } from "./learning.mjs";
+import {
+  heldBecause,
+  heldReason,
+  isSafeScopeGlob,
+  isScopePark,
+  latestPark,
+  listPaths,
+  normalizeScope,
+  outsideScopeError,
+  scopeCovers,
+  scopePathsFromReview,
+  scopeRequest,
+} from "./scope-request.mjs";
 
-export { restoreV2Db };
+export { restoreV2Db, scopePathsFromReview };
 
 function now() {
   return new Date().toISOString();
@@ -349,8 +362,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     /**
      * With auto-scope on, a stream parked only for a scope change gets the paths it asked
      * for (an attempt's scope-gap paths, or paths a scope-gap review names) and goes back
-     * to work: a review park through allowFixup, an attempt park through resume. Broad,
-     * risky or unreadable requests stay parked for the owner, logged once per park.
+     * to work only if every named path is covered: a review park through allowFixup,
+     * an attempt park through resume. Partial grants keep the stream parked for the
+     * owner; broad, risky or unreadable requests are logged once per park.
      */
     sweepAutoScope({ actor = "owner-auto-scope" } = {}) {
       if (!this.getAutoScope()) return [];
@@ -359,18 +373,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         .prepare("SELECT id, key, epic_id, scope_globs FROM workstreams WHERE state = ?")
         .all(WorkstreamState.waiting_human);
       for (const ws of parked) {
-        const ev = db
-          .prepare(
-            `SELECT id, type, payload_json FROM events WHERE workstream_id = ?
-               AND (type = 'blocker'
-                    OR (type = 'review_verdict' AND json_extract(payload_json, '$.repairDisposition') = 'owner_action_required'))
-             ORDER BY created_at DESC, sequence DESC LIMIT 1`
-          )
-          .get(ws.id);
-        if (!ev) continue;
-        const p = parseJson(ev.payload_json, {});
+        const ev = latestPark(db, ws.id);
+        if (!isScopePark(ev)) continue;
+        const p = ev.payload;
         const review = ev.type === "review_verdict";
-        if (!(review ? p.scopeGap : p.code === "scope_gap")) continue;
         const tried = db
           .prepare(
             `SELECT 1 FROM events WHERE workstream_id = ? AND json_extract(payload_json, '$.code') = 'auto_scope_skipped'
@@ -378,27 +384,43 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           )
           .get(ws.id, ev.id);
         if (tried) continue;
-        const current = normalizeScope(parseJson(ws.scope_globs, []));
-        const asked = review ? scopePathsFromReview(p) : Array.isArray(p.paths) ? p.paths : [];
-        const missing = normalizeScope(asked).filter((g) => !scopeCovers(current, g));
-        const globs = missing.filter((g) => isAutoScopeGlob(g));
-        const reason = "auto-approved scope change";
+        const request = scopeRequest(db, ws, { park: ev });
+        // Grant only from the plain list; anything else the park names is the owner's to add.
+        const plain = normalizeScope(review ? scopePathsFromReview(p) : p.paths);
+        const globs = plain.filter((g) => !scopeCovers(request.current, g) && isAutoScopeGlob(g));
+        const left = request.asked.filter((g) => !scopeCovers([...request.current, ...globs], g));
+        const reason = `auto-approved scope change${left.length ? `; still outside its scope: ${listPaths(left)}` : ""}`;
         try {
-          if (!globs.length) {
-            // Say what the owner must decide, so the park is not mistaken for a plain repair.
-            const held = missing.slice(0, 10);
-            throw new Error(
-              held.length
-                ? `only the owner can add ${held.join(", ")}`
-                : "the request names no specific paths to add"
-            );
-          }
+          if (!globs.length) throw new Error(heldReason(request));
           withTransaction(db, () => {
             this.widenScope(ws.id, { globs, actor, reason });
-            if (review) this.allowFixup(ws.id, { actor, reason });
-            else this.resumeWorkstream(ws.id, { actor, reason });
+            if (left.length) {
+              // Keep the safe grants but never spend a run without the remaining owner-only paths.
+              const held = heldReason({ asked: left, alreadyAllowed: [] });
+              appendEvent({
+                orgId,
+                epicId: ws.epic_id,
+                workstreamId: ws.id,
+                type: "progress",
+                payload: {
+                  summary: `${ws.key}: scope change left for the owner (${held})`,
+                  code: "auto_scope_skipped",
+                  parkEventId: ev.id,
+                  asked: left,
+                },
+              });
+            } else if (review) {
+              this.allowFixup(ws.id, { actor, reason });
+            } else {
+              this.resumeWorkstream(ws.id, { actor, reason });
+            }
           });
-          out.push({ workstreamId: ws.id, key: ws.key, added: globs });
+          out.push({
+            workstreamId: ws.id,
+            key: ws.key,
+            added: globs,
+            ...(left.length ? { skipped: heldReason({ asked: left, alreadyAllowed: [] }) } : {}),
+          });
         } catch (err) {
           appendEvent({
             orgId,
@@ -406,10 +428,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             workstreamId: ws.id,
             type: "progress",
             payload: {
-              summary: `${ws.key}: scope change left for the owner (${String(err.message).slice(0, 300)})`,
+              summary: `${ws.key}: scope change left for the owner (${String(err.message).slice(0, 2000)})`,
               code: "auto_scope_skipped",
               parkEventId: ev.id,
-              asked: normalizeScope(asked).slice(0, 20),
+              asked: request.asked,
             },
           });
           out.push({ workstreamId: ws.id, key: ws.key, skipped: err.message });
@@ -450,7 +472,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const last = parks[0];
         const p = last?.payload || {};
         const reviewPark = last?.type === "review_verdict";
-        const scopeAsk = reviewPark ? Boolean(p.scopeGap) : p.code === "scope_gap";
+        const scopeAsk = isScopePark(last);
         const kind = scopeAsk ? "scope" : reviewPark ? "review" : p.code === "paused" ? "paused" : "parked";
         const row = {
           id: `ws:${ws.id}`,
@@ -464,14 +486,12 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           summary: String((reviewPark ? p.reviewSummary || p.summary : p.summary) || "").slice(0, 600),
           since: last?.createdAt || ws.updated_at,
         };
-        if (scopeAsk) {
-          const current = normalizeScope(parseJson(ws.scope_globs, []));
-          const asked = normalizeScope(reviewPark ? scopePathsFromReview(p) : Array.isArray(p.paths) ? p.paths : []);
+        const scope = scopeAsk || reviewPark ? scopeRequest(db, ws, { park: last }) : null;
+        if (scope && (scopeAsk || scope.asked.length)) {
           row.scope = {
-            current,
-            asked: asked.filter((g) => !scopeCovers(current, g)),
-            heldBecause: autoScopeSkipReason(db, ws.id, last.id),
-            locks: asked.map((g) => this.scopeLockHolder(ws.id, g)).filter(Boolean),
+            ...scope,
+            heldBecause: heldBecause(db, ws.id, last, scope),
+            locks: scope.asked.map((g) => this.scopeLockHolder(ws.id, g)).filter(Boolean),
           };
         }
         let repeat = 0;
@@ -483,6 +503,15 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         items.push(row);
       }
       return { items, count: items.length, asOf: now() };
+    },
+
+    /** The files a parked stream still needs the owner's OK for, or null when it asks for none. */
+    openScopeRequest(workstreamId) {
+      const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
+      if (ws?.state !== WorkstreamState.waiting_human) return null;
+      const park = latestPark(db, ws.id);
+      const request = scopeRequest(db, ws, { park });
+      return isScopePark(park) || (park?.type === "review_verdict" && request.asked.length) ? request : null;
     },
 
     /** The other stream holding `glob` in the same repo, or null. */
@@ -516,8 +545,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     /**
      * Owner's answer to a scope request: add the paths, then resume the stream (blocker park)
      * or allow its fix round (review park), in one transaction, as sweepAutoScope does.
+     * Named files left out are refused (409 scope_gap) unless inScope says to go on without them.
      */
-    scopeDecision(workstreamId, { globs = [], actor = "owner", reason = null } = {}) {
+    scopeDecision(workstreamId, { globs = [], actor = "owner", reason = null, inScope = false } = {}) {
       assertOwnerOnly(actor, "decide a scope request");
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
@@ -528,8 +558,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const why = reason || "owner approved the scope change";
         const { added } = this.widenScope(ws.id, { globs, actor, reason: why });
         const park = latestParkReason(db, ws.id);
-        if (park.type === "review_verdict") this.allowFixup(ws.id, { actor, reason: why });
-        else this.resumeWorkstream(ws.id, { actor, reason: why });
+        if (park.type === "review_verdict") this.allowFixup(ws.id, { actor, reason: why, inScope });
+        else this.resumeWorkstream(ws.id, { actor, reason: why, inScope });
         return { workstream: this.getWorkstream(ws.id), added };
       });
     },
@@ -801,7 +831,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }));
       return {
         ...serializeEpic(epic),
-        ...(epic.state === EpicState.completed ? { completion: latestCompletion(db, epicId) } : {}),
+        ...(CLOSED_EPIC.has(epic.state) ? { completion: latestCompletion(db, epicId) } : {}),
         plans,
         workstreams,
         dependencies: deps,
@@ -1136,7 +1166,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         if (plan.approved) {
           return this.getEpic(epicId);
         }
-        assertEpicNotCompleted(db, epicId, "approve a plan");
+        assertEpicOpen(db, epicId, "approve a plan");
         assertMilestoneOrder(this, epicId, parseJson(plan.plan_json, {}));
         const ts = now();
         db.prepare(
@@ -1192,7 +1222,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
 
     /**
      * What marking an epic completed would do: streams still open (they would be cancelled),
-     * milestones that aren't done, and why it can't be completed, if it can't.
+     * milestones that aren't done, and the state it ends in. An epic whose plan was never
+     * approved did no work, so it is closed (cancelled) rather than completed.
      */
     epicCompletionPreview(epicId) {
       const epic = this.getEpic(epicId);
@@ -1201,12 +1232,11 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return {
         epicId,
         state: epic.state,
-        refused:
-          epic.state === EpicState.draft
-            ? "a draft epic was never started, so it can't be completed"
-            : epic.state === EpicState.cancelled
-              ? "a cancelled epic can't be completed"
-              : null,
+        outcome: CLOSED_EPIC.has(epic.state)
+          ? epic.state
+          : epic.plans.some((p) => p.approved)
+            ? EpicState.completed
+            : EpicState.cancelled,
         open: epic.workstreams
           .filter(isOpenStream)
           .map((w) => ({ id: w.id, key: w.key, title: w.title, role: w.role, state: w.state, prRef: w.prRef })),
@@ -1218,7 +1248,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     },
 
     /**
-     * Owner marks an epic completed. Streams still open are cancelled with it, but only when
+     * Owner marks an epic completed, or closes one that never started. Streams still open are cancelled with it, but only when
      * each one is named in cancelStreams, so no work is dropped unseen; otherwise 409 lists
      * them. Pull requests on GitHub are left alone. reopenEpic undoes all of it.
      */
@@ -1228,15 +1258,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       }
       return withTransaction(db, () => {
         const preview = this.epicCompletionPreview(epicId);
-        if (preview.state === EpicState.completed) return { epic: this.getEpic(epicId), cancelled: [], changed: false };
-        if (preview.refused) throw Object.assign(new Error(preview.refused), { status: 409 });
+        if (CLOSED_EPIC.has(preview.state)) return { epic: this.getEpic(epicId), cancelled: [], changed: false };
+        const completed = preview.outcome === EpicState.completed;
+        const [code, did] = completed ? ["epic_completed", "marked the epic completed"] : ["epic_closed", "closed the epic"];
         const named = new Set(Array.isArray(cancelStreams) ? cancelStreams : []);
         const unnamed = preview.open.filter((w) => !named.has(w.id));
         if (unnamed.length) {
           throw Object.assign(
             new Error(
               `${unnamed.length} work stream${unnamed.length === 1 ? " is" : "s are"} still open: ` +
-                `${unnamed.map((w) => `${w.key} (${w.state})`).join(", ")}. Confirm cancelling them to complete the epic.`
+                `${unnamed.map((w) => `${w.key} (${w.state})`).join(", ")}. Confirm cancelling them to ${completed ? "complete" : "close"} the epic.`
             ),
             { status: 409, code: "open_streams", open: preview.open }
           );
@@ -1256,17 +1287,17 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           db.prepare(
             `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ?
              WHERE workstream_id = ? AND state IN ('queued', 'claimed')`
-          ).run(JSON.stringify({ ok: false, code: "epic_completed", message: "the epic was marked completed", actor }), ts, w.id);
+          ).run(JSON.stringify({ ok: false, code, message: `${actor} ${did}`, actor }), ts, w.id);
           db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(WorkstreamState.cancelled, ts, w.id);
           appendEvent({
             orgId,
             epicId,
             workstreamId: w.id,
             type: "cancelled",
-            payload: { summary: `${w.key} cancelled: ${actor} marked the epic completed`, code: "epic_completed", actor, previousState: w.state },
+            payload: { summary: `${w.key} cancelled: ${actor} ${did}`, code, actor, previousState: w.state },
           });
         }
-        db.prepare("UPDATE epics SET state = ?, updated_at = ? WHERE id = ?").run(EpicState.completed, ts, epicId);
+        db.prepare("UPDATE epics SET state = ?, updated_at = ? WHERE id = ?").run(preview.outcome, ts, epicId);
         const cancelled = preview.open.map(({ id, key, title, state }) => ({ id, key, title, state }));
         const why = reason ? String(reason).slice(0, 500) : null;
         const details = {
@@ -1279,17 +1310,17 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         appendEvent({
           orgId,
           epicId,
-          type: "epic_completed",
+          type: code,
           payload: {
             summary:
-              `Epic marked completed by ${actor}` +
+              `${completed ? "Epic marked completed" : "Epic closed before it started"} by ${actor}` +
               `${cancelled.length ? `; cancelled ${cancelled.map((w) => w.key).join(", ")}` : ""}${why ? `: ${why}` : ""}`,
             ...details,
           },
         });
         db.prepare(
           "INSERT INTO audit_log(id, org_id, actor, action, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
-        ).run(newId("aud"), orgId, actor, "epic.complete", JSON.stringify({ epicId, ...details }), ts);
+        ).run(newId("aud"), orgId, actor, completed ? "epic.complete" : "epic.close", JSON.stringify({ epicId, ...details }), ts);
         return { epic: this.getEpic(epicId), cancelled, changed: true };
       });
     },
@@ -1305,8 +1336,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return withTransaction(db, () => {
         const epic = db.prepare("SELECT * FROM epics WHERE id = ? AND org_id = ?").get(epicId, orgId);
         if (!epic) throw Object.assign(new Error("epic not found"), { status: 404 });
-        if (epic.state !== EpicState.completed) {
-          throw Object.assign(new Error(`cannot reopen from ${epic.state}; only a completed epic can be reopened`), { status: 409 });
+        if (!CLOSED_EPIC.has(epic.state)) {
+          throw Object.assign(new Error(`cannot reopen from ${epic.state}; only a completed or closed epic can be reopened`), { status: 409 });
         }
         const done = latestCompletion(db, epicId);
         const ts = now();
@@ -1337,7 +1368,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             },
           });
         }
-        const state = done?.previousState || EpicState.active;
+        const state = done?.previousState || (epic.state === EpicState.cancelled ? EpicState.draft : EpicState.active);
         db.prepare("UPDATE epics SET state = ?, updated_at = ? WHERE id = ?").run(state, ts, epicId);
         const why = reason ? String(reason).slice(0, 500) : null;
         const details = { actor, reason: why, state, restored };
@@ -1379,7 +1410,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         if (!ws) throw Object.assign(new Error("workstream not found"), { status: 404 });
 
         const epic = db.prepare("SELECT * FROM epics WHERE id = ?").get(ws.epic_id);
-        assertEpicNotCompleted(db, ws.epic_id, `start ${ws.key}`);
+        assertEpicOpen(db, ws.epic_id, `start ${ws.key}`);
         const plan = db
           .prepare(
             `SELECT * FROM plan_revisions WHERE epic_id = ? AND approved = 1 ORDER BY revision DESC LIMIT 1`
@@ -1762,15 +1793,21 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           ws.id
         );
         const paths = Array.isArray(gap.paths) ? gap.paths.slice(0, 20).map(String) : [];
+        const reason = String(gap.reason || "requirement needs files outside the approved scope").slice(0, 500);
+        const { asked, earlier } = scopeRequest(db, ws, {
+          park: { type: "blocker", payload: { code: "scope_gap", paths, reason } },
+        });
         appendEvent({
           orgId,
           epicId: ws.epic_id,
           workstreamId: ws.id,
           type: "blocker",
           payload: {
-            summary: `${ws.key} needs a scope change before it can finish: ${String(gap.reason || "requirement needs files outside the approved scope").slice(0, 500)}${paths.length ? ` (${paths.join(", ")})` : ""}`,
+            summary: `${ws.key} needs a scope change before it can finish: ${reason}${earlier.length ? `; named earlier and still outside its scope: ${listPaths(earlier)}` : ""}${paths.length ? ` (${paths.join(", ")})` : ""}`,
             code: "scope_gap",
             paths,
+            reason,
+            scopePaths: asked,
           },
         });
         return { parked: true, code: "scope_gap" };
@@ -2025,12 +2062,12 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       });
     },
 
-    resumeWorkstream(workstreamId, { actor = "owner", reason = null } = {}) {
+    resumeWorkstream(workstreamId, { actor = "owner", reason = null, inScope = false } = {}) {
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
         const { steward } = assertHumanOrSteward(actor, "resume", "unauthorized resume");
-        assertEpicNotCompleted(db, ws.epic_id, `resume ${ws.key}`);
+        assertEpicOpen(db, ws.epic_id, `resume ${ws.key}`);
         if (ws.state !== WorkstreamState.waiting_human) {
           throw Object.assign(new Error(`cannot resume from ${ws.state}`), { status: 409 });
         }
@@ -2051,6 +2088,11 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             );
           }
         }
+        // Resuming a scope park without its files only parks it again: say which are missing first.
+        const park = latestPark(db, ws.id);
+        const left = isScopePark(park) || park?.type === "review_verdict"
+          ? scopeRequest(db, ws, { park }).asked : [];
+        if (left.length && !inScope) throw outsideScopeError(ws.key, left);
         const ts = now();
         const next = hasUnmetDependencies(db, ws.id)
           ? WorkstreamState.blocked_dependency
@@ -2066,6 +2108,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           payload: {
             summary: `Resumed by ${actor}${reason ? `: ${String(reason).slice(0, 500)}` : ""}`,
             actor,
+            ...(left.length ? { leftOutOfScope: left } : {}),
             ...(steward ? { steward: true } : {}),
           },
         });
@@ -3269,6 +3312,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
               )
               .get(target.id).n;
         const scopeGap = !accepted && !conflict && reviewRequiresScopeChange(summary, findings);
+        const scopePaths = scopeGap
+          ? scopeRequest(db, target, { park: { type: "review_verdict", payload: { scopeGap, reviewSummary: summary, findings } } }).asked
+          : [];
         const next = accepted
           ? WorkstreamState.awaiting_merge
           : scopeGap
@@ -3297,7 +3343,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
               : conflict
                 ? `${target.key} PR conflicts with base — merge fixup scheduled`
                 : scopeGap
-                ? `${target.key} review needs a scope change — waiting for the owner`
+                ? `${target.key} review needs a scope change — waiting for the owner${scopePaths.length ? ` to allow ${listPaths(scopePaths)}` : ""}`
                 : next === WorkstreamState.waiting_human
                 ? `${target.key} changes requested again — repair limit reached, needs a human`
                 : `${target.key} changes requested — fixup scheduled`,
@@ -3311,7 +3357,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             prRef,
             published,
             reviewerWorkstreamId,
-            ...(scopeGap ? { scopeGap: true, repairDisposition: "owner_action_required" } : {}),
+            ...(scopeGap ? { scopeGap: true, scopePaths, repairDisposition: "owner_action_required" } : {}),
             ...(accepted || conflict || scopeGap ? {} : {
               repairLimit: maxRepairs,
               repairsUsed: Math.min(maxRepairs, priorRejections + 1),
@@ -3338,7 +3384,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
         const { steward } = assertHumanOrSteward(actor, "allow_fixup", "only a human can grant a fixup");
-        assertEpicNotCompleted(db, ws.epic_id, `grant ${ws.key} a fixup`);
+        assertEpicOpen(db, ws.epic_id, `grant ${ws.key} a fixup`);
         if (steward) {
           const used = db
             .prepare(
@@ -3361,18 +3407,22 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             { status: 409 }
           );
         }
-        // A scope-gap review cannot be repaired inside the current scope: a plain round only
-        // re-parks it. Widen the scope first, or say the round is meant for in-scope findings.
-        if (verdict.scopeGap && !inScope && !scopeWidenedSinceReview(db, ws.id)) {
-          const current = normalizeScope(parseJson(ws.scope_globs, []));
-          const asked = normalizeScope(scopePathsFromReview(verdict)).filter((g) => !scopeCovers(current, g));
-          throw Object.assign(
-            new Error(
-              `${ws.key}'s review needs a scope change${asked.length ? ` (${asked.slice(0, 10).join(", ")})` : ""}: ` +
-                "widen the scope first, or pass inScope: true to fix only the in-scope findings"
-            ),
-            { status: 409, code: "scope_gap" }
-          );
+        // A round that runs without the files it needs only parks again. Refuse while any file named
+        // by this park or an earlier one is still outside the scope, or while a scope-gap review was
+        // answered by nothing at all. inScope: true says to go on without them.
+        const park = latestPark(db, ws.id);
+        const request = scopeRequest(db, ws, { park });
+        if (!inScope) {
+          if (request.asked.length) throw outsideScopeError(ws.key, request.asked);
+          if (verdict.scopeGap && !scopeWidenedSinceReview(db, ws.id)) {
+            throw Object.assign(
+              new Error(
+                `${ws.key}'s review needs a scope change (${heldReason(request)}): ` +
+                  "widen the scope first, or pass inScope: true to fix only the in-scope findings"
+              ),
+              { status: 409, code: "scope_gap", files: [] }
+            );
+          }
         }
         const ts = now();
         db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(
@@ -3393,6 +3443,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           payload: {
             summary: `${ws.key}: ${actor} allowed one more fixup${reason ? `: ${String(reason).slice(0, 500)}` : ""}`,
             actor,
+            ...(request.asked.length ? { leftOutOfScope: request.asked } : {}),
             ...(steward ? { steward: true } : {}),
           },
         });
@@ -3405,7 +3456,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
-        assertEpicNotCompleted(db, ws.epic_id, `re-run ${ws.key}`);
+        assertEpicOpen(db, ws.epic_id, `re-run ${ws.key}`);
         const role = String(ws.role).toLowerCase();
         const ok =
           ws.state === WorkstreamState.failed ||
@@ -3705,6 +3756,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const reason = `cloud worker ${workerId} takes the fix (${ws.review_rounds} review rounds)`;
         try {
           withTransaction(db, () => {
+            // A plain latest rejection can still carry an earlier unresolved scope request.
+            // Use the same guard as an owner action, without silently opting into an in-scope round.
             if (how === "fixup") this.allowFixup(ws.id, { actor, reason });
             else this.resumeWorkstream(ws.id, { actor, reason });
             appendEvent({
@@ -4493,19 +4546,6 @@ function parkCode(ev) {
   return ev.payload?.code || "blocker";
 }
 
-/** Why auto-scope left this park for the owner, if it looked at it. */
-function autoScopeSkipReason(db, workstreamId, parkEventId) {
-  const row = db
-    .prepare(
-      `SELECT payload_json FROM events WHERE workstream_id = ? AND json_extract(payload_json, '$.code') = 'auto_scope_skipped'
-         AND json_extract(payload_json, '$.parkEventId') = ? ORDER BY sequence DESC LIMIT 1`
-    )
-    .get(workstreamId, parkEventId);
-  if (!row) return null;
-  const m = String(parseJson(row.payload_json, {}).summary || "").match(/left for the owner \((.*)\)$/s);
-  return m ? m[1] : null;
-}
-
 function serializeLock(r) {
   return {
     glob: r.resource_key,
@@ -4580,17 +4620,6 @@ function latestParkReason(db, workstreamId) {
   return { type: row?.type || null, code: row?.code || null };
 }
 
-/** Repo paths a scope-gap review names: "src/lib/x.ts", "src/features/**". */
-export function scopePathsFromReview(payload = {}) {
-  const findings = Array.isArray(payload.findings) ? payload.findings : [];
-  const text = [payload.reviewSummary, ...findings.flatMap((f) => [f?.issue, f?.fix, f?.problem, f?.expected])]
-    .filter(Boolean)
-    .join("\n");
-  return [...text.matchAll(/(?<![\w@./:-])((?:[\w.-]+\/)+(?:\*\*|[\w*-]+\.[A-Za-z0-9]+))(?![\w/])/g)]
-    .map((m) => m[1])
-    .filter((path) => !path.startsWith(".seos/")); // SEOS's own gap note, never a scope request
-}
-
 /** True when the stream's scope was widened after its latest review verdict. */
 function scopeWidenedSinceReview(db, workstreamId) {
   return Boolean(
@@ -4610,21 +4639,6 @@ export function isAutoScopeGlob(glob) {
   if (/^[^/]+\/\*\*?$/.test(g)) return false;
   if (g.split("/").some((part) => part.startsWith(".") || part === "node_modules")) return false;
   return !/(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|Dockerfile[^/]*)$/.test(g);
-}
-
-/** True when the scope already allows this path or glob. */
-function scopeCovers(scope, glob) {
-  return scope.some((s) => s === glob || (s.endsWith("/**") && glob.startsWith(s.slice(0, -2))));
-}
-
-/** Repo-relative globs only: no absolute paths, parent segments or bare wildcards. */
-function isSafeScopeGlob(glob) {
-  const g = String(glob || "").trim();
-  if (!g || g.length > 200) return false;
-  if (g.startsWith("/") || g.startsWith("~") || /^[a-z]:/i.test(g) || g.includes("\\")) return false;
-  if (g.split("/").some((part) => part === ".." || part === ".")) return false;
-  if (/^[*/]+$/.test(g)) return false;
-  return true;
 }
 
 function insertLesson(
@@ -4690,22 +4704,26 @@ function isOpenStream(w) {
   return Boolean(w.prRef) && String(w.role || "").toLowerCase() !== "reviewer";
 }
 
-/** The newest "marked completed" record of an epic, with the streams it cancelled. */
+const CLOSED_EPIC = new Set([EpicState.completed, EpicState.cancelled]);
+
+/** The newest "marked completed" or "closed" record of an epic, with the streams it cancelled. */
 function latestCompletion(db, epicId) {
   const row = db
-    .prepare("SELECT payload_json, created_at FROM events WHERE epic_id = ? AND type = 'epic_completed' ORDER BY sequence DESC LIMIT 1")
+    .prepare("SELECT payload_json, created_at FROM events WHERE epic_id = ? AND type IN ('epic_completed', 'epic_closed') ORDER BY sequence DESC LIMIT 1")
     .get(epicId);
   if (!row) return null;
   const { summary, ...payload } = parseJson(row.payload_json, {});
   return { at: row.created_at, ...payload };
 }
 
-/** Nothing starts in a completed epic; the owner reopens it first. */
-export function assertEpicNotCompleted(db, epicId, what) {
-  if (db.prepare("SELECT state FROM epics WHERE id = ?").get(epicId)?.state !== EpicState.completed) return;
-  throw Object.assign(new Error(`can't ${what}: the epic is marked completed. Reopen it first.`), {
+/** Nothing starts in a completed or closed epic; the owner reopens it first. */
+export function assertEpicOpen(db, epicId, what) {
+  const state = db.prepare("SELECT state FROM epics WHERE id = ?").get(epicId)?.state;
+  if (!CLOSED_EPIC.has(state)) return;
+  const completed = state === EpicState.completed;
+  throw Object.assign(new Error(`can't ${what}: the epic is ${completed ? "marked completed" : "closed"}. Reopen it first.`), {
     status: 409,
-    code: "epic_completed",
+    code: completed ? "epic_completed" : "epic_closed",
   });
 }
 
@@ -4838,10 +4856,6 @@ export function reviewRequiresScopeChange(summary, findings = []) {
     .filter(Boolean)
     .join("\n");
   return /\bscope\b/i.test(text) && /widen|scope expansion|outside .{0,40}scope|cannot close/i.test(text);
-}
-
-function normalizeScope(globs) {
-  return [...new Set((globs || []).map((g) => String(g).trim()).filter(Boolean))];
 }
 
 /**
