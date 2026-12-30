@@ -9,7 +9,7 @@
  * secrets are listed without their contents.
  */
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -154,7 +154,13 @@ export function createChangeTracker({ worktree, base = "main", onEdit, onChanges
   /** The worktree as a tree id. A fresh copy of the agent's index each time keeps .gitignore edits honest. */
   async function snapshot() {
     rmSync(`${index}.lock`, { force: true });
-    if (existsSync(realIndex)) copyFileSync(realIndex, index);
+    if (existsSync(realIndex)) {
+      const { atime, mtimeMs } = statSync(realIndex);
+      copyFileSync(realIndex, index);
+      // Git trusts a cached entry that is older than its index file, so a copy that looked newer than
+      // the original would hide an edit of the same size made in the same second.
+      utimesSync(index, atime, Math.floor(mtimeMs) / 1000);
+    }
     await git(["add", "-A"]);
     return (await git(["write-tree"])).trim();
   }

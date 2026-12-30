@@ -126,7 +126,8 @@ const CHANGES = {
   },
 };
 
-async function openRuntime({ width, height, changes = CHANGES }) {
+/** The session window of stream A, as a click on the execution map opens it. */
+async function openSession({ width, height, changes = CHANGES }) {
   server ??= await startConsoleServer();
   browser ??= await chromium.launch();
   const context = await browser.newContext({ viewport: { width, height } });
@@ -137,30 +138,29 @@ async function openRuntime({ width, height, changes = CHANGES }) {
         if (req.pathname === "/v1/remote-launches/launch-m1-live/changes") return { status: 200, body: changes };
         if (req.pathname === "/v1/remote-launches/launch-m1-live/events") {
           const { rev, at: when, changes: c } = changes;
-          return { status: 200, body: { launchId: "launch-m1-live", lastSeq: 7, events: EVENTS.filter((e) => e.seq > Number(new URLSearchParams(req.search ?? req.searchParams ?? "").get("after") || 0)), changes: c ? { rev, at: when, ...c.totals } : null } };
+          return { status: 200, body: { launchId: "launch-m1-live", lastSeq: 7, events: EVENTS.filter((e) => e.seq > Number(new URLSearchParams(req.search).get("after") || 0)), changes: c ? { rev, at: when, ...c.totals } : null } };
         }
         return base.resolveFixtureRequest(req);
       },
     },
   });
   const page = await context.newPage();
-  await page.goto(`${server.url}/runtime`);
-  await page.getByLabel("Launch", { exact: true }).selectOption("launch-m1-live");
-  await page.getByLabel("Full output").check();
+  await page.goto(`${server.url}/epics/epic-m1`);
+  await page.locator('[aria-label="Open session for A"]').click();
   await page.locator(".diff-file").first().waitFor();
   return { page, close: () => context.close() };
 }
 
 for (const [name, width, height] of [["desktop", 1280, 900], ["phone", 390, 844]]) {
   test(`${name}: both views show the diffs without sideways scrolling`, { skip: browserMissing }, async () => {
-    const { page, close } = await openRuntime({ width, height });
+    const { page, close } = await openSession({ width, height });
     try {
       const shot = async (view) => {
         if (!process.env.SEOS_SHOTS_DIR) return;
         mkdirSync(process.env.SEOS_SHOTS_DIR, { recursive: true });
-        await page.locator(".attach-stream-wrap").screenshot({ path: join(process.env.SEOS_SHOTS_DIR, `${name}-${view}.png`) });
+        await page.locator(".attach-lightbox-panel").screenshot({ path: join(process.env.SEOS_SHOTS_DIR, `${name}-${view}.png`) });
       };
-      const wide = () => page.evaluate(() => [document.documentElement, ...document.querySelectorAll(".attach-stream, .diff-file")].filter((el) => el.scrollWidth > el.clientWidth + 1).length);
+      const wide = () => page.evaluate(() => [document.documentElement, ...document.querySelectorAll(".attach-lightbox-panel, .attach-stream, .diff-file")].filter((el) => el.scrollWidth > el.clientWidth + 1).length);
       const output = page.getByRole("log", { name: "Session output" });
       assert.equal(await output.locator(".diff-file").count(), 2, "one block per edit, and none for the list in the test output");
       assert.match(await output.innerText(), /- list item\s+\+ another/);
@@ -184,7 +184,7 @@ for (const [name, width, height] of [["desktop", 1280, 900], ["phone", 390, 844]
 }
 
 test("a cloud session links to GitHub in place of a diff", { skip: browserMissing }, async () => {
-  const { page, close } = await openRuntime({
+  const { page, close } = await openSession({
     width: 1280, height: 900,
     changes: { ...CHANGES, source: "cloud", changes: null, link: { kind: "pull_request", url: "https://github.com/acme/shop/pull/12/files" } },
   });
