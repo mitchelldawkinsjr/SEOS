@@ -604,10 +604,10 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
         operation:{
           type:"object",
           properties:{
-            action:{type:"string",enum:["create","update","pause","resume","cancel"]},
+            action:{type:"string",enum:["create","update","repin","pause","resume","cancel"]},
             taskId:{type:"string",description:"Queue item id for pending mutations."},
             task:{type:"object",properties:{
-              title:{type:"string"},brief:{type:"string"},repo:{type:"string"},
+              title:{type:"string"},brief:{type:"string"},repo:{type:"string"},headSha:{type:"string",description:"For repin only: owner-verified exact new head of the same open draft PR."},
               priority:{type:"integer",minimum:0,maximum:1000,description:"Lower runs first."},
               scopeGlobs:{type:"array",items:{type:"string"},maxItems:30},
               acceptance:{type:"array",items:{type:"string"},maxItems:20},

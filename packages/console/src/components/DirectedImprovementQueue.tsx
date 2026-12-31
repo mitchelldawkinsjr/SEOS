@@ -31,6 +31,7 @@ export function DirectedImprovementQueue(){
   const [fields,setFields]=useState<Fields>(empty);
   const [editing,setEditing]=useState<string|null>(null);
   const [reason,setReason]=useState("");
+  const [repinHeads,setRepinHeads]=useState<Record<string,string>>({});
   const [preview,setPreview]=useState<DirectedImprovementPreview|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState<string|null>(null);
@@ -76,6 +77,7 @@ export function DirectedImprovementQueue(){
           {t.mergedEvidence?<p className="mono">Verified merged: {t.mergedEvidence.mergeSha}</p>:null}
           {pending(t)?<div className="scope-actions" style={{display:"flex",flexWrap:"wrap",gap:8}}>
             <button type="button" className="btn btn-secondary" disabled={busy} onClick={()=>edit(t)}>Edit / prioritize</button>
+            {t.target.kind==="existing"?<div style={{width:"100%"}}><label>After owner reconciles dependencies on the same draft PR, enter its exact new commit SHA<input style={inputStyle} value={repinHeads[t.id]||""} onChange={e=>{setRepinHeads(v=>({...v,[t.id]:e.target.value}));setPreview(null);}} /></label><button type="button" className="btn btn-secondary" disabled={busy||!reason.trim()||!/^[a-f0-9]{40}$/i.test(repinHeads[t.id]||"")} onClick={()=>void ask({action:"repin",taskId:t.id,task:{headSha:repinHeads[t.id]}})}>Preview repin exact head</button></div>:null}
             {t.state==="paused"?<button type="button" className="btn btn-secondary" disabled={busy||!reason.trim()} onClick={()=>void ask({action:"resume",taskId:t.id})}>Preview resume</button>:<button type="button" className="btn btn-secondary" disabled={busy||!reason.trim()} onClick={()=>void ask({action:"pause",taskId:t.id})}>Preview pause</button>}
             <button type="button" className="btn btn-secondary" disabled={busy||!reason.trim()} onClick={()=>void ask({action:"cancel",taskId:t.id})}>Preview cancel</button>
           </div>:null}

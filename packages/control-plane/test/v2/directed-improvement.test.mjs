@@ -15,8 +15,8 @@ const REPO="o/r", START="a".repeat(40), NEXT="b".repeat(40), MERGE="c".repeat(40
 const OWNER={principal:"owner"}, STEWARD={principal:"agent"};
 const claimBody=(session="one",extra={})=>({agent:"claude-code",session,repos:[REPO],...extra});
 const prRef=(n)=>"https://github.com/"+REPO+"/pull/"+n;
-const pr=(n,branch,headSha=START,extra={})=>({ok:true,state:"open",merged:false,draft:true,head:branch,headSha,headRepo:REPO,baseRepo:REPO,base:"main",url:prRef(n),...extra});
-const cmp=(files)=>({ok:true,status:"ahead",aheadBy:1,behindBy:0,mergeBaseSha:START,files});
+const pr=(n,branch,headSha=START,extra={})=>({ok:true,state:"open",merged:false,draft:true,mergeable:true,head:branch,headSha,headRepo:REPO,baseRepo:REPO,base:"main",url:prRef(n),...extra});
+const cmp=(files)=>({ok:true,status:"ahead",aheadBy:1,behindBy:0,mergeBaseSha:START,commitSha:NEXT,parents:[START],files});
 const task=(title,extra={})=>({title,repo:REPO,brief:"Implement the owner-approved scoped validation fix.",scopeGlobs:["src/approved/**"],acceptance:["Run tests and report the results."],priority:100,dependencies:[],target:{kind:"new"},...extra});
 const envKeys=["SEOS_V2_CLOUD_IMPROVEMENTS_REPO","SEOS_V2_CLOUD_IMPROVEMENT_EVERY_H","SEOS_V2_STEWARD_ACTORS","SEOS_V2_CLOUD_STEWARD_ACTOR"];
 function setup(t,override={}){
@@ -204,4 +204,143 @@ test("router owner preview/confirm/list and agent spoofing",async t=>{
   assert.equal((await request("GET","/v1/cloud-improvements")).json.tasks.length,0);
   assert.equal((await request("POST","/v1/cloud-improvements/confirm",{token:p.json.token})).status,200);
   assert.equal((await request("GET","/v1/cloud-improvements")).json.tasks.length,1);
+});
+
+test("reserved marker injection cannot bind or merge an unrelated workstream",async t=>{
+  const f=setup(t);
+  const epic=f.store.createEpic({title:"Unrelated epic",objective:"Work",repoFullName:REPO});
+  f.store.proposePlan(epic.id,{objective:"Work",workstreams:[{key:"AA",role:"implementer",scopeGlobs:["src/**"]}],dependencies:[]});
+  f.store.approvePlan(epic.id,{actor:"owner"});
+  const ws=f.store.listWorkstreams({epicId:epic.id})[0];
+  const marker="seos:workstream:"+ws.id;
+  await assert.rejects(()=>create(f,task("Malicious",{brief:"Worker would copy "+marker})),/reserved SEOS machine marker/);
+  const a=await create(f,task("Marker test")),held=await claim(f,"marker");
+  const body=pushed(f,held);
+  await assert.rejects(()=>completeCloudLaunch(f.store,f.github,held.launch.id,{...body,summary:marker}),e=>e.code==="reserved_marker");
+  const out=await completeCloudLaunch(f.store,f.github,held.launch.id,body);
+  const original=f.store.getWorkstream(ws.id).state;
+  const ignored=f.store.ingestWebhook({deliveryId:"malicious-improvement",event:"pull_request",payload:{action:"closed",pull_request:{merged:true,html_url:out.prRef,head:{ref:held.launch.branch},body:marker+" seos:improvement:"+held.launch.id}}});
+  assert.equal(ignored.action,"improvement_pr_ignored");
+  assert.equal(f.store.getWorkstream(ws.id).prRef,null);
+  assert.equal(f.store.getWorkstream(ws.id).state,original);
+  assert.equal(view(f,a.id).state,"review_ready");
+});
+test("multi-commit and merge-commit history cannot conceal out-of-scope scratch changes",async t=>{
+  const f=setup(t);
+  const a=await create(f,task("One commit")),held=await claim(f,"history"),body=pushed(f,held);
+  const files=cmp([{path:"src/approved/a.js",status:"modified"}]);
+  for(const extra of [{aheadBy:2},{parents:[START,MERGE]},{parents:undefined},{commitSha:MERGE}]){
+    f.github.setImprovementComparison(REPO,START,NEXT,{...files,...extra});
+    await assert.rejects(()=>completeCloudLaunch(f.store,f.github,held.launch.id,body),e=>e.code==="delta_unverified");
+    assert.equal(view(f,a.id).state,"claimed");
+  }
+  f.github.setImprovementComparison(REPO,START,NEXT,files);
+  assert.equal((await completeCloudLaunch(f.store,f.github,held.launch.id,body)).ok,true);
+});
+test("same-draft repin requires explicit exact-head owner confirmation; does not skip dependencies",async t=>{
+  const f=setup(t);
+  const a=await create(f,task("Prerequisite",{priority:20}));
+  f.github.setPullRequestState(prRef(9),pr(9,"claude/existing"));
+  const b=await create(f,task("Dependent",{priority:1,dependencies:[a.id],target:{kind:"existing",prRef:prRef(9)}}));
+  f.github.setPullRequestState(prRef(9),pr(9,"claude/existing",NEXT));
+  const stale=await preview(f,{action:"repin",taskId:b.id,task:{headSha:NEXT}});
+  f.github.setPullRequestState(prRef(9),pr(9,"claude/existing",MERGE));
+  await assert.rejects(()=>confirmDirectedImprovement(f.store,f.github,{token:stale.token},OWNER),e=>e.code==="pr_identity");
+  const updated=await mutate(f,{action:"repin",taskId:b.id,task:{headSha:MERGE}});
+  assert.equal(updated.target.headSha,MERGE);
+  assert.equal(updated.target.prRef,prRef(9));
+  assert.equal(updated.target.branch,"claude/existing");
+  assert.equal(updated.state,"blocked");
+  const held=await claim(f,"prerequisite");
+  assert.equal(held.launch.directedTaskId,a.id);
+});
+
+test("old spontaneous asynchronous completion cannot clear a new directed lease",async t=>{
+  const f=setup(t);
+  f.store.recordLessonProposals([{id:"les_race_legacy",summary:"Improve legacy tests",ruleVersion:"test",evidence:{kind:"prose",target:"implementer",count:2}}]);
+  const old=await claim(f,"old");
+  assert.equal(old.launch.directedTaskId,undefined);
+  let release,entered;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const delayed=new Promise(resolve=>{release=resolve;});
+  f.github.createDraftPullRequest=async()=>{entered();await delayed;return {ok:true,pull:{url:prRef(99)}};};
+  let time=Date.now();
+  const oldPromise=completeCloudImprovement(f.store,f.github,old.launch.id,{workerId:old.workerId,branch:old.launch.branch,summary:"Legacy change"},{clock:()=>time});
+  // Start the assertion before releasing the asynchronous GitHub completion.
+  const stale=assert.rejects(oldPromise,e=>e.code==="stale_worker");
+  await started;
+  await assert.rejects(()=>completeCloudImprovement(f.store,f.github,old.launch.id,{workerId:old.workerId,branch:old.launch.branch,summary:"Duplicate"},{clock:()=>time}),e=>e.code==="completion_pending");
+  const a=await create(f,task("New A",{priority:1})),b=await create(f,task("New B",{priority:2}));
+  time+=10_000_000;
+  const proof=await prepareDirectedClaim(f.store,f.github,{repos:[REPO],clock:()=>time});
+  const held=claimCloudImprovement(f.store,{workerId:"cloud-new",repos:[REPO],directedProof:proof,nowMs:time});
+  assert.equal(held.task.directedTaskId,a.id);
+  release();await stale;
+  assert.equal(claimCloudImprovement(f.store,{workerId:"cloud-second",repos:[REPO],nowMs:time}),null);
+  assert.equal(view(f,a.id).state,"claimed");
+  assert.equal(view(f,b.id).state,"queued");
+  assert.equal(heartbeatCloudLaunch(f.store,{workerId:"cloud-new",launchId:held.task.id}).held,true);
+});
+test("known sensitive file names in approved scope are refused",async t=>{
+  const f=setup(t);
+  await create(f,task("Sensitive path guard"));
+  const held=await claim(f,"sensitive");
+  for(const name of [".dev.vars","id_rsa","secrets.json","service-account.json",".pgpass"]){
+    const body=pushed(f,held,[{path:"src/approved/"+name,status:"added"}]);
+    await assert.rejects(()=>completeCloudLaunch(f.store,f.github,held.launch.id,body),e=>e.code==="scope_gap");
+  }
+});
+test("standard workstream ownership blocks existing draft creation, late claim and completion",async t=>{
+  const f=setup(t);
+  f.github.setPullRequestState(prRef(7),pr(7,"seos/existing"));
+  const a=await create(f,task("Existing conflict",{target:{kind:"existing",prRef:prRef(7)}}));
+  const epic=f.store.createEpic({title:"Standard",objective:"Work",repoFullName:REPO});
+  f.store.proposePlan(epic.id,{objective:"Work",workstreams:[{key:"AA",role:"implementer",scopeGlobs:["src/**"]}],dependencies:[]});
+  f.store.approvePlan(epic.id,{actor:"owner"});
+  const ws=f.store.listWorkstreams({epicId:epic.id})[0];
+  f.store.bindWorkstreamGithub(ws.id,{prRef:prRef(7),branch:"seos/existing"});
+  const standard=f.store.claimWorkstream(ws.id,{holder:"mac"});
+  f.store.enqueueRemoteLaunch({workstreamId:ws.id,epicId:epic.id,correlationId:standard.correlationId,leaseId:standard.leaseId,attemptId:standard.attemptId,intent:{repo:REPO,role:"implementer",workstreamId:ws.id,branch:"seos/existing"}});
+  assert.ok(f.store.claimRemoteLaunch("mac"));
+  assert.equal((await claim(f,"no-duplicate")).launch,null);
+  assert.equal(view(f,a.id).state,"blocked");
+  assert.match(view(f,a.id).reason,/standard workstream/);
+  await assert.rejects(()=>create(f,task("Other conflict",{target:{kind:"existing",prRef:prRef(7)}})),e=>e.code==="pr_identity");
+});
+test("dependent existing draft with conflicts waits for owner reconciliation and repin",async t=>{
+  const f=setup(t);
+  const a=await create(f,task("Priority one",{priority:1}));
+  f.github.setPullRequestState(prRef(7),pr(7,"seos/existing",START,{mergeable:false}));
+  const b=await create(f,task("Priority two",{priority:2,dependencies:[a.id],target:{kind:"existing",prRef:prRef(7)}}));
+  const held=await claim(f,"first");
+  const out=await completeCloudLaunch(f.store,f.github,held.launch.id,pushed(f,held));
+  const r=view(f,a.id).result;
+  f.github.setPullRequestState(out.prRef,pr(r.prNumber,r.branch,NEXT,{state:"closed",merged:true,draft:false,mergeSha:MERGE}));
+  assert.equal((await claim(f,"conflicted")).launch,null);
+  assert.equal(view(f,b.id).state,"blocked");
+  assert.match(view(f,b.id).reason,/conflicts/);
+  f.github.setPullRequestState(prRef(7),pr(7,"seos/existing",MERGE,{mergeable:true}));
+  await mutate(f,{action:"repin",taskId:b.id,task:{headSha:MERGE}});
+  const next=await claim(f,"reconciled");
+  assert.equal(next.launch.directedTaskId,b.id);
+  assert.equal(next.launch.startHead,MERGE);
+});
+
+test("standard ownership discovered during directed lease prevents completion",async t=>{
+  const f=setup(t);
+  f.github.setPullRequestState(prRef(7),pr(7,"seos/existing"));
+  const a=await create(f,task("Claimed first",{target:{kind:"existing",prRef:prRef(7)}}));
+  const held=await claim(f,"directed-first");
+  assert.equal(held.launch.directedTaskId,a.id);
+  const epic=f.store.createEpic({title:"Standard",objective:"Work",repoFullName:REPO});
+  f.store.proposePlan(epic.id,{objective:"Work",workstreams:[{key:"AA",role:"implementer",scopeGlobs:["src/**"]}],dependencies:[]});f.store.approvePlan(epic.id,{actor:"owner"});
+  const ws=f.store.listWorkstreams({epicId:epic.id})[0];
+  f.store.bindWorkstreamGithub(ws.id,{prRef:prRef(7),branch:"seos/existing"});
+  const standard=f.store.claimWorkstream(ws.id,{holder:"mac"});
+  f.store.enqueueRemoteLaunch({workstreamId:ws.id,epicId:epic.id,correlationId:standard.correlationId,leaseId:standard.leaseId,attemptId:standard.attemptId,intent:{repo:REPO,role:"implementer",workstreamId:ws.id,branch:"seos/existing"}});
+  assert.equal(f.store.claimRemoteLaunch("mac"),null);
+  const body=pushed(f,held);
+  f.github.setPullRequestState(prRef(7),pr(7,"seos/existing",NEXT));
+  await assert.rejects(()=>completeCloudLaunch(f.store,f.github,held.launch.id,{...body,prRef:prRef(7)}),e=>e.code==="ownership_conflict");
+  assert.equal(view(f,a.id).state,"claimed");
 });

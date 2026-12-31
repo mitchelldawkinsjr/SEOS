@@ -20,7 +20,8 @@ const tx=(store,fn)=>store.db.transaction(fn).immediate();
 const titleKey=(v)=>v.trim().replace(/\s+/g," ").toLowerCase();
 const sameRepo=(a,b)=>typeof a==="string"&&typeof b==="string"&&a.toLowerCase()===b.toLowerCase();
 // This is a suspicious-path guard, not a promise of comprehensive secret scanning.
-const suspicious=(p)=>/(?:^|\/)(?:\.git(?:\/|$)|\.env(?:\.|\/|$)|\.aws(?:\/|$)|\.ssh(?:\/|$)|\.codex(?:\/|$)|\.npmrc$|\.netrc$|node_modules(?:\/|$)|credentials(?:[-_.][^/]+)?$|[^/]+\.(?:pem|key|p12|pfx)$)/i.test(p);
+const sensitiveFile=/(^|\/)(\.env(\.[^/]*)?|[^/]+\.env|\.dev\.vars|\.npmrc|\.netrc|\.pgpass|\.htpasswd|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.[^/]+)?|secrets?\.[^/]+|service-?account[^/]*\.json|[^/]+\.(pem|key|p12|pfx|jks|keystore|tfstate|tfvars))$/i;
+const suspicious=(p)=>sensitiveFile.test(p)||/(?:^|\/)(?:\.git(?:\/|$)|\.env(?:\.|\/|$)|\.aws(?:\/|$)|\.ssh(?:\/|$)|\.codex(?:\/|$)|\.npmrc$|\.netrc$|node_modules(?:\/|$)|credentials(?:[-_.][^/]+)?$|[^/]+\.(?:pem|key|p12|pfx)$)/i.test(p);
 const safeBranch=(p)=>typeof p==="string"&&BRANCH.test(p)&&p!=="main"&&!p.split("/").some(part=>part.startsWith(".")||part.endsWith(".lock"));
 const safePath=(p)=>typeof p==="string"&&/^[\w./ -]{1,300}$/.test(p)&&!p.startsWith("/")&&!p.split("/").some(part=>!part||part==="."||part==="..")&&!suspicious(p);
 export function directedImprovementSettings(env=process.env) {
@@ -65,8 +66,14 @@ function save(store,before,next,{actor,action,reason,nowMs=Date.now()}){
 function exact(value,keys,label){
   if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).some(k=>!keys.includes(k))) fail(label+": unexpected or missing fields");
 }
+export const reservedMachineMarker = /seos:(?:workstream|improvement|event):/i;
+export const improvementMarker = (body,branch)=>/seos:improvement:/i.test(String(body||""))||/(?:^|[/-])directed-[a-f0-9]{24}(?:$|[/-])/i.test(String(branch||""));
+export function isDirectedPR(store,ref,branch){
+  return listDirectedImprovements(store).some(t=>[t.target?.prRef,t.result?.prRef].some(p=>p&&ref&&p.toLowerCase()===String(ref).toLowerCase())||[t.target?.branch,t.lease?.branch,t.result?.branch].some(b=>b&&branch&&b===branch));
+}
 function text(v,label,max,min=1){
   if(typeof v!=="string"||v.trim().length<min||v.trim().length>max) fail(label+" must be "+min+"–"+max+" characters");
+  if(reservedMachineMarker.test(v))fail(label+" contains a reserved SEOS machine marker");
   return v.trim();
 }
 function strings(v,label,maxItems,maxLen){
@@ -105,17 +112,29 @@ export function normalizePrRef(ref,repo){
 function exactPR(pr,repo,ref,{branch,headSha,merged=false}={}){
   return pr?.ok===true&&pr.state===(merged?"closed":"open")&&pr.merged===merged&&(merged||pr.draft===true)&&sameRepo(pr.headRepo,repo)&&sameRepo(pr.baseRepo,repo)&&pr.base==="main"&&safeBranch(pr.head)&&SHA.test(pr.headSha||"")&&(!branch||branch===pr.head)&&(!headSha||headSha.toLowerCase()===pr.headSha.toLowerCase())&&typeof pr.url==="string"&&pr.url.toLowerCase().replace(/\/$/,"")===ref.toLowerCase()&&(!merged||SHA.test(pr.mergeSha||""));
 }
-async function pinnedPR(github,repo,target){
+async function pinnedPR(github,repo,target,{requireMergeable=false}={}){
   const ref=normalizePrRef(target.prRef,repo);
   if(target.branch!==undefined&&!safeBranch(target.branch)||target.headSha!==undefined&&!SHA.test(target.headSha))fail("Invalid pinned branch/head");
   const pr=await github.getPullRequestState(ref.prRef).catch(()=>null);
-  if(!exactPR(pr,repo,ref.prRef,{branch:target.branch,headSha:target.headSha}))fail("Existing PR must be an open same-repo draft targeting main with its exact branch/head unchanged",409,"pr_identity");
+  if(/seos:workstream:/i.test(String(pr?.body||""))||!exactPR(pr,repo,ref.prRef,{branch:target.branch,headSha:target.headSha}))fail("Existing PR must be an open same-repo draft targeting main with its exact branch/head unchanged",409,"pr_identity");
+  if(requireMergeable&&pr.mergeable!==true)fail("Existing draft has conflicts or GitHub has not verified mergeability; owner must reconcile and repin",409,"pr_conflict");
   return {kind:"existing",...ref,branch:pr.head,headSha:pr.headSha.toLowerCase()};
 }
 function actorFor(store,principal,body){
   if(principal==="owner"||(principal===undefined&&body.actor==="owner"))return "owner";
   if(principal==="agent"||principal===undefined)return store.actingForOwner(body.actor,body.onBehalfOf,"manage directed cloud improvements");
   fail("Owner authorization required",403,"E08");
+}
+export function standardDirectedClaimConflict(store,repo,branch,ref){
+  return listDirectedImprovements(store).some(t=>t.state==="claimed"&&sameRepo(t.repo,repo)&&((branch&&[t.lease?.branch,t.target?.branch].includes(branch))||(ref&&t.target?.prRef===ref)));
+}
+export function standardOwnerConflict(store,repo,branch,ref){
+  const canonical=(r)=>String(r||"").toLowerCase().replace(/\/$/,"").replace(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/,"$1#$2");
+  const match=(b,p)=>!!(branch&&b&&branch===b||ref&&p&&canonical(ref)===canonical(p));
+  const epics=new Map(store.listEpics().map(e=>[e.id,e.repo]));
+  if(store.listWorkstreams().some(w=>sameRepo(epics.get(w.epicId),repo)&&match(w.branch,w.prRef)))return true;
+  const launches=store.db.prepare("SELECT epic_id,intent_json FROM remote_launches WHERE state IN ('queued','claimed')").all();
+  return launches.some(l=>{if(!sameRepo(epics.get(l.epic_id),repo))return false;const intent=JSON.parse(l.intent_json||"{}");return match(intent.branch,intent.prRef);});
 }
 function initial(task,tasks){
   return task.dependencies.some(id=>tasks.find(t=>t.id===id)?.state!=="landed")?{...task,state:"blocked",reason:"Waiting for verified dependency merges"}:{...task,state:"queued",reason:null};
@@ -139,12 +158,13 @@ export async function previewDirectedImprovement(store,github,body={}, {principa
       target={kind:"new"};
     }else if(t.target.kind==="existing")target=await pinnedPR(github,settings.repo,t.target);
     else fail("target.kind must be new or existing");
+    if(target.kind==="existing"&&standardOwnerConflict(store,settings.repo,target.branch,target.prRef))fail("PR is already assigned to a workstream",409,"pr_identity");
     after=initial({id:"di_"+randomBytes(12).toString("hex"),repo:settings.repo,title:text(t.title,"title",120),brief:text(t.brief,"brief",4000,20),
       scopeGlobs:normalizeGlobs(t.scopeGlobs),acceptance:strings(t.acceptance,"acceptance",20,500),priority:priority(t.priority),dependencies:dependencies(t.dependencies),target,authorizedBy:actor,authorizedAt:iso(nowMs)},tasks);
     if(target.kind==="new")after.target.branchTemplate="seos-improve/directed-"+after.id.slice(3);
   }else{
     before=getDirectedImprovement(store,op.taskId);if(!before)fail("Queue item not found",404);
-    if(!PENDING.has(before.state))fail("Only pending items can be edited, paused, resumed or cancelled",409,"not_pending");
+    if(!PENDING.has(before.state))fail("Only pending items can be edited, repinned, paused, resumed or cancelled",409,"not_pending");
     after={...before};
     if(op.action==="update"){
       exact(op.task,["title","brief","scopeGlobs","acceptance","priority","dependencies"],"update");
@@ -157,14 +177,22 @@ export async function previewDirectedImprovement(store,github,body={}, {principa
       if("priority" in c)after.priority=priority(c.priority);
       if("dependencies" in c)after.dependencies=dependencies(c.dependencies);
       if(before.state!=="paused")after=initial(after,tasks);
+    }else if(op.action==="repin"){
+      if(before.target.kind!=="existing")fail("Repin is only for existing draft PRs",409);
+      exact(op.task,["headSha"],"repin");
+      if(!SHA.test(op.task.headSha||""))fail("Repin requires the expected exact new commit SHA");
+      after.target=await pinnedPR(github,before.repo,{prRef:before.target.prRef,branch:before.target.branch,headSha:op.task.headSha});
+      if(after.target.headSha===before.target.headSha)fail("PR head is unchanged");
+      after=before.state==="paused"?after:initial(after,tasks);
     }else{
-      if(op.task!==undefined)fail("Only create/update take task data");
+      if(op.task!==undefined)fail("Only create/update/repin take task data");
       if(op.action==="pause"&&before.state!=="paused")after={...after,state:"paused",reason};
       else if(op.action==="resume"&&before.state==="paused")after=initial(after,tasks);
       else if(op.action==="cancel")after={...after,state:"cancelled",reason};
       else fail("Action/state mismatch",409,"invalid_action");
     }
   }
+  if(after.target.kind==="existing"&&standardOwnerConflict(store,after.repo,after.target.branch,after.target.prRef)&&!["pause","cancel"].includes(op.action))fail("PR is assigned to a standard workstream",409,"pr_identity");
   graph(tasks,after);duplicate(tasks,after);
   const token=randomBytes(24).toString("hex");
   tx(store,()=>{
@@ -185,6 +213,7 @@ export async function confirmDirectedImprovement(store,github,body={}, {principa
   return tx(store,()=>{
     const fresh=read();if(!valid(fresh))fail("Preview changed or expired; preview again",409,"stale_preview");
     if(actorFor(store,principal,body)!==actor)fail("Approval changed",403,"E08");
+    if(op.after.target.kind==="existing"&&standardOwnerConflict(store,op.after.repo,op.after.target.branch,op.after.target.prRef)&&!["pause","cancel"].includes(op.action))fail("PR is assigned to a standard workstream",409,"pr_identity");
     const tasks=listDirectedImprovements(store);graph(tasks,op.after);duplicate(tasks,op.after);
     const after=save(store,op.before,op.after,{actor,action:op.action,reason:op.reason,nowMs:clock()});
     store.db.prepare("DELETE FROM directed_improvement_previews WHERE token_hash=?").run(tokenHash);
@@ -235,7 +264,7 @@ export async function prepareDirectedClaim(store,github,{repos=[],prefix="",env=
     let branch,startHead,why=null;
     if(t.target.kind==="existing"){
       branch=t.target.branch;startHead=t.target.headSha;if(prefix&&!branch.startsWith(prefix))continue;
-      try{await pinnedPR(github,t.repo,t.target);}catch{why="Existing draft PR or pinned head is not verified";}
+      try{await pinnedPR(github,t.repo,t.target,{requireMergeable:true});}catch(err){why=err.code==="pr_conflict"?"Existing draft conflicts or mergeability is unknown; owner must reconcile and preview/confirm repin after dependencies merge":"Existing draft PR or pinned head is not verified; owner must inspect and preview/confirm repin after reconciling dependencies";}
     }else{
       branch=prefix?prefix+t.target.branchTemplate.replace(/\//g,"-"):t.target.branchTemplate;
       if(!safeBranch(branch))continue;
@@ -244,6 +273,7 @@ export async function prepareDirectedClaim(store,github,{repos=[],prefix="",env=
       if(!base?.ok||base.exists!==true||!SHA.test(base.sha||"")||!proposed?.ok||proposed.exists!==false)why="Main or the generated unoccupied branch could not be verified";
       else startHead=base.sha.toLowerCase();
     }
+    if(!why&&standardOwnerConflict(store,t.repo,branch,t.target.prRef))why="Branch or PR is assigned to a standard workstream; owner must resolve ownership";
     if(digest(store,env)!==stable)return{stale:true};
     if(why){
       if(!blocked(store,t,why,clock()))return{stale:true};
@@ -257,7 +287,7 @@ export async function prepareDirectedClaim(store,github,{repos=[],prefix="",env=
 export function claimPreparedDirected(store,proof,lease,{env=process.env,nowMs=Date.now()}={}){
   if(!proof||proof.stale||proof.observedAt>nowMs||nowMs-proof.observedAt>PROOF_MS||proof.digest!==digest(store,env))return null;
   const t=getDirectedImprovement(store,proof.taskId);
-  if(!t||t.version!==proof.version||!["queued","blocked"].includes(t.state)||t.dependencies.some(id=>getDirectedImprovement(store,id)?.state!=="landed")||!sameRepo(t.repo,directedImprovementSettings(env).repo))return null;
+  if(!t||standardOwnerConflict(store,t.repo,proof.branch,t.target.prRef)||t.version!==proof.version||!["queued","blocked"].includes(t.state)||t.dependencies.some(id=>getDirectedImprovement(store,id)?.state!=="landed")||!sameRepo(t.repo,directedImprovementSettings(env).repo))return null;
   const expected=t.target.kind==="existing"?t.target.branch:proof.prefix?proof.prefix+t.target.branchTemplate.replace(/\//g,"-"):t.target.branchTemplate;
   if(proof.branch!==expected||!safeBranch(proof.branch)||!SHA.test(proof.startHead)||(t.target.kind==="existing"&&proof.startHead!==t.target.headSha))return null;
   return save(store,t,{...t,state:"claimed",reason:null,lease:{...lease,branch:proof.branch,startHead:proof.startHead}},{actor:lease.workerId,action:"claimed",reason:"Verified eligible directed cloud improvement",nowMs});
@@ -302,7 +332,7 @@ export async function verifyDirectedDelta(github,task,cur,headSha){
   const remote=await github.getBranchState?.(task.repo,cur.branch).catch(()=>null);
   if(!remote?.ok||remote.exists!==true||remote.sha?.toLowerCase()!==headSha)fail("Remote branch/head not verified",409,"head_mismatch");
   const cmp=await github.compareImprovementCommits?.(task.repo,cur.startHead,headSha).catch(()=>null);
-  if(!cmp?.ok||cmp.status!=="ahead"||cmp.behindBy!==0||!(cmp.aheadBy>0)||cmp.mergeBaseSha!==cur.startHead||!Array.isArray(cmp.files)||!cmp.files.length||cmp.files.length>=300)fail("Complete descendant comparison could not be verified",409,"delta_unverified");
+  if(!cmp?.ok||cmp.status!=="ahead"||cmp.behindBy!==0||cmp.aheadBy!==1||cmp.commitSha!==headSha||!Array.isArray(cmp.parents)||cmp.parents.length!==1||cmp.parents[0]!==cur.startHead||cmp.mergeBaseSha!==cur.startHead||!Array.isArray(cmp.files)||!cmp.files.length||cmp.files.length>=300)fail("Exactly one ordinary descendant commit and complete comparison must be verified",409,"delta_unverified");
   for(const file of cmp.files){
     const paths=[file.path];
     if(["renamed","copied"].includes(file.status)){if(!file.previousPath)fail("Renamed/copied file lacks original path",409,"delta_unverified");paths.push(file.previousPath);}
@@ -312,6 +342,6 @@ export async function verifyDirectedDelta(github,task,cur,headSha){
 }
 export async function verifyDirectedPR(github,task,cur,reference,headSha){
   const ref=normalizePrRef(reference,task.repo),pr=await github.getPullRequestState(ref.prRef).catch(()=>null);
-  if(!exactPR(pr,task.repo,ref.prRef,{branch:cur.branch,headSha}))fail("Assigned open draft PR/head could not be verified",409,"pr_identity");
+  if(/seos:workstream:/i.test(String(pr?.body||""))||!exactPR(pr,task.repo,ref.prRef,{branch:cur.branch,headSha}))fail("Assigned open draft PR/head could not be verified",409,"pr_identity");
   return ref;
 }

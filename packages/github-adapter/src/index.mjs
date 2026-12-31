@@ -678,8 +678,9 @@ export function createLiveGithubAdapter({
     async compareImprovementCommits(repo,base,head) {
       if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!(/^[a-f0-9]{40}$/i.test(base)&&/^[a-f0-9]{40}$/i.test(head)))return {ok:false};
       const {ok,json}=await rest("/repos/"+repo+"/compare/"+base+"..."+head);
-      if(!ok||!Array.isArray(json.files)||json.files.length>=300)return {ok:false};
+      if(!ok||!Array.isArray(json.files)||json.files.length>=300||json.total_commits!==1||!Array.isArray(json.commits)||json.commits.length!==1)return {ok:false};
       return {ok:true,status:json.status,aheadBy:json.ahead_by,behindBy:json.behind_by,mergeBaseSha:json.merge_base_commit?.sha||null,
+        commitSha:json.commits[0].sha,parents:json.commits[0].parents?.map(p=>p.sha),
         files:json.files.map(f=>({path:f.filename,status:f.status,previousPath:f.previous_filename||null}))};
     },
     /** PR whose body carries the `seos:workstream:<id>` marker (opened outside the worker). */
@@ -691,7 +692,8 @@ export function createLiveGithubAdapter({
       const hit = (json.items || []).find((i) => i.pull_request && i.state === "open") || (json.items || [])[0];
       if (!hit) return { ok: true, pr: null };
       const pr = await this.getPullRequestState(hit.pull_request?.html_url || hit.html_url);
-      return pr.ok ? { ok: true, pr: { url: pr.url || hit.html_url, head: pr.head, state: pr.state, merged: pr.merged } } : pr;
+      if(pr.ok&&(/seos:improvement:/i.test(pr.body||"")||/(?:^|[/-])directed-[a-f0-9]{24}(?:$|[/-])/i.test(pr.head||"")))return {ok:true,pr:null};
+      return pr.ok ? { ok: true, pr: { url: pr.url || hit.html_url, head: pr.head, body:pr.body, state: pr.state, merged: pr.merged } } : pr;
     },
     async listProjectItems() {
       const meta = await loadProject();
