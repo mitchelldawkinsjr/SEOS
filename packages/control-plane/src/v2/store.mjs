@@ -1,3 +1,4 @@
+import { improvementMarker,isDirectedPR,standardDirectedClaimConflict } from "./directed-improvement.mjs";
 import { copyFileSync } from "node:fs";
 import {
   EpicState,
@@ -2256,6 +2257,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           payload?.workstreamId ||
           payload?.seos?.workstreamId ||
           payload?.pull_request?.body?.match?.(/seos:workstream:([^\s]+)/)?.[1];
+        const pull=payload?.pull_request;
+        if(merged&&wsId&&(improvementMarker(pull?.body,pull?.head?.ref)||isDirectedPR({db,orgId},pull?.html_url,pull?.head?.ref,pull?.head?.repo?.full_name||payload?.repository?.full_name)))return {duplicate:false,deliveryId,source,event,action:"improvement_pr_ignored",result:null};
         if (merged && wsId) {
           // Human reconcile path — nested transaction not available; inline merge unlock
           const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(wsId);
@@ -3954,6 +3957,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           .filter((r) => {
             const intent = parseJson(r.intent_json, {});
             if (!repoMatches(intent?.repo, repos)) return false;
+            if(standardDirectedClaimConflict({db,orgId},intent.repo,r.ws_branch||intent.branch,r.ws_pr_ref||intent.prRef))return false;
             // A stream a cloud agent just unstuck is held for that agent for a few minutes.
             if (r.rescue_holder && r.rescue_holder !== workerId) return false;
             const info = {

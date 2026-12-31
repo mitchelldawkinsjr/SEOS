@@ -10,6 +10,9 @@ export function createMockGithubAdapter() {
   const projectItems = new Map();
   let projectItemSeq = 0;
   const pullRequests = new Map();
+  const branchStates = new Map();
+  const comparisons = new Map();
+  let draftNumber = 2000;
   const markerPullRequests = new Map();
   const issues = new Map();
   const statusWrites = [];
@@ -105,6 +108,14 @@ export function createMockGithubAdapter() {
     async getPullRequestState(prRef) {
       return { ok: true, state: "open", merged: false, ...(pullRequests.get(prRef) || {}) };
     },
+    async getBranchState(repo, branch) {
+      return branchStates.get(repo + "|" + branch) || { ok: true, exists: false };
+    },
+    setBranchState(repo, branch, state) { branchStates.set(repo + "|" + branch, state); },
+    async compareImprovementCommits(repo, base, head) {
+      return comparisons.get(repo+"|"+base+"|"+head) || { ok: false };
+    },
+    setImprovementComparison(repo, base, head, comparison) { comparisons.set(repo+"|"+base+"|"+head, comparison); },
     async findWorkstreamPullRequest({ workstreamId } = {}) {
       return { ok: true, pr: markerPullRequests.get(workstreamId) || null };
     },
@@ -189,7 +200,10 @@ export function createMockGithubAdapter() {
       if (!repoFullName || !head) {
         return { ok: false, code: "missing_args", message: "repoFullName and head required" };
       }
-      const n = comments.length + 2000;
+      const n = draftNumber++;
+      const url = "https://github.com/"+repoFullName+"/pull/"+n;
+      const branchState=branchStates.get(repoFullName+"|"+head);
+      if(branchState?.exists) pullRequests.set(url,{ok:true,state:"open",merged:false,draft:true,head,headSha:branchState.sha,headRepo:repoFullName,baseRepo:repoFullName,base,url,body});
       return {
         ok: true,
         pull: {
@@ -641,6 +655,10 @@ export function createLiveGithubAdapter({
         ok: true,
         state: json.state,
         merged: Boolean(json.merged_at || json.merged),
+        draft: json.draft === true,
+        headRepo: json.head?.repo?.full_name || null,
+        baseRepo: json.base?.repo?.full_name || null,
+        mergeSha: json.merge_commit_sha || null,
         url: json.html_url || null,
         head: json.head?.ref || null,
         headSha: json.head?.sha || null,
@@ -648,6 +666,22 @@ export function createLiveGithubAdapter({
         base: json.base?.ref || null,
         mergeable: typeof json.mergeable === "boolean" ? json.mergeable : null, // null = GitHub still computing
       };
+    },
+    /** Exact branch tip, using the repository-scoped GitHub REST endpoint. */
+    async getBranchState(repo,branch) {
+      if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||typeof branch!=="string"||!branch)return {ok:false};
+      const {ok,status,json}=await rest("/repos/"+repo+"/branches/"+encodeURIComponent(branch));
+      if(!ok)return status===404?{ok:true,exists:false}:{ok:false};
+      return {ok:true,exists:true,sha:json.commit?.sha||null};
+    },
+    /** A complete (under GitHub's 300-file cap) descendant comparison; no inferred paths. */
+    async compareImprovementCommits(repo,base,head) {
+      if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!(/^[a-f0-9]{40}$/i.test(base)&&/^[a-f0-9]{40}$/i.test(head)))return {ok:false};
+      const {ok,json}=await rest("/repos/"+repo+"/compare/"+base+"..."+head);
+      if(!ok||!Array.isArray(json.files)||json.files.length>=300||json.total_commits!==1||!Array.isArray(json.commits)||json.commits.length!==1)return {ok:false};
+      return {ok:true,status:json.status,aheadBy:json.ahead_by,behindBy:json.behind_by,mergeBaseSha:json.merge_base_commit?.sha||null,
+        commitSha:json.commits[0].sha,parents:json.commits[0].parents?.map(p=>p.sha),
+        files:json.files.map(f=>({path:f.filename,status:f.status,previousPath:f.previous_filename||null}))};
     },
     /** PR whose body carries the `seos:workstream:<id>` marker (opened outside the worker). */
     async findWorkstreamPullRequest({ repo, workstreamId } = {}) {
@@ -658,7 +692,8 @@ export function createLiveGithubAdapter({
       const hit = (json.items || []).find((i) => i.pull_request && i.state === "open") || (json.items || [])[0];
       if (!hit) return { ok: true, pr: null };
       const pr = await this.getPullRequestState(hit.pull_request?.html_url || hit.html_url);
-      return pr.ok ? { ok: true, pr: { url: pr.url || hit.html_url, head: pr.head, state: pr.state, merged: pr.merged } } : pr;
+      if(pr.ok&&(/seos:improvement:/i.test(pr.body||"")||/(?:^|[/-])directed-[a-f0-9]{24}(?:$|[/-])/i.test(pr.head||"")))return {ok:true,pr:null};
+      return pr.ok ? { ok: true, pr: { url: pr.url || hit.html_url, head: pr.head, body:pr.body, state: pr.state, merged: pr.merged } } : pr;
     },
     async listProjectItems() {
       const meta = await loadProject();

@@ -1,3 +1,4 @@
+import { improvementMarker,isDirectedPR } from "./directed-improvement.mjs";
 import { approvedMergeHead, mergePrNumber } from "./merge-guard.mjs";
 /**
  * GitHub Project board projection: moves each workstream's child issue (and the
@@ -68,7 +69,7 @@ export function createBoardSync({
       errors.push({ ref: ws.key, label: ws.key, code: r?.code || "pr_search_failed", message: r?.message || null });
       return;
     }
-    if (!r.pr?.url) {
+    if (!r.pr?.url || improvementMarker(r.pr.body,r.pr.head) || isDirectedPR(store,r.pr.url,r.pr.head,repo)) {
       searched.set(ws.id, Date.now());
       return;
     }

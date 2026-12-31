@@ -19,8 +19,8 @@
  * 2. a parked stream it may unstick (rescueParkedForCloud), when SEOS_V2_CLOUD_STEWARD_ACTOR
  *    names a configured steward and a scheduler slot is free; the fix launch then waits for this
  *    worker for a few minutes, and the worker rescues nothing else until it has claimed it;
- * 3. one SEOS improvement task (cloud-improvement.mjs), when the owner turned them on and the
- *    worker can push to the SEOS repository: at most one at a time and one a day by default;
+ * 3. an eligible owner-directed improvement before a spontaneous evidence-selected improvement,
+ *    sharing the opted-in repository, cadence and one global active improvement lease;
  * 4. only then, new work.
  * Whatever it finishes, it can suggest one change to SEOS (a rule or a repository check); the
  * suggestion waits in Learning for the owner's decision like the analyst's proposals.
@@ -35,6 +35,7 @@ import {
   heartbeatCloudImprovement,
   isImprovementId,
 } from "./cloud-improvement.mjs";
+import { prepareDirectedClaim } from "./directed-improvement.mjs";
 
 // chatgpt: ChatGPT's agent; codex: Codex cloud tasks. Kept apart so model performance can tell them apart.
 export const CLOUD_AGENTS = ["claude-code", "codex", "chatgpt", "cursor", "other"];
@@ -207,7 +208,7 @@ function launchView(launch, branch) {
 }
 
 /** Register (or refresh) a cloud worker and hand it the oldest launch it can take. */
-export function claimCloudLaunch(store, body = {}) {
+export function claimCloudLaunch(store, body = {}, { directedProof = null } = {}) {
   const workerId = body.workerId ? requireCloudWorker(body.workerId) : cloudWorkerId(body.agent, body.session);
   const repos = normalizeRepos(body.repos);
   const prefix = normalizePrefix(body.branchPrefix);
@@ -232,7 +233,7 @@ export function claimCloudLaunch(store, body = {}) {
   });
   // A worker holding the improvement task gets it back, like a held launch.
   const heldImprovement = currentImprovement(store);
-  if (heldImprovement?.workerId === workerId) return improvementAnswer(store, workerId, repos, prefix);
+  if (heldImprovement?.workerId === workerId) return improvementAnswer(store, workerId, repos, prefix, directedProof);
   const canTake = (intent, ws) => !isReviewer(intent) && cloudBranch(intent, ws, prefix) !== null;
   // Fix work first; then try to unstick a parked stream; new work only when neither applies.
   let launch = store.claimRemoteLaunch(workerId, {
@@ -262,7 +263,7 @@ export function claimCloudLaunch(store, body = {}) {
       };
     }
     // Nothing to fix: improve SEOS itself before starting new work, when that is turned on.
-    const improvement = improvementAnswer(store, workerId, repos, prefix);
+    const improvement = improvementAnswer(store, workerId, repos, prefix, directedProof);
     if (improvement) return improvement;
     launch = store.claimRemoteLaunch(workerId, { repos, accept: canTake, rank: cloudPriority });
   }
@@ -295,18 +296,31 @@ export function claimCloudLaunch(store, body = {}) {
   };
 }
 
-function improvementAnswer(store, workerId, repos, prefix) {
-  const got = claimCloudImprovement(store, { workerId, repos, prefix });
+function improvementAnswer(store, workerId, repos, prefix, directedProof) {
+  const got = claimCloudImprovement(store, { workerId, repos, prefix, directedProof });
   if (!got) return null;
+  if (got.retry) return { workerId, launch: null, retryAfterSeconds: 20, note: "Directed queue or lease changed during verification; claim again. No improvement grant consumed." };
   const timings = cloudTimings();
   const { task } = got;
   return {
     workerId,
-    launch: { id: task.id, kind: "improvement", repo: task.repo, baseBranch: task.baseBranch, branch: task.branch, role: "implementer" },
+    launch: { id: task.id, kind: "improvement", repo: task.repo, baseBranch: task.baseBranch, branch: task.branch, role: "implementer",
+      ...(task.directedTaskId ? { directedTaskId: task.directedTaskId, title: task.title, scopeGlobs: task.scopeGlobs, startHead: task.startHead, prRef: task.prRef } : {}) },
     brief: got.brief,
     heartbeatEverySeconds: Math.max(60, timings.silenceSeconds - 300),
     maxRunSeconds: timings.hardMaxSeconds,
   };
+}
+
+/** HTTP/native claim path: remote proof is read here, never accepted from a worker's request body.
+ * The ordinary synchronous claim still takes fix/rescue work first; the proof just enables an
+ * explicitly directed improvement if that slot is reached. */
+export async function claimCloudLaunchWithDirectedQueue(store,github,body={}) {
+  const workerId=body.workerId?requireCloudWorker(body.workerId):cloudWorkerId(body.agent,body.session);
+  const repos=normalizeRepos(body.repos),prefix=normalizePrefix(body.branchPrefix);
+  checkAgentMatchesSignIn(agentOf(workerId),body.via?String(body.via).toLowerCase().slice(0,100):null);
+  const directedProof=currentImprovement(store)?null:await prepareDirectedClaim(store,github,{repos,prefix});
+  return claimCloudLaunch(store,body,{directedProof});
 }
 
 /** The steward identity cloud rescues use; empty (the default) turns rescues off. */

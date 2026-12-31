@@ -112,7 +112,7 @@ test("oauth: full sign-in, token works on /mcp, refresh rotates, static token st
     assert.equal(t1.token_type, "Bearer");
 
     const tools = await (await mcp(base, t1.access_token)).json();
-    assert.equal(tools.result.tools.length, 6);
+    assert.equal(tools.result.tools.length, 7);
     // The token knows which app signed in, so steering actions can name it.
     assert.deepEqual(oauth.callerOf(t1.access_token), { via: "claude.ai", name: "Claude" });
     assert.equal(oauth.callerOf(OWNER), null);

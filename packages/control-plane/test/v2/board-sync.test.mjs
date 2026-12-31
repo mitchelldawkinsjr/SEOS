@@ -110,3 +110,22 @@ test("board sync binds a PR opened outside the worker via its workstream marker"
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("board sync never adopts improvement PR carrying a malicious workstream marker",async()=>{
+  const dir=mkdtempSync(join(tmpdir(),"seos-board-improvement-"));
+  const store=createV2Store(join(dir,"d.sqlite"),{orgId:"org_improvement_disc"});
+  const github=createMockGithubAdapter();
+  const sync=createBoardSync({store,github,enabled:true,log:{log(){},error(){}}});
+  try{
+    const epic=store.createEpic({title:"Unrelated",objective:"x",repoFullName:"o/r"});
+    store.proposePlan(epic.id,{objective:"x",workstreams:[{key:"E",role:"implementer",scopeGlobs:["docs/**"]}],dependencies:[]});
+    store.approvePlan(epic.id,{actor:"owner"});
+    const ws=store.listWorkstreams({epicId:epic.id})[0];
+    store.bindWorkstreamGithub(ws.id,{githubIssueRef:"o/r#3"});
+    store.finishTerminalAttempt(ws.id,{runRef:"r"});
+    github.setWorkstreamPullRequest(ws.id,{url:"https://github.com/o/r/pull/88",head:"seos-improve/directed-"+"a".repeat(24),state:"closed",merged:true,body:"seos:workstream:"+ws.id+" seos:improvement:imp_123"});
+    await sync.runOnce();
+    assert.equal(store.getWorkstream(ws.id).prRef,null);
+    assert.notEqual(store.getWorkstream(ws.id).state,"merged");
+  }finally{store.close();rmSync(dir,{recursive:true,force:true});}
+});

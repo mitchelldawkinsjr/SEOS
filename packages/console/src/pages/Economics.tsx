@@ -3,6 +3,7 @@ import { ModelMatrixEditor } from "../components/ModelMatrixEditor";
 import type { Budget, UsageSlice } from "../api/types";
 import { DataState } from "../components/DataState";
 import { EngineeringIntelligence } from "../components/EngineeringIntelligence";
+import { DirectedImprovementQueue } from "../components/DirectedImprovementQueue";
 import { MoneyCell } from "../components/MoneyCell";
 import { useResource } from "../hooks/useResource";
 import { describeRuntimePosture, formatTokens, formatWhen } from "../lib/format";
@@ -106,6 +107,8 @@ export function EconomicsPage() {
           </dd>
         </div>
       </dl>
+
+      <DirectedImprovementQueue />
 
       <EngineeringIntelligence />
 

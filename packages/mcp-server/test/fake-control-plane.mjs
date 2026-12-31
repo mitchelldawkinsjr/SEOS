@@ -116,6 +116,9 @@ export async function startFakeControlPlane({ token = "cp-test-token", stewards 
     }
     if (req.method === "GET" && p === "/v1/needs-you") return send(200, { items: data.needsYou, count: data.needsYou.length });
     if (req.method === "GET" && p === "/v1/settings") return send(200, { settings: data.settings });
+    if(req.method==="GET"&&p==="/v1/cloud-improvements")return send(200,{enabled:true,repo:"fixture/SEOS",everyHours:24,tasks:[]});
+    if(req.method==="POST"&&p==="/v1/cloud-improvements/preview")return send(200,{token:"fixture-directed-token",before:null,after:json.operation.task,reason:json.reason});
+    if(req.method==="POST"&&p==="/v1/cloud-improvements/confirm")return send(200,{done:json.token==="fixture-directed-token"});
     const ms = p.match(/^\/v1\/epics\/([^/]+)\/(milestones|approve)$/);
     if (ms && ms[1] === "epic_1") {
       const m = data.milestones;

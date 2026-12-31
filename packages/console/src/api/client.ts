@@ -402,7 +402,40 @@ export interface SettingRow {
   changedAt?: string;
 }
 
+export interface DirectedImprovementTask {
+  id: string;
+  title: string;
+  repo: string;
+  brief: string;
+  scopeGlobs: string[];
+  acceptance: string[];
+  dependencies: string[];
+  priority: number;
+  state: "queued" | "blocked" | "paused" | "claimed" | "review_ready" | "landed" | "failed" | "cancelled";
+  version: number;
+  target: {kind:"new" | "existing"; prRef?: string; prNumber?: number; branch?: string; branchTemplate?: string; headSha?: string};
+  lease?: {id:string;workerId:string;branch:string;startHead:string;claimedAt:string;heartbeatAt:string} | null;
+  leaseExpired?: boolean;
+  result?: {prRef?: string;headSha?: string;branch?: string} | null;
+  mergedEvidence?: {prRef:string;headSha:string;mergeSha:string;observedAt:string};
+  reconciliationEvidence?: {prRef:string;recordedHeadSha:string;recordedBranch:string;observedHeadSha:string;observedBranch:string;observedState:string;observedMerged:boolean;observedMergeSha?:string|null;observedAt:string};
+  reason?: string | null;
+  authorizedBy: string;
+}
+export interface DirectedImprovementQueue {
+  enabled: boolean; repo: string | null; everyHours: number; tasks: DirectedImprovementTask[];
+}
+export interface DirectedImprovementPreview {
+  preview: true; token: string; actor: string; before: DirectedImprovementTask | null; after: DirectedImprovementTask;
+  reason: string; expiresAt: string;
+}
+
 export const api = {
+  getDirectedImprovements: () => request<DirectedImprovementQueue>("/v1/cloud-improvements"),
+  previewDirectedImprovement: (operation: Record<string,unknown>,reason:string) =>
+    request<DirectedImprovementPreview>("/v1/cloud-improvements/preview",{method:"POST",body:JSON.stringify({operation,reason,actor:"owner"})}),
+  confirmDirectedImprovement: (token:string) =>
+    request<{done:boolean;task:DirectedImprovementTask}>("/v1/cloud-improvements/confirm",{method:"POST",body:JSON.stringify({token,actor:"owner"})}),
   getPlane: () => request<PlaneStatus>("/v1/integrations/plane"),
   testPlane: () =>
     request<{ ok: boolean; github: string; workspace: string; projects: number }>("/v1/integrations/plane/test", { method: "POST", body: "{}" }),

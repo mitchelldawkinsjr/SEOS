@@ -99,3 +99,16 @@ test("outbox publisher handles github.project kind", async () => {
   assert.equal(result.ok, true);
   assert.equal((await gh.listProjectItems()).items.length, 1);
 });
+
+test("directed improvement compare requires actual sole commit evidence and untruncated files",async()=>{
+  const start="a".repeat(40),head="b".repeat(40);
+  const fixture={status:"ahead",ahead_by:1,behind_by:0,total_commits:1,merge_base_commit:{sha:start},commits:[{sha:head,parents:[{sha:start}]}],files:[{filename:"src/new.js",status:"renamed",previous_filename:"src/old.js"}]};
+  let body=fixture;
+  const github=createLiveGithubAdapter({token:"fixture",fetchImpl:async()=>new Response(JSON.stringify(body),{status:200,headers:{"Content-Type":"application/json"}})});
+  const got=await github.compareImprovementCommits("o/r",start,head);
+  assert.equal(got.commitSha,head);assert.deepEqual(got.parents,[start]);assert.equal(got.files[0].previousPath,"src/old.js");
+  for(const patch of [{total_commits:2},{commits:[]},{files:Array.from({length:300},()=>fixture.files[0])}]){
+    body={...fixture,...patch};
+    assert.equal((await github.compareImprovementCommits("o/r",start,head)).ok,false);
+  }
+});
