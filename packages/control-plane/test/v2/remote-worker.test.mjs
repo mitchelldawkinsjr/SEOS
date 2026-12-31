@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createV2Store } from "../../src/v2/store.mjs";
+import { claimMaxSeconds, createV2Store } from "../../src/v2/store.mjs";
+import { claimLimitMs } from "../../src/v2/worker-board.mjs";
 import { createScheduler } from "@seos/core/scheduler";
 import { createMockAdapter } from "@seos/adapter-mock";
 
@@ -319,6 +320,41 @@ test("launch without launch heartbeats is not reclaimed early (older workers)", 
     const result = store.reclaimStaleRemoteLaunches({ staleWorkerSeconds: 90 });
     assert.equal(result.reclaimed.length, 0);
     assert.equal(store.getRemoteLaunch(launch.id).state, "claimed");
+  } finally {
+    cleanup();
+  }
+});
+
+test("a claim lasts as long as a full run, its checks and a fix run; an unclaimed launch still surfaces after 30 minutes", async () => {
+  const { RUN_LIMIT_MS } = await import("../../../mac-worker/src/run-v2-launch.mjs");
+  assert.equal(RUN_LIMIT_MS, 40 * 60_000);
+  assert.ok(claimMaxSeconds({}) * 1000 >= 2 * RUN_LIMIT_MS + 20 * 60_000);
+  assert.equal(claimMaxSeconds({ SEOS_V2_REMOTE_CLAIM_HARD_MAX_S: "5400" }), 5400);
+  assert.equal(claimLimitMs("mac-1"), claimMaxSeconds() * 1000, "the doctor uses the same limit");
+  const { store, cleanup } = tempStore();
+  try {
+    approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    await scheduler.tick({ holder: "test" });
+    const [queued] = store.listRemoteLaunches({ state: "queued" });
+    const age = (column, minutes) =>
+      store.db.prepare(`UPDATE remote_launches SET ${column} = ? WHERE id = ?`).run(new Date(Date.now() - minutes * 60_000).toISOString(), queued.id);
+    age("created_at", 29);
+    assert.deepEqual(store.reclaimStaleRemoteLaunches().reclaimed, []);
+
+    store.claimRemoteLaunch("mac-1");
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: true });
+    age("claimed_at", 100);
+    store.heartbeatRemoteLaunch(queued.id, "mac-1");
+    assert.deepEqual(store.reclaimStaleRemoteLaunches().reclaimed, [], "a long run that still reports is left alone");
+    age("claimed_at", 121);
+    assert.equal(store.reclaimStaleRemoteLaunches().reclaimed.length, 1);
+
+    await scheduler.tick({ holder: "test" });
+    const [again] = store.listRemoteLaunches({ state: "queued" });
+    store.db.prepare("UPDATE remote_launches SET created_at = ? WHERE id = ?").run(new Date(Date.now() - 31 * 60_000).toISOString(), again.id);
+    assert.equal(store.reclaimStaleRemoteLaunches().reclaimed.length, 1, "nobody claimed it");
   } finally {
     cleanup();
   }

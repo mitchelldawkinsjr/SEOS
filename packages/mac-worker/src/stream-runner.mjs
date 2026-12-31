@@ -14,7 +14,33 @@ function stdinDevNull() {
   }
 }
 
-function enrichExitError(code, signal, timeoutMs, stdout, stderr) {
+const KILL_GRACE_MS = 10_000;
+
+/**
+ * Stop a run at its time limit. `hit` is ours to know: a CLI that handles SIGTERM exits with a code
+ * of its own (OpenCode does), so the exit signal says nothing about why it stopped. A CLI that ignores
+ * SIGTERM is killed, and its pipes closed, or a process it left behind would keep the run open.
+ */
+function runLimit(child, timeoutMs, graceMs) {
+  const limit = { hit: false, clear: () => clearTimeout(timer) };
+  let timer = setTimeout(() => {
+    limit.hit = true;
+    child.kill("SIGTERM");
+    timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, graceMs);
+  }, Math.max(1_000, timeoutMs));
+  return limit;
+}
+
+function limitMessage(timeoutMs) {
+  const s = Math.round(timeoutMs / 1000);
+  return `stopped at the run time limit (${s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`})`;
+}
+
+function enrichExitError(code, signal, stdout, stderr) {
   const stderrTrim = String(stderr || "").trim();
   let fromJson = null;
   try {
@@ -27,9 +53,6 @@ function enrichExitError(code, signal, timeoutMs, stdout, stderr) {
     (fromJson && String(fromJson).slice(0, 1500)) ||
     stderrTrim.slice(0, 1500) ||
     String(stdout || "").trim().slice(-800);
-  if (signal === "SIGTERM") {
-    return detail ? `timed out after ${timeoutMs}ms: ${detail}` : `timed out after ${timeoutMs}ms`;
-  }
   const base = `exited ${code ?? "?"}${signal ? ` (${signal})` : ""}`;
   return detail ? `${base}: ${detail}` : base;
 }
@@ -249,10 +272,11 @@ function attachLineReader(stream, onLine, kind, onToolDone) {
 /**
  * OpenCode adapter runner shape.
  * @param {(ev: { kind: string, text: string }) => void} onLine
- * @param {{ onToolDone?: () => void }} [hooks] called after each finished tool call
+ * @param {{ onToolDone?: () => void, killGraceMs?: number }} [hooks] called after each finished tool call
  */
-export function createOpenCodeStreamingRunner(onLine, { onToolDone } = {}) {
-  return async function streamingRunner({ bin, args, timeoutMs = 120_000, cwd } = {}) {
+export function createOpenCodeStreamingRunner(onLine, { onToolDone, killGraceMs = KILL_GRACE_MS } = {}) {
+  return async function streamingRunner({ bin, args, timeoutMs: ms, cwd } = {}) {
+    const timeoutMs = Number(ms) || 120_000;
     return new Promise((resolve) => {
       const child = spawn(bin, args, {
         cwd: cwd || undefined,
@@ -262,13 +286,7 @@ export function createOpenCodeStreamingRunner(onLine, { onToolDone } = {}) {
       let stdout = "";
       let stderr = "";
       let settled = false;
-      const timer = setTimeout(() => {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          /* ignore */
-        }
-      }, Math.max(1_000, Number(timeoutMs) || 120_000));
+      const limit = runLimit(child, timeoutMs, killGraceMs);
 
       child.stdout.on("data", (c) => {
         stdout += c;
@@ -285,7 +303,7 @@ export function createOpenCodeStreamingRunner(onLine, { onToolDone } = {}) {
       child.on("error", (err) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        limit.clear();
         resolve({
           ok: false,
           error: String(err?.message || err).slice(0, 2000),
@@ -298,15 +316,15 @@ export function createOpenCodeStreamingRunner(onLine, { onToolDone } = {}) {
       child.on("close", (code, signal) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        const timedOut = signal === "SIGTERM" || signal === "SIGKILL";
-        if (code === 0) {
+        limit.clear();
+        const timedOut = limit.hit;
+        if (code === 0 && !timedOut) {
           resolve({ ok: true, stdout, stderr });
           return;
         }
         const stdoutTail = stdout.trim().slice(-1500);
         const base = timedOut
-          ? `opencode timed out after ${timeoutMs}ms`
+          ? `opencode ${limitMessage(timeoutMs)}`
           : stderr.trim() ||
             stdoutTail ||
             `opencode exited ${code ?? "?"}${signal ? ` (${signal})` : ""} with no output`;
@@ -326,9 +344,9 @@ export function createOpenCodeStreamingRunner(onLine, { onToolDone } = {}) {
 /**
  * Claude / Codex execFile-compatible runner with line tee.
  * @param {(ev: { kind: string, text: string }) => void} onLine
- * @param {{ onToolDone?: () => void }} [hooks] called after each finished tool call
+ * @param {{ onToolDone?: () => void, killGraceMs?: number }} [hooks] called after each finished tool call
  */
-export function createExecFileStreamingRunner(onLine, { onToolDone } = {}) {
+export function createExecFileStreamingRunner(onLine, { onToolDone, killGraceMs = KILL_GRACE_MS } = {}) {
   return function streamingExecFile(bin, args, opts = {}) {
     return new Promise((resolve, reject) => {
       const child = spawn(bin, args, {
@@ -340,13 +358,7 @@ export function createExecFileStreamingRunner(onLine, { onToolDone } = {}) {
       let stderr = "";
       let settled = false;
       const timeoutMs = Number(opts.timeout) || 180_000;
-      const timer = setTimeout(() => {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          /* ignore */
-        }
-      }, Math.max(1_000, timeoutMs));
+      const limit = runLimit(child, timeoutMs, killGraceMs);
 
       child.stdout.on("data", (c) => {
         stdout += c;
@@ -360,21 +372,22 @@ export function createExecFileStreamingRunner(onLine, { onToolDone } = {}) {
       child.on("error", (err) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        limit.clear();
         reject(err);
       });
 
       child.on("close", (code, signal) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        if (code === 0) {
+        limit.clear();
+        if (code === 0 && !limit.hit) {
           resolve({ stdout, stderr });
           return;
         }
-        const err = new Error(enrichExitError(code, signal, timeoutMs, stdout, stderr));
+        const err = new Error(limit.hit ? limitMessage(timeoutMs) : enrichExitError(code, signal, stdout, stderr));
         err.code = code;
-        err.killed = signal === "SIGTERM";
+        err.timedOut = limit.hit;
+        err.killed = limit.hit || signal === "SIGTERM";
         err.signal = signal;
         err.stdout = stdout;
         err.stderr = stderr;
