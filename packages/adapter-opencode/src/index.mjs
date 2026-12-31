@@ -237,6 +237,16 @@ export function createOpenCodeAdapter({
       }
 
       const usage = extractUsage(result.stdout);
+      // -s is only a requested ID. The CLI must report that same session in its
+      // JSON event stream before a format-only continuation can be trusted.
+      const observedSessions = new Set();
+      for (const line of String(result.stdout || "").split("\n")) {
+        try {
+          const event = JSON.parse(line);
+          if (typeof event.sessionID === "string" && event.sessionID) observedSessions.add(event.sessionID);
+        } catch { /* non-JSON progress */ }
+      }
+      const reviewResumeVerified = observedSessions.size === 1 && observedSessions.has(sessionId);
       const runRef = `run_${randomUUID()}`;
       const record = {
         runRef,
@@ -254,6 +264,7 @@ export function createOpenCodeAdapter({
         ok: true,
         runRef,
         sessionRef: sessionId,
+        reviewResumeVerified,
         state: "terminal",
         model,
         modelResolve: resolved,

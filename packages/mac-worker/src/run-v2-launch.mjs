@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, join, resolve } from "node:path";
 import { runVerification, verificationFixPrompt } from "./verify.mjs";
 import { publishProof } from "./proof.mjs";
@@ -410,9 +411,14 @@ export async function matchingHeadCi(prRef, headSha, { cwd, env = process.env, g
  * schema_version 1 (P3 structured review) is validated against the PR head and the stream's
  * acceptance criteria; an invalid structured result is never an approval.
  */
-export function readReviewVerdict(worktree, { headSha = null, criteria = [] } = {}) {
+export function readReviewVerdict(worktree, { headSha = null, criteria = [], requireStructured = false } = {}) {
   try {
-    const raw = JSON.parse(readFileSync(join(worktree, ".seos", "review.json"), "utf8"));
+    const text = readFileSync(join(worktree, ".seos", "review.json"), "utf8");
+    const raw = JSON.parse(text);
+    if (requireStructured && (raw?.schema_version !== 1 || raw.reviewed_commit !== headSha ||
+      !["approve", "changes_requested"].includes(raw.verdict) || !singleVerdictKey(text) || !uniqueObjectKeys(text) ||
+      !Array.isArray(raw.criteria) || !Array.isArray(raw.findings) ||
+      raw.findings.some((f) => typeof f?.blocking !== "boolean"))) return null;
     if (raw?.schema_version === 1) return structuredVerdict(raw, { headSha, criteria });
     const verdict = String(raw?.verdict || "").toLowerCase().replace(/[\s-]+/g, "_");
     if (!["approve", "request_changes"].includes(verdict)) return null;
@@ -521,10 +527,131 @@ function structuredVerdict(input, { headSha, criteria }) {
   };
 }
 
+/** Duplicate verdict keys (including escaped spellings) are ambiguous, even if JSON.parse accepts them. */
+function singleVerdictKey(text) {
+  return [...text.matchAll(/"(?:[^"\\]|\\.)*"/gs)].filter((m) =>
+    /^\s*:/.test(text.slice(m.index + m[0].length)) && JSON.parse(m[0]) === "verdict"
+  ).length === 1;
+}
+
+/** JSON.parse accepts duplicate keys; require unambiguous evidence at every object depth. */
+function uniqueObjectKeys(text) {
+  const stack = [];
+  // The JSON was already parsed, so its structure is balanced. Ignore structural characters
+  // within strings and decode escaped member names before checking their containing object.
+  for (const match of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\]]/gs)) {
+    const token = match[0];
+    if (token === "{") stack.push(new Set());
+    else if (token === "[") stack.push(null);
+    else if (token === "}" || token === "]") stack.pop();
+    else if (/^\s*:/.test(text.slice(match.index + token.length))) {
+      const key = JSON.parse(token);
+      const keys = stack.at(-1);
+      if (!keys || keys.has(key)) return false;
+      keys.add(key);
+    }
+  }
+  return true;
+}
+
+/** Only an unambiguous, parsed top-level verdict can authorize a corrected approval. */
+function writtenReview(worktree) {
+  try {
+    const text = readFileSync(join(worktree, ".seos", "review.json"), "utf8");
+    const raw = JSON.parse(text);
+    return singleVerdictKey(text) && uniqueObjectKeys(text) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+// The only currently supported cosmetic repair for an approval is a malformed check hint.
+// All other evidence must already be valid and must survive correction unchanged.
+const COSMETIC_REVIEW_ERROR = /^(F-\d{3,}): check_hint needs kind \(/;
+
+function reviewEvidence(raw, malformedHintIds) {
+  return {
+    ...raw,
+    findings: raw.findings.map((finding) => {
+      if (!malformedHintIds.has(finding.id)) return finding;
+      const { check_hint, ...evidence } = finding;
+      return evidence;
+    }),
+  };
+}
+
+function repairableApprovalEvidence(raw, { invalid, headSha, criteria }) {
+  if (!raw || raw.schema_version !== 1 || raw.verdict !== "approve" ||
+      !/^[0-9a-f]{40}$/i.test(headSha || "") || raw.reviewed_commit !== headSha ||
+      raw.coverage_complete !== true || !Array.isArray(raw.criteria) ||
+      !Array.isArray(raw.findings) || !invalid?.length ||
+      !invalid.every((error) => COSMETIC_REVIEW_ERROR.test(error))) return null;
+  // Do not normalize malformed approval evidence: no duplicate or failed criterion, no inferred
+  // blocker status, no invented evidence. The structured validator verifies required criteria,
+  // finding IDs/status/severity and blocking proof after cosmetic hints alone are removed.
+  if (raw.criteria.some((c) => !c || typeof c.id !== "string" || c.status !== "passed") ||
+      new Set(raw.criteria.map((c) => c.id)).size !== raw.criteria.length ||
+      raw.findings.some((f) => !f || typeof f.id !== "string" || typeof f.blocking !== "boolean")) return null;
+  // Only the specific hints reported malformed may change; all valid hints and absent hints
+  // are part of the original evidence. Use the raw result rather than normalized findings.
+  const malformedHintIds = new Set(invalid.map((error) => error.match(COSMETIC_REVIEW_ERROR)[1]));
+  const evidence = reviewEvidence(raw, malformedHintIds);
+  return validateReviewResult(evidence, { headSha, criteria }).length ? null : { evidence, malformedHintIds };
+}
+
+// Not spelling mistakes: the review itself does not support an approval, or covers another commit.
+const REVIEW_SUBSTANCE = /^approve (requires|with)\b|is not the PR head/;
+
+/**
+ * The reviewer finished but its verdict file is missing or malformed: ask the same session, once, to
+ * correct the file, instead of paying for a whole new review. Only the format may be repaired. An
+ * approval its own criteria or commit do not support is left for a fresh review, and a review that
+ * was written as a rejection never comes back as an approval.
+ * Returns { verdict, usage }; verdict is null when the review still cannot be used.
+ */
+async function repairReview({ adapter, intent, started, invalid, read, headSha, criteria, correlationId, onLog }) {
+  // An adapter must explicitly attest to provider-reported session identity and
+  // support continuation. A non-null run ID (or requested session ID) is not proof.
+  if (!started.sessionRef || started.reviewResumeVerified !== true ||
+      invalid?.some((e) => REVIEW_SUBSTANCE.test(e))) return { verdict: null, usage: null };
+  const before = writtenReview(intent.cwd);
+  const repair = repairableApprovalEvidence(before, { invalid, headSha, criteria });
+  if (before?.verdict === "approve" && !repair) return { verdict: null, usage: null };
+  onLog?.({ kind: "status", text: "review file invalid · asking the reviewer to correct it" });
+  const prompt = [
+    invalid
+      ? `Your review is done, but .seos/review.json does not match the required structure:\n${invalid.slice(0, 20).map((e) => `- ${e}`).join("\n")}`
+      : "Your review is done, but .seos/review.json is missing, is not valid JSON, or has no valid verdict.",
+    `Write the file again with schema_version 1 and reviewed_commit ${headSha} (the full commit SHA), using the exact structure from your instructions. Correct only the format: keep your verdict, findings, severities and criterion results as you found them, and do not mark anything passed that you did not verify. Change no other file and do not repeat the review.`,
+  ].join("\n\n");
+  let again;
+  try {
+    again = await adapter.start({ ...intent, prompt, resumeSessionRef: started.sessionRef }, `${correlationId}:review-format`);
+  } catch {
+    return { verdict: null, usage: null };
+  }
+  const usage = again?.usage || null;
+  if (!again || again.ok === false || !again.runRef ||
+      again.reviewResumeVerified !== true || again.sessionRef !== started.sessionRef) return { verdict: null, usage };
+  const verdict = read(true);
+  if (!verdict?.structured || verdict.invalid) return { verdict: null, usage };
+  // Only an already sound exact-head approval may be repaired, and only the hint may
+  // change. Missing, ambiguous, rejected, or substantively edited originals never approve.
+  if (verdict.verdict === "approve") {
+    const after = writtenReview(intent.cwd);
+    if (!repair || after?.verdict !== "approve" ||
+        !Array.isArray(after.findings) ||
+        !isDeepStrictEqual(repair.evidence, reviewEvidence(after, repair.malformedHintIds)))
+      return { verdict: null, usage };
+  }
+  return { verdict, usage };
+}
+
 /**
  * Run a V2 remote launch on this machine using the matrix/OpenCode adapters.
  * @param {object} [opts]
  * @param {(ev: { kind?: string, text: string }) => void} [opts.onLog] live tee → CP/Runtime
+ * @param {object} [opts.adapter] runtime adapter to use instead of the configured one (tests)
  * @param {(changes: object) => void} [opts.onChanges] the whole branch diff so far → CP
  */
 export async function runV2Launch(launch, env = process.env, opts = {}) {
@@ -627,7 +754,7 @@ async function runLaunch(launch, env, opts, scope) {
     };
     onLog({ kind: "status", text: `start · ${intent.role || "agent"} · ${intent.label || intent.provider || "matrix"}` });
   }
-  const adapter = await createRuntimeAdapter({
+  const adapter = opts.adapter || await createRuntimeAdapter({
     mode: env.SEOS_V2_MODE || "opencode",
     live: env.SEOS_V2_OPENCODE_LIVE !== "0",
     runners,
@@ -672,9 +799,16 @@ async function runLaunch(launch, env, opts, scope) {
       ...where,
     };
   }
+  let usage = started.usage || null;
   let review;
   if (reviewer) {
-    const v = readReviewVerdict(intent.cwd, { headSha, criteria: target.acceptance || [] });
+    const read = (requireStructured = false) => readReviewVerdict(intent.cwd, { headSha, criteria: target.acceptance || [], requireStructured });
+    let v = read();
+    if (!v || v.invalid) {
+      const fixed = await repairReview({ adapter, intent, started, invalid: v?.invalid, read, headSha, criteria: target.acceptance || [], correlationId: launch.correlationId, onLog });
+      usage = sumUsage(usage, fixed.usage);
+      v = fixed.verdict || v;
+    }
     if (!v || v.invalid) {
       return {
         ok: false,
@@ -684,7 +818,7 @@ async function runLaunch(launch, env, opts, scope) {
           : "reviewer did not write a valid .seos/review.json",
         runRef: started.runRef,
         sessionRef: started.sessionRef || null,
-        usage: started.usage || null,
+        usage,
         model: started.model || null,
         ...where,
       };
@@ -697,7 +831,6 @@ async function runLaunch(launch, env, opts, scope) {
     if (staged.length) onLog?.({ kind: "status", text: `staged resolved conflicts: ${staged.join(", ")}` });
   }
   // P2 gate (No LLM): repo checks must pass before a PR is opened and a reviewer dispatched.
-  let usage = started.usage || null;
   let verification = null;
   const base = intent.baseBranch || "main";
   // Skip when the run changed nothing (nothing to verify) or left conflict markers (the worker

@@ -597,6 +597,272 @@ test("existingScaffoldRoots reports roots only when every one already has a pack
   }
 });
 
+/** Run a reviewer whose agent writes `files` to .seos/review.json, one per start (null writes nothing). */
+async function runReviewer(files, {
+  sessionRef = "sess_r", refuseResume = false, acceptance = [], verified = true,
+  resumedSessionRef = sessionRef, resumedVerified = verified, harness = "test",
+} = {}) {
+  const { dir, repo, env } = tempRepo();
+  try {
+    git(repo, "branch", "seos/A");
+    const head = git(repo, "rev-parse", "seos/A");
+    const starts = [];
+    const adapter = {
+      async start(intent, correlationId) {
+        starts.push({ prompt: intent.prompt, resume: intent.resumeSessionRef || null, correlationId });
+        if (refuseResume && intent.resumeSessionRef) return { ok: false, code: "launch_failed", message: "no such session" };
+        const item = files[starts.length - 1];
+        const body = typeof item === "function" ? item(head) : item;
+        if (body != null) {
+          mkdirSync(join(intent.cwd, ".seos"), { recursive: true });
+          writeFileSync(join(intent.cwd, ".seos", "review.json"), typeof body === "string" ? body : JSON.stringify({
+            schema_version: 1, reviewed_commit: head, coverage_complete: true, summary: "s", criteria: [], findings: [], ...body,
+          }));
+        }
+        return {
+          ok: true, runRef: `run_${starts.length}`, sessionRef: intent.resumeSessionRef ? resumedSessionRef : sessionRef,
+          reviewResumeVerified: intent.resumeSessionRef ? resumedVerified : verified, harness,
+          state: "terminal", usage: { inputTotal: 100, output: 10 },
+        };
+      },
+    };
+    const target = { workstreamId: "ws_1", prRef: "https://github.com/acme/widgets/pull/1", branch: "seos/A", acceptance };
+    const r = await runV2Launch(
+      { id: "rl_r", correlationId: "c_r", intent: { repo: "acme/widgets", role: "reviewer", branch: "seos/R", prompt: "full review", reviewTarget: target } },
+      { ...env, SEOS_WORKER_REPOS: `acme/widgets:${repo}`, SEOS_REVIEW_CI_WAIT_MS: "0" },
+      { adapter, gh: async () => ({ ok: false, stdout: "" }), sleep: async () => {} }
+    );
+    return { r, starts };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const badHint = { id: "F-001", severity: "P2", blocking: false, problem: "p", check_hint: { kind: "lint", detail: "d" } };
+const blocker = { id: "F-001", severity: "P1", blocking: true, basis: "defect", problem: "p", expected: "e", verification: "v" };
+
+test("a malformed review is corrected once in the reviewer's own session", async () => {
+  const { r, starts } = await runReviewer([
+    { verdict: "approve", findings: [badHint] },
+    { verdict: "approve", findings: [{ ...badHint, check_hint: undefined }] },
+  ]);
+  assert.equal(r.ok, true);
+  assert.equal(r.review.verdict, "approve");
+  assert.equal(starts.length, 2);
+  assert.equal(starts[1].resume, "sess_r");
+  assert.match(starts[1].prompt, /check_hint needs kind/);
+  assert.doesNotMatch(starts[1].prompt, /full review/, "the review is not run again");
+  assert.equal(r.usage.inputTotal, 200, "both runs are accounted");
+});
+
+test("a missing or unreadable review file is asked for again; a valid one is not", async () => {
+  for (const first of [null, "{not json"]) {
+    const { r, starts } = await runReviewer([first, { verdict: "changes_requested", findings: [blocker] }]);
+    assert.equal(r.review.verdict, "request_changes");
+    assert.equal(starts.length, 2);
+  }
+  const { r, starts } = await runReviewer([{ verdict: "approve" }]);
+  assert.equal(r.review.verdict, "approve");
+  assert.equal(starts.length, 1);
+});
+
+test("correcting the format never turns a rejection into an approval", async () => {
+  const rejected = { verdict: "changes_requested", findings: [badHint] };
+  for (const first of [rejected, '{"verdict": "changes_requested", oops']) {
+    // Rewritten as an approval, and as a rejection with nothing blocking (which SEOS reads as one).
+    for (const second of [{ verdict: "approve" }, { verdict: "changes_requested" }]) {
+      const { r } = await runReviewer([first, second]);
+      assert.equal(r.ok, false);
+      assert.equal(r.code, "no_verdict");
+    }
+  }
+});
+
+test("an approval its own review does not support gets a fresh review, not a rewrite", async () => {
+  const unsupported = [
+    { verdict: "approve", criteria: [{ id: "AC-001", status: "not_verified" }] },
+    { verdict: "approve", reviewed_commit: "0000000", criteria: [{ id: "AC-001", status: "passed" }] },
+    { verdict: "approve", criteria: [{ id: "AC-001", status: "passed" }], findings: [blocker] },
+  ];
+  for (const first of unsupported) {
+    const { r, starts } = await runReviewer([first, { verdict: "approve", criteria: [{ id: "AC-001", status: "passed" }] }], { acceptance: ["AC-001"] });
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 1);
+  }
+});
+
+test("missing, malformed or non-exact original commit cannot be repaired into approval", async () => {
+  for (const first of [
+    { reviewed_commit: "not-a-sha" },
+    { reviewed_commit: undefined },
+    { reviewed_commit: "0".repeat(40) },
+    (head) => ({ reviewed_commit: head.slice(0, 7) }),
+  ]) {
+    const original = (head) => ({ verdict: "approve", findings: [badHint], ...(typeof first === "function" ? first(head) : first) });
+    const { r, starts } = await runReviewer([original, { verdict: "approve" }]);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 1, "invalid original approval evidence needs a fresh review");
+  }
+});
+
+test("format repair rejects malformed findings and contradictory original criteria", async () => {
+  for (const original of [
+    { findings: [{ ...blocker, id: "bad", blocking: "true" }] },
+    { findings: [{ ...badHint, severity: "P1", blocking: "true" }] },
+    { findings: [{ ...badHint, id: "bad" }] },
+    { findings: [badHint], criteria: [{ id: "AC-001", status: "failed" }, { id: "AC-001", status: "passed" }] },
+    { findings: [badHint], criteria: [{ id: "AC-001", status: "not_verified" }] },
+  ]) {
+    const { r, starts } = await runReviewer([{ verdict: "approve", ...original }, { verdict: "approve" }]);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 1);
+  }
+});
+
+test("duplicate evidence keys, including escaped spellings, cannot authorize a repaired approval", async () => {
+  for (const first of [
+    (head) => JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true, findings: [badHint],
+      criteria: [], verdict: "approve",
+    }).replace('"reviewed_commit"', '"reviewed_commit":"not-a-sha","reviewed_commit"'),
+    (head) => JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true, findings: [badHint],
+      criteria: [], verdict: "approve",
+    }).replace('"blocking":false', '"blocking":true,"\\u0062locking":false'),
+  ]) {
+    const { r } = await runReviewer([first, { verdict: "approve", findings: [{ ...badHint, check_hint: undefined }] }]);
+    assert.equal(r.code, "no_verdict");
+  }
+});
+
+test("cosmetic approval repair preserves exact substantive findings and criterion evidence", async () => {
+  const criterion = { id: "AC-001", status: "passed" };
+  const verifiedBlocker = { ...blocker, id: "F-002", status: "verified", check_hint: { kind: "test", detail: "original regression test" } };
+  const first = { verdict: "approve", criteria: [criterion], findings: [badHint, verifiedBlocker] };
+  const repaired = { ...first, findings: [{ ...badHint, check_hint: { kind: "test", detail: "a test" } }, verifiedBlocker] };
+  const good = await runReviewer([first, repaired], { acceptance: ["AC-001"] });
+  assert.equal(good.r.review.verdict, "approve");
+  assert.equal(good.starts.length, 2);
+  for (const changed of [
+    { ...repaired, findings: [] },
+    { ...repaired, findings: [verifiedBlocker] },
+    { ...repaired, findings: [{ ...repaired.findings[0], problem: "changed" }, verifiedBlocker] },
+    { ...repaired, findings: [repaired.findings[0], { ...verifiedBlocker, status: "invalidated" }] },
+    { ...repaired, findings: [repaired.findings[0], { ...verifiedBlocker, check_hint: { kind: "test", detail: "rewritten valid hint" } }] },
+    { ...repaired, findings: [repaired.findings[0], { ...verifiedBlocker, check_hint: undefined }] },
+    { ...repaired, criteria: [{ ...criterion, evidence: "invented" }] },
+    { ...repaired, summary: "new claims" },
+  ]) {
+    const { r, starts } = await runReviewer([first, changed], { acceptance: ["AC-001"] });
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 2);
+    assert.equal(r.usage.inputTotal, 200);
+  }
+});
+
+test("cosmetic repair may change only the individually malformed hints", async () => {
+  const anotherBadHint = { ...badHint, id: "F-002" };
+  const noHint = { ...badHint, id: "F-003", check_hint: undefined };
+  const before = { verdict: "approve", findings: [badHint, anotherBadHint, noHint] };
+  const after = { verdict: "approve", findings: [
+    { ...badHint, check_hint: undefined },
+    { ...anotherBadHint, check_hint: { kind: "test", detail: "corrected second hint" } },
+    noHint,
+  ] };
+  const good = await runReviewer([before, after]);
+  assert.equal(good.r.review.verdict, "approve");
+  const added = await runReviewer([before, {
+    ...after, findings: [after.findings[0], after.findings[1], { ...noHint, check_hint: { kind: "test", detail: "invented hint" } }],
+  }]);
+  assert.equal(added.r.code, "no_verdict");
+  assert.equal(added.starts.length, 2);
+});
+
+test("a corrected rejection with duplicate object keys is not accepted", async () => {
+  for (const second of [
+    (head) => JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true, findings: [blocker],
+      criteria: [], verdict: "changes_requested",
+    }).replace('"blocking":true', '"blocking":false,"\\u0062locking":true'),
+    (head) => JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true, findings: [blocker],
+      criteria: [], verdict: "changes_requested",
+    }).replace('"problem":"p"', '"problem":"old evidence","problem":"p"'),
+  ]) {
+    const { r, starts } = await runReviewer([null, second]);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 2);
+    assert.equal(r.usage.inputTotal, 200);
+  }
+});
+
+test("a review that cannot be corrected still fails as no_verdict, with the first reason", async () => {
+  const bad = { verdict: "approve", findings: [badHint] };
+  const still = await runReviewer([bad, bad, { verdict: "approve" }]);
+  assert.equal(still.r.code, "no_verdict");
+  assert.equal(still.starts.length, 2, "one correction only");
+  const refused = await runReviewer([bad], { refuseResume: true });
+  assert.equal(refused.r.code, "no_verdict");
+  assert.match(refused.r.message, /check_hint needs kind/);
+  const noSession = await runReviewer([bad], { sessionRef: null });
+  assert.equal(noSession.r.code, "no_verdict");
+  assert.equal(noSession.starts.length, 1);
+});
+
+test("format correction must return a schema-v1 result for the full PR head", async () => {
+  const bad = { verdict: "approve", findings: [badHint] };
+  for (const corrected of [
+    '{"verdict":"approve"}',
+    { verdict: "approve", schema_version: 0 },
+    { verdict: "approve", reviewed_commit: "0000000000000000000000000000000000000000" },
+    (head) => ({ verdict: "approve", reviewed_commit: head.slice(0, 7) }),
+    { verdict: "approve", criteria: null },
+    { verdict: "approve", findings: null },
+    (head) => '{"verdict":"changes_requested",' + JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true, criteria: [], findings: [], verdict: "approve",
+    }).slice(1),
+  ]) {
+    const { r, starts } = await runReviewer([bad, corrected]);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 2);
+  }
+});
+
+test("an unreadable, ambiguous or escaped rejection cannot become an approval", async () => {
+  const rejected = { verdict: "changes_requested", findings: [badHint] };
+  for (const first of [
+    null,
+    '{"verdict":"approve",oops',
+    (head) => JSON.stringify({ schema_version: 1, reviewed_commit: head, coverage_complete: true,
+      criteria: [], findings: [badHint], verdict: "changes_requested" }).replace('"verdict"', '"\\u0076erdict"'),
+    { meta: { verdict: "approve" }, ...rejected },
+    (head) => '{"verdict":"changes_requested",' + JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true,
+      criteria: [], findings: [badHint], verdict: "approve",
+    }).slice(1),
+  ]) {
+    const { r, starts } = await runReviewer([first, { verdict: "approve" }]);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 2);
+  }
+});
+
+test("format-only resume requires provider verification before and after, not merely a session ID", async () => {
+  const bad = { verdict: "approve", findings: [badHint] };
+  const corrected = { verdict: "approve" };
+  for (const opts of [{ verified: false }, { verified: false, harness: "cursor" }]) {
+    const { r, starts } = await runReviewer([bad, corrected], opts);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 1, "never launch a blind new format-only review");
+  }
+  for (const opts of [{ resumedSessionRef: "new_session" }, { resumedVerified: false }, { resumedSessionRef: null }]) {
+    const { r, starts } = await runReviewer([bad, corrected], opts);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 2);
+    assert.equal(r.usage.inputTotal, 200, "even the unusable correction is accounted");
+  }
+});
+
 test("a launch sends each edit as a diff and the whole branch as it grows, before any commit", async () => {
   const { dir, repo, env } = tempRepo();
   const bin = join(dir, "fake-opencode");
