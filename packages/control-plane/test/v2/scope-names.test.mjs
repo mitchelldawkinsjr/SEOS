@@ -99,7 +99,7 @@ const WS25 = {
   findings: [
     {
       id: "F-001", severity: "P1", blocking: true, basis: "security", path: WS25_FILE, line: 104,
-      issue: "Unknown brief keys are copied into error paths. A synthetic credential key appeared in errors and formattedErrors, which also exposes it in CLI JSON. The same pattern occurs for module keys and adapter options.",
+      issue: "Unknown brief keys are copied into error paths. A synthetic ghp_ key appeared in errors and formattedErrors, which also exposes it in CLI JSON. The same pattern occurs for module keys and adapter options.",
       fix: "Use fixed paths for unknown keys and keep caller data out of diagnostics.",
       verification: "Assert serialized errors and CLI output omit synthetic credentials used as unknown keys at all three levels.",
     },
@@ -107,7 +107,7 @@ const WS25 = {
       id: "F-002", severity: "P1", blocking: true, basis: "security", path: WS25_FILE, line: 37,
       issue: "WS25 accepts about text containing 'Ask about Bearer example' and returns ok:true with the WS24 scope. WS24 review rejects that exact specJson with unsafe_content. WS25 requires a longer credential suffix than WS24.",
       fix: "Reject inputs outside the approved scope with a structured error before returning a spec. Apply the same policy to AI copy and prompt inputs.",
-      verification: "Test manual and mocked AI copy and check that every successful spec passes WS24 review with an authorized fixture.",
+      verification: "Test manual and mocked AI copy containing Bearer example and check that every successful spec passes WS24 review with an authorized fixture.",
     },
   ],
   structured: { schemaVersion: 1, reviewedCommit: "x", coverageComplete: true, criteria: [{ id: "AC-001", status: "failed" }] },
@@ -198,6 +198,48 @@ test("mixed, missing, ambiguous and explicit repository scope requests retain th
     {
       label: "independent review: a second unnamed file",
       review: { ...WS25, summary: WS25.summary + " A second file must change." },
+      asked: [],
+    },
+    {
+      label: "independent re-review: sibling package remedy",
+      review: { ...WS25, summary: WS25.summary + " The remedy belongs in the sibling package." },
+      asked: [],
+    },
+    {
+      label: "independent re-review: sibling module solution",
+      review: { ...WS25, summary: WS25.summary + " The only solution is via a sibling module." },
+      asked: [],
+    },
+    {
+      label: "independent re-review: unnamed root remedy",
+      review: { ...WS25, summary: WS25.summary + " The fix belongs in the root." },
+      asked: [],
+    },
+    {
+      label: "independent re-review: cross-package fix",
+      review: { ...WS25, summary: WS25.summary + " This is a cross-package fix, not local." },
+      asked: [],
+    },
+    {
+      label: "independent re-review: covered blocker with no explicit remedy",
+      review: { ...WS25, findings: [...WS25.findings, {
+        id: "F-003", severity: "P1", blocking: true, path: WS25_FILE, issue: "The generated identity is invalid.",
+      }] },
+      asked: [],
+    },
+    {
+      label: "even unfamiliar benign-looking prose is not positive scope evidence",
+      review: { ...WS25, summary: WS25.summary + " The test expects the returned field to stay unchanged." },
+      asked: [],
+    },
+    {
+      label: "missing remedy on an otherwise recognized observation",
+      review: { ...WS25, findings: [{ ...WS25.findings[0], fix: "" }, WS25.findings[1]] },
+      asked: [],
+    },
+    {
+      label: "a follow-on product instruction is not a standalone remedy for another blocker",
+      review: { ...WS25, findings: [{ ...WS25.findings[0], fix: "Apply the same policy to AI copy and prompt inputs." }, WS25.findings[1]] },
       asked: [],
     },
     {

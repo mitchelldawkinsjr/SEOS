@@ -175,28 +175,27 @@ export function namedInReview(payload = {}) {
  */
 const INPUT_SCOPE_RULE = /^(?:reject|deny|refuse|block)\s+(?:the\s+)?(?:inputs?|payloads?|values?|data|content)\s+outside\s+(?:the\s+)?(?:approved|allowed|authori[sz]ed)\s+scope\s+with\s+(?:a\s+)?(?:structured|validation)\s+error(?:\s+before\s+returning\s+(?:a|the)\s+(?:spec|result|response))?[.!?;]?$/i;
 const SCOPE_GAP_SIGNAL = /widen|scope expansion|outside .{0,40}scope|cannot close/i;
-// Additional uncertainty is enough to keep a suspected gap parked, even if the
-// old broad detector was triggered by the product validation sentence.
-const FILE_SCOPE_UNCERTAINTY = /\b(?:wider scope|scope (?:gap|change|extension|request)|(?:owner|planner).{0,70}(?:allow\w*|approv\w*|authori[sz]\w*)|(?:additional|another|unnamed|outside|external|different|upstream)\s+(?:repo(?:sitory)?|packages?|modules?|helpers?|files?|paths?|globs?|workstreams?)|shared file|wiring (?:stream|owner)|cannot (?:fix|edit|change)|elsewhere)\b/i;
-
 /*
- * Narrow allowlist for this known input-validation misuse. A phrase with a file,
- * scope or authority word is not automatically evidence of permission. It keeps
- * the gate unless it is a complete benign observation or a covered diagnostic
- * instruction. An unfamiliar directive (including "a second file must change")
- * must stay with the owner, even if no parseable file name accompanies it.
+ * Deliberately narrow positive evidence for this input-validation false-positive
+ * case. These complete sentences describe the covered diagnostics or the verified
+ * product behavior, not authorization to modify any other file. Unknown prose
+ * (not merely text matching a known negative keyword) keeps the owner gate.
+ * Do not expand this list to arbitrary natural-language interpretations.
  */
-const AUTHORITY_OR_EDIT = /\b(?:scope\w*|files?|paths?|globs?|permission\w*|approv\w*|authori[sz]\w*|owner|planner|registr\w*|manifests?|configur\w*|workflows?|allow\w*|beyond|additional|another|second|third|unnamed|unlisted|upstream|downstream|external|shared|central|elsewhere|outside|updat\w*|edit\w*|modif\w*|chang\w*|mov\w*|delet\w*|remov\w*|touch\w*|requir\w*|needs?|must|should|add\w*|creat\w*|writ\w*|set|repo(?:sitory)?)\b/i;
-const COVERED_DIAGNOSTIC_FIX = [
-  /^Use fixed (?:error )?paths for unknown keys(?: and keep caller data out of diagnostics)?[.!]?$/i,
-  /^Apply the same policy to AI copy and prompt inputs[.!]?$/i,
-];
+const COVERED_DIAGNOSTIC_FIX = /^Use fixed (?:error )?paths for unknown keys and keep caller data out of diagnostics[.!]?$/i;
+const FOLLOW_PRODUCT_FIX = /^Apply the same policy to AI copy and prompt inputs[.!]?$/i;
 const BENIGN_PRODUCT_OBSERVATION = [
+  /^The offline adapter implements manual generation and optional AI through the existing provider[.!]?$/i,
   /^All(?: (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten))? changed files are (?:already )?in (?:the approved )?scope(?: and matching-head CI passed)?[.!]?$/i,
+  /^(?:Two|2) reproduced defects affect diagnostic privacy and WS\d+ compatibility[.!]?$/i,
   /^Unknown brief keys are copied into error paths[.!]?$/i,
-  /^WS\d+ accepts about text containing (?:'[^'\r\n]*'|"[^"\r\n]*") and returns ok:true with the WS\d+ scope[.!]?$/i,
+  /^A synthetic (?:ghp_|credential) key appeared in errors and formattedErrors, which also exposes it in CLI JSON[.!]?$/i,
+  /^The same pattern occurs for module keys and adapter options[.!]?$/i,
+  /^Assert serialized errors and CLI output omit synthetic credentials used as unknown keys at all three levels[.!]?$/i,
+  /^WS\d+ accepts about text containing 'Ask about Bearer example' and returns ok:true with the WS\d+ scope[.!]?$/i,
+  /^WS\d+ review rejects that exact specJson with unsafe_content[.!]?$/i,
   /^WS\d+ requires a longer credential suffix than WS\d+[.!]?$/i,
-  /^Test manual and mocked AI copy and check that every successful spec passes WS\d+ review with an authorized fixture[.!]?$/i,
+  /^Test manual and mocked AI copy(?: containing Bearer example)? and check that every successful spec passes WS\d+ review with an authorized fixture[.!]?$/i,
 ];
 
 function reviewSentences(parts) {
@@ -219,10 +218,9 @@ function hasUnresolvedFileWord(sentence, current) {
 }
 
 function remainingScopeUnclear(sentence, current) {
-  if (hasUnresolvedFileWord(sentence, current) || SCOPE_GAP_SIGNAL.test(sentence) || FILE_SCOPE_UNCERTAINTY.test(sentence)) return true;
-  return AUTHORITY_OR_EDIT.test(sentence) &&
-    !BENIGN_PRODUCT_OBSERVATION.some((rule) => rule.test(sentence)) &&
-    !COVERED_DIAGNOSTIC_FIX.some((rule) => rule.test(sentence));
+  if (hasUnresolvedFileWord(sentence, current) || SCOPE_GAP_SIGNAL.test(sentence)) return true;
+  // Fail closed: not recognizing an instruction is not evidence of scope.
+  return !BENIGN_PRODUCT_OBSERVATION.some((rule) => rule.test(sentence));
 }
 
 /** The existing conservative scope-gap suspicion, before checking concrete review evidence. */
@@ -264,16 +262,22 @@ export function assessReviewScopeGap(db, ws, { summary, findings = [] }) {
 
   // Only remove the product rule from a blocking finding's actual expected fix,
   // never from a summary, an optional suggestion, or a separate verification note.
-  const fixes = open.flatMap((f) => reviewSentences([f.fix, f.expected]));
-  if (!fixes.some((sentence) => INPUT_SCOPE_RULE.test(sentence))) return held;
-  // Do not infer that another instruction is covered just because its finding has
-  // a covered path. Only the known product rule and concrete diagnostic remedies
-  // used by this false-positive replay can take this exceptional repair path.
-  if (fixes.some((sentence) => !INPUT_SCOPE_RULE.test(sentence) &&
-      !COVERED_DIAGNOSTIC_FIX.some((rule) => rule.test(sentence)))) return held;
+  const fixes = open.map((f) => reviewSentences([f.fix, f.expected]));
+  if (!fixes.flat().some((sentence) => INPUT_SCOPE_RULE.test(sentence))) return held;
+  // A covered finding location alone is not its remedy. Every blocker needs a
+  // recognized standalone remedy. A follow-on product instruction is safe only
+  // in the same finding as a standalone product validation rule.
+  if (fixes.some((sentences) => {
+    const hasProductRule = sentences.some((sentence) => INPUT_SCOPE_RULE.test(sentence));
+    const hasDiagnosticFix = sentences.some((sentence) => COVERED_DIAGNOSTIC_FIX.test(sentence));
+    return (!hasProductRule && !hasDiagnosticFix) || sentences.some((sentence) =>
+      !INPUT_SCOPE_RULE.test(sentence) && !COVERED_DIAGNOSTIC_FIX.test(sentence) &&
+      !(hasProductRule && FOLLOW_PRODUCT_FIX.test(sentence)));
+  })) return held;
+  // Every open remedy is accounted for above. Everything else must be a
+  // recognized observation/test, including prose from nonblocking/closed findings.
   const remaining = reviewSentences([summary, ...findings.flatMap((f) => [f?.issue, f?.problem, f?.verification])])
-    .concat(findings.flatMap((f) => reviewSentences([f?.fix, f?.expected])
-      .filter((sentence) => !open.includes(f) || !INPUT_SCOPE_RULE.test(sentence))));
+    .concat(findings.filter((f) => !open.includes(f)).flatMap((f) => reviewSentences([f?.fix, f?.expected])));
   if (remaining.some((sentence) => remainingScopeUnclear(sentence, request.current))) return held;
 
   return {
