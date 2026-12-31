@@ -237,6 +237,15 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
   }
 
   if (enableWorker) tools.push(...workerTools(client));
+  tools.push({
+    name: "seos_list_cloud_improvements",
+    title: "Owner-directed cloud improvement queue",
+    description: "Read the configured improvement repository, cadence and directed queue with exact task scope, dependencies, lease, PR and verified merge status. Does not mutate or approve.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: read,
+    handler: () => client.listDirectedImprovements(),
+  });
+
   if (!enableActions) return tools;
 
   const confirmProp = {
@@ -581,6 +590,52 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
     }
   );
 
+  // Owner-directed work uses a server-issued one-use token, identity and queue-version bound.
+  // The worker token alone cannot queue tasks as the owner.
+  tools.push({
+    name: "seos_directed_cloud_improvement",
+    title: "Preview or confirm a directed cloud improvement",
+    description: "Queue or edit an owner-authorized directed improvement, prioritize, pause, resume or cancel pending tasks. Existing PRs must be exact same-repo open drafts; the worker scope is explicit. " + forOwner + " Preview first; show the exact before/after, then call with confirm token only after the owner approves. No merge or deploy.",
+    inputSchema: {
+      type:"object",
+      properties:{
+        reason:reasonProp,
+        confirm:confirmProp,
+        operation:{
+          type:"object",
+          properties:{
+            action:{type:"string",enum:["create","update","pause","resume","cancel"]},
+            taskId:{type:"string",description:"Queue item id for pending mutations."},
+            task:{type:"object",properties:{
+              title:{type:"string"},brief:{type:"string"},repo:{type:"string"},
+              priority:{type:"integer",minimum:0,maximum:1000,description:"Lower runs first."},
+              scopeGlobs:{type:"array",items:{type:"string"},maxItems:30},
+              acceptance:{type:"array",items:{type:"string"},maxItems:20},
+              dependencies:{type:"array",items:{type:"string"},maxItems:30,description:"Existing queue task ids whose exact PR merges must be verified."},
+              target:{type:"object",properties:{
+                kind:{type:"string",enum:["new","existing"]},
+                prRef:{type:"string",description:"Existing open draft PR in the configured repo."},
+                branch:{type:"string",description:"Optional expected existing branch; actual is pinned in preview."},
+                headSha:{type:"string",description:"Optional expected existing head; actual is pinned in preview."},
+              },required:["kind"],additionalProperties:false},
+            },additionalProperties:false},
+          },required:["action"],additionalProperties:false,
+        },
+      },additionalProperties:false,
+    },
+    annotations:act,
+    async handler(input={}){
+      await requireAgentApprovals();
+      if(input.confirm){
+        if(input.operation||input.reason)throw new ToolError("Confirm only the server-issued token you showed the owner; preview changes again.");
+        return client.confirmDirectedImprovement({token:input.confirm,actor,onBehalfOf:"owner"});
+      }
+      if(!input.operation||typeof input.reason!=="string"||input.reason.trim().length<3)throw new ToolError("operation and reason required for preview");
+      const preview=await client.previewDirectedImprovement({operation:input.operation,reason:input.reason,actor,onBehalfOf:"owner"});
+      return {...preview,confirmToken:preview.token,next:"Show the exact before/after and reason to the person; confirm only after explicit approval."};
+    },
+  });
+
   return tools;
 }
 
@@ -639,6 +694,7 @@ function workerTools(client) {
       title: "Finish a SEOS launch",
       description:
         "Hand the launch back. After pushing, pass branch (SEOS opens the draft PR) or prRef (a PR you opened, whose body has the seos:workstream line). " +
+        "For a directed improvement, supply its assigned branch and exact pushed headSha; include prRef only for its existing assigned draft PR. SEOS verifies the full path delta before binding/creating the draft. " +
         "If the work needs files outside the scope, pass scopeGap. If you could not finish, pass ok false with a short message. " +
         "If SEOS itself caused the failure or the review rounds, add improvement: one concrete change for the owner to decide on.",
       inputSchema: {
@@ -648,6 +704,7 @@ function workerTools(client) {
           launchId: { type: "string" },
           ok: { type: "boolean", description: "false when you could not finish." },
           branch: { type: "string" },
+          headSha: { type: "string", description: "Exact pushed SHA required for a successful directed improvement." },
           prRef: { type: "string" },
           summary: { type: "string", description: "3 to 6 bullets: what changed, files, tests." },
           code: { type: "string", enum: ["no_changes", "verification_failed", "verification_env", "worker_shutdown", "cloud_agent_failed"] },
@@ -678,7 +735,7 @@ function workerTools(client) {
       annotations: work,
       handler(input = {}) {
         if (!input.launchId) throw new ToolError("launchId is required");
-        const body = pick(input, ["workerId", "ok", "branch", "prRef", "summary", "code", "message", "model", "scopeGap", "improvement"]);
+        const body = pick(input, ["workerId", "ok", "branch", "headSha", "prRef", "summary", "code", "message", "model", "scopeGap", "improvement"]);
         return client.cloudComplete(input.launchId, body);
       },
     },

@@ -130,3 +130,23 @@ test("an agent the control plane doesn't list as a steward gets the 403 back as 
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /HTTP 403, E08/);
 });
+
+test("directed queue read-only and server token preview/confirm require Agent approvals", async () => {
+  const listed=await call("seos_list_cloud_improvements",{},handler("agent:steward",false));
+  assert.equal(listed.structuredContent.enabled,true);
+  const args={reason:"Owner authorizes named work",operation:{action:"create",task:{title:"Test",brief:"Improve a module",repo:"fixture/SEOS",priority:10,scopeGlobs:["src/**"],acceptance:["Tests pass"],dependencies:[],target:{kind:"new"}}}};
+  const off=await call("seos_directed_cloud_improvement",args);
+  assert.equal(off.isError,true);
+  assert.equal(posts().length,0);
+  switchOn();
+  const preview=(await call("seos_directed_cloud_improvement",args)).structuredContent;
+  assert.equal(preview.confirmToken,"fixture-directed-token");
+  const mixed=await call("seos_directed_cloud_improvement",{...args,confirm:preview.confirmToken});
+  assert.equal(mixed.isError,true);
+  const done=await call("seos_directed_cloud_improvement",{confirm:preview.confirmToken});
+  assert.equal(done.structuredContent.done,true);
+  assert.deepEqual(posts().map(c=>[c.path,c.body]),[
+    ["/v1/cloud-improvements/preview",{...args,actor:"agent:steward",onBehalfOf:"owner"}],
+    ["/v1/cloud-improvements/confirm",{token:preview.confirmToken,actor:"agent:steward",onBehalfOf:"owner"}]
+  ]);
+});

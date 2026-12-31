@@ -753,10 +753,26 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, { ...result, auto: autoScheduler.status() });
       }
 
+      // Owner-directed improvements: server-issued preview+confirm, with the same
+      // authenticated principal / opt-in steward approvals model as epic approval.
+      if (req.method === "GET" && pathname === "/v1/cloud-improvements") {
+        const { directedImprovementView } = await import("./directed-improvement.mjs");
+        const { cloudTimings } = await import("./store.mjs");
+        return send(res,200,directedImprovementView(store,{timings:cloudTimings()}));
+      }
+      if (req.method === "POST" && pathname === "/v1/cloud-improvements/preview") {
+        const { previewDirectedImprovement }=await import("./directed-improvement.mjs");
+        return send(res,200,await previewDirectedImprovement(store,githubAdapter,await readBody(req),{principal}));
+      }
+      if (req.method === "POST" && pathname === "/v1/cloud-improvements/confirm") {
+        const { confirmDirectedImprovement }=await import("./directed-improvement.mjs");
+        return send(res,200,await confirmDirectedImprovement(store,githubAdapter,await readBody(req),{principal}));
+      }
+
       // Cloud agents (Claude Code, Codex, Cursor sessions) acting as workers through the MCP server.
       if (req.method === "POST" && pathname === "/v1/workers/v2/cloud/claim") {
-        const { claimCloudLaunch } = await import("./cloud-worker.mjs");
-        return send(res, 200, claimCloudLaunch(store, await readBody(req)));
+        const { claimCloudLaunchWithDirectedQueue } = await import("./cloud-worker.mjs");
+        return send(res,200,await claimCloudLaunchWithDirectedQueue(store,githubAdapter,await readBody(req)));
       }
       if (req.method === "POST" && pathname === "/v1/workers/v2/cloud/heartbeat") {
         const { heartbeatCloudLaunch } = await import("./cloud-worker.mjs");

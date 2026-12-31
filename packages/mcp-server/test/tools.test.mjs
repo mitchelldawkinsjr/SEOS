@@ -31,11 +31,11 @@ test("initialize negotiates the protocol version and advertises tools", async ()
 test("read-only by default: no action tools are listed", async () => {
   const { result } = await mcp().handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   const names = result.tools.map((t) => t.name);
-  assert.deepEqual(names, ["seos_overview", "seos_list_workstreams", "seos_get_workstream", "seos_find_stuck", "seos_find_needs_review", "seos_get_milestones"]);
+  assert.deepEqual(names, ["seos_overview", "seos_list_workstreams", "seos_get_workstream", "seos_find_stuck", "seos_find_needs_review", "seos_get_milestones", "seos_list_cloud_improvements"]);
   assert.ok(result.tools.every((t) => t.annotations.readOnlyHint === true));
 });
 
-test("actions enabled: six action tools, marked destructive, needing reason", async () => {
+test("actions enabled: seven action tools, marked destructive, needing reason on preview", async () => {
   const { result } = await mcp({ enableActions: true }).handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   const actions = result.tools.filter((t) => !t.annotations.readOnlyHint);
   assert.deepEqual(actions.map((t) => t.name), [
@@ -45,10 +45,12 @@ test("actions enabled: six action tools, marked destructive, needing reason", as
     "seos_widen_scope",
     "seos_approve_plan",
     "seos_edit_milestones",
+    "seos_directed_cloud_improvement",
   ]);
   for (const t of actions) {
     assert.equal(t.annotations.destructiveHint, true);
-    assert.ok(t.inputSchema.required.includes("reason"));
+    if (t.name === "seos_directed_cloud_improvement") assert.ok(t.inputSchema.properties.reason);
+    else assert.ok(t.inputSchema.required.includes("reason"));
   }
 });
 

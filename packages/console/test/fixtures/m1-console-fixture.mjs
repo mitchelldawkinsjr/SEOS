@@ -827,6 +827,7 @@ export function buildConsoleFixture({
       return { status: 405, body: { message: "Fixture server is read-only." } };
     }
     const path = url.pathname;
+    if (path === "/v1/cloud-improvements") return { status: 200, body: { enabled: true, repo: "fixture/SEOS", everyHours: 24, tasks: [] } };
     if (path === "/v1/workstreams") {
       const epicFilter = params.get("epicId");
       const rows = epicFilter
