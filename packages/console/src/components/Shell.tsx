@@ -5,27 +5,28 @@ import { useResource } from "../hooks/useResource";
 import { WorkerStrip } from "./WorkerStrip";
 import { describeRuntimePosture } from "../lib/format";
 
-type NavItem = { to: string; label: string; icon: string; end?: boolean; badge?: boolean };
+type NavItem = {
+  to: string;
+  label: string;
+  icon: string;
+  end?: boolean;
+  badge?: boolean;
+  /** Five tabs fit on a phone: the rest show from tablet width up, where "More" is not needed. */
+  only?: "wide" | "phone";
+};
 
+/** The one menu: a bar fixed to the bottom of every page, at every screen size. */
 const nav: NavItem[] = [
   { to: "/", label: "Status", end: true, icon: "dashboard" },
   { to: "/epics", label: "Epics", icon: "folder_managed" },
   { to: "/economics", label: "Economics", icon: "payments" },
-  { to: "/context", label: "Context", icon: "hub" },
+  { to: "/context", label: "Context", icon: "hub", only: "wide" },
   { to: "/needs-you", label: "Needs you", icon: "notifications_active", badge: true },
-  { to: "/runtime", label: "Runtime", icon: "memory" },
-  { to: "/inbox", label: "Inbox", icon: "inbox" },
-  { to: "/integrations/plane", label: "Plane", icon: "sync_alt" },
-  { to: "/settings", label: "Settings", icon: "settings" },
-];
-
-/** Primary PWA bottom tabs (Stitch mobile Command Deck). */
-const mobileNav: NavItem[] = [
-  { to: "/", label: "Status", end: true, icon: "dashboard" },
-  { to: "/epics", label: "Epics", icon: "folder_managed" },
-  { to: "/economics", label: "Economics", icon: "payments" },
-  { to: "/needs-you", label: "Needs you", icon: "notifications_active", badge: true },
-  { to: "/runtime", label: "More", icon: "more_horiz" },
+  { to: "/runtime", label: "Runtime", icon: "memory", only: "wide" },
+  { to: "/inbox", label: "Inbox", icon: "inbox", only: "wide" },
+  { to: "/integrations/plane", label: "Plane", icon: "sync_alt", only: "wide" },
+  { to: "/settings", label: "Settings", icon: "settings", only: "wide" },
+  { to: "/runtime", label: "More", icon: "more_horiz", only: "phone" },
 ];
 
 /** Polls the Needs you count so the tab badge stays current. */
@@ -79,27 +80,12 @@ export function Shell() {
 
       <header className="topbar">
         <div className="topbar-inner">
-          <div className="brand-cluster">
-            <NavLink to="/" className="brand" aria-label="SEOS Command Center home">
-              <span className="brand-mark" aria-hidden="true">
-                <span className="material-symbols-outlined">terminal</span>
-              </span>
-              <span className="brand-name">SEOS</span>
-            </NavLink>
-            <nav className="topnav" aria-label="Primary">
-              {nav.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  className={({ isActive }) => (isActive ? "nav-active" : undefined)}
-                >
-                  {item.label}
-                  {item.badge ? <NavBadge count={needsCount} /> : null}
-                </NavLink>
-              ))}
-            </nav>
-          </div>
+          <NavLink to="/" className="brand" aria-label="SEOS Command Center home">
+            <span className="brand-mark" aria-hidden="true">
+              <span className="material-symbols-outlined">terminal</span>
+            </span>
+            <span className="brand-name">SEOS</span>
+          </NavLink>
 
           <div className="status-cluster" role="status" aria-label="Runtime and spend posture">
             <p className="api-chip" title={`Control plane ${apiUrl}`}>
@@ -143,13 +129,15 @@ export function Shell() {
         <Outlet />
       </main>
 
-      <nav className="bottom-nav" aria-label="Mobile primary">
-        {mobileNav.map((item) => (
+      <nav className="bottom-nav" aria-label="Primary">
+        {nav.map((item) => (
           <NavLink
-            key={item.to}
+            key={item.label}
             to={item.to}
             end={item.end}
-            className={({ isActive }) => (isActive ? "bottom-nav-active" : undefined)}
+            className={({ isActive }) =>
+              [item.only ? `nav-${item.only}` : "", isActive ? "bottom-nav-active" : ""].filter(Boolean).join(" ")
+            }
           >
             <span className="material-symbols-outlined" aria-hidden="true">
               {item.icon}

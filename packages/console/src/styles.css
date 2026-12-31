@@ -36,6 +36,7 @@
   --gutter-xl: 24px;
   --section: 32px;
   --bar-h: 56px;
+  --nav-h: calc(61px + env(safe-area-inset-bottom, 0px));
   --ease-state: ease-out;
   --dur-state: 100ms;
   --dur-enter: 180ms;
@@ -65,6 +66,7 @@
 
 html {
   scroll-behavior: smooth;
+  scroll-padding-bottom: var(--nav-h); /* a focused control never stops behind the bottom menu */
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -167,14 +169,6 @@ code {
   flex-wrap: wrap;
 }
 
-.brand-cluster {
-  display: flex;
-  align-items: center;
-  gap: var(--gutter-xl);
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
 .brand {
   display: inline-flex;
   align-items: center;
@@ -233,38 +227,6 @@ code {
   font-size: 13px;
   font-weight: 400;
   line-height: 19px;
-}
-
-.topnav {
-  display: flex;
-  align-items: center;
-  gap: var(--gutter-xs);
-  flex-wrap: wrap;
-}
-
-.topnav a {
-  color: var(--on-surface-variant);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  padding: var(--gutter-sm) var(--gutter-md);
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
-  transition: color var(--dur-state) var(--ease-state), border-color var(--dur-state) var(--ease-state);
-}
-
-.topnav a:hover {
-  color: var(--on-surface);
-  background: transparent;
-  text-decoration: none;
-}
-
-.topnav a.nav-active {
-  color: var(--on-surface);
-  background: transparent;
-  border-bottom-color: var(--primary);
 }
 
 .status-cluster {
@@ -377,7 +339,8 @@ code {
   width: 100%;
   max-width: var(--max);
   margin: 0 auto;
-  padding: var(--section) var(--gutter-xl) 3rem;
+  padding: var(--section) var(--gutter-xl) calc(var(--nav-h) + var(--gutter-xl));
+  overflow-wrap: break-word; /* logs and error text can hold one very long word; it must not widen the page */
 }
 
 .page {
@@ -1741,8 +1704,58 @@ tr.gate-human td:first-child,
   box-shadow: inset 3px 0 0 var(--warning);
 }
 
-/* —— PWA bottom nav (Stitch mobile Command Deck) —— */
+/* —— The menu: fixed to the bottom at every size —— */
 .bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  padding: 6px max(4px, (100% - var(--max)) / 2) calc(6px + env(safe-area-inset-bottom, 0px));
+  background: var(--surface-container);
+  border-top: 1px solid var(--outline-variant);
+}
+
+.bottom-nav a {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 48px;
+  padding: 4px 2px;
+  color: var(--on-surface-variant);
+  text-decoration: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  border-radius: var(--radius-sm);
+}
+
+.bottom-nav a:hover {
+  color: var(--on-surface);
+}
+
+.bottom-nav a:focus-visible {
+  outline-offset: -2px;
+}
+
+.bottom-nav a .material-symbols-outlined {
+  width: 22px; /* no wider while the icon font loads and the icon is still a word */
+  overflow: hidden;
+  font-size: 22px;
+  line-height: 1;
+}
+
+.bottom-nav a.bottom-nav-active {
+  color: var(--primary);
+}
+
+.bottom-nav a.nav-phone {
   display: none;
 }
 
@@ -1752,18 +1765,6 @@ tr.gate-human td:first-child,
   .main {
     padding-left: var(--gutter-lg);
     padding-right: var(--gutter-lg);
-  }
-
-  .main {
-    padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .topnav {
-    display: none;
-  }
-
-  .brand-sub {
-    display: none;
   }
 
   .status-cluster {
@@ -1784,43 +1785,12 @@ tr.gate-human td:first-child,
     grid-template-columns: 1fr;
   }
 
-  .bottom-nav {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 30;
-    display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 0;
-    padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
-    background: var(--surface-container);
-    border-top: 1px solid var(--outline-variant);
+  .bottom-nav a.nav-wide {
+    display: none;
   }
 
-  .bottom-nav a {
+  .bottom-nav a.nav-phone {
     display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 2px;
-    min-height: 48px;
-    padding: 4px 2px;
-    color: var(--on-surface-variant);
-    text-decoration: none;
-    font-family: var(--font-mono);
-    font-size: 10px;
-    letter-spacing: 0.02em;
-    border-radius: var(--radius-sm);
-  }
-
-  .bottom-nav a .material-symbols-outlined {
-    font-size: 22px;
-    line-height: 1;
-  }
-
-  .bottom-nav a.bottom-nav-active {
-    color: var(--primary);
   }
 }
 
@@ -1848,10 +1818,6 @@ tr.gate-human td:first-child,
   line-height: 1;
   letter-spacing: 0;
   vertical-align: middle;
-}
-
-.bottom-nav a {
-  position: relative;
 }
 
 .bottom-nav a .nav-badge {
@@ -1941,24 +1907,73 @@ tr.gate-human td:first-child,
 
 /* Worker health strip (under the top bar) */
 .worker-strip {
+  --strip-pad: max(var(--gutter-xl), (100% - var(--max)) / 2 + var(--gutter-xl)); /* lines up with the page */
   border-top: 1px solid var(--outline-variant);
   background: var(--surface-low);
 }
 
-.worker-strip-inner {
-  max-width: var(--max);
-  margin: 0 auto;
-  padding: var(--gutter-xs) var(--gutter-xl);
+@media (max-width: 720px) {
+  .worker-strip {
+    --strip-pad: var(--gutter-lg);
+  }
+}
+
+/* One line that opens the list, at every size. */
+.worker-summary {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--gutter-xs) var(--gutter-lg);
   align-items: center;
+  gap: var(--gutter-sm);
+  width: 100%;
+  min-height: 36px;
+  padding: 0 var(--strip-pad);
+  border: 0;
+  background: none;
+  color: var(--on-surface);
+  font: inherit;
   font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.worker-summary:hover {
+  background: var(--surface-container);
+}
+
+.worker-summary:focus-visible {
+  outline-offset: -2px;
+}
+
+.worker-summary-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worker-summary-cloud {
+  color: var(--on-surface-variant);
+  white-space: nowrap;
+}
+
+.worker-strip-inner {
+  display: none;
+  padding: 0 var(--strip-pad) var(--gutter-sm);
+  font-size: 12px;
+}
+
+.worker-strip.is-open .worker-strip-inner {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  align-items: start;
+  gap: var(--gutter-xs) var(--gutter-lg);
+  max-height: 50vh;
+  overflow-y: auto;
 }
 
 .worker-chip {
   position: relative;
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--gutter-xs) var(--gutter-sm);
@@ -2012,76 +2027,11 @@ tr.gate-human td:first-child,
 }
 
 .worker-work {
-  max-width: 36ch;
+  flex-basis: 100%;
+  padding-left: var(--gutter-lg);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* Wide screens name the work of cloud agents only; attached workers keep their short chip. */
-.worker-chip:not(.worker-cloud) .worker-work,
-.worker-summary {
-  display: none;
-}
-
-/* Phone: one line, and the list opens under it. */
-@media (max-width: 720px) {
-  .worker-summary {
-    display: flex;
-    align-items: center;
-    gap: var(--gutter-sm);
-    width: 100%;
-    min-height: 36px;
-    padding: 0 var(--gutter-lg);
-    border: 0;
-    background: none;
-    color: var(--on-surface);
-    font: inherit;
-    font-size: 12px;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .worker-summary-text {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .worker-summary-cloud {
-    color: var(--on-surface-variant);
-    white-space: nowrap;
-  }
-
-  .worker-summary .material-symbols-outlined {
-    font-size: 18px;
-  }
-
-  .worker-strip-inner {
-    display: none;
-  }
-
-  .worker-strip.is-open .worker-strip-inner {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    max-height: 50vh;
-    overflow-y: auto;
-    padding: 0 var(--gutter-lg) var(--gutter-sm);
-  }
-
-  .worker-chip {
-    display: flex;
-  }
-
-  .worker-chip .worker-work,
-  .worker-chip:not(.worker-cloud) .worker-work {
-    display: block;
-    flex-basis: 100%;
-    max-width: none;
-    padding-left: var(--gutter-lg);
-  }
 }
 
 .setting-input {
@@ -2113,6 +2063,7 @@ tr.gate-human td:first-child,
   .data-table {
     display: block;
     overflow-x: auto;
+    position: relative; /* keeps visually hidden labels inside the scrolling table */
   }
 
   .ops-grid {
