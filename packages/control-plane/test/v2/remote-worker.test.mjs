@@ -582,3 +582,39 @@ test("a scaffold whose packages already exist completes and unblocks its slices;
     cleanup();
   }
 });
+
+test("a run that changed nothing: the retry is told so, and the park keeps the cause", async () => {
+  const { store, cleanup } = tempStore();
+  try {
+    const { ws } = approveOne(store);
+    store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
+    const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
+    const next = async () => {
+      await scheduler.tick({ holder: "test" });
+      return store.claimRemoteLaunch("mac-1");
+    };
+    // The gate passes on an untouched checkout, so the empty run carries passing evidence too.
+    const empty = { ok: false, code: "no_changes", message: "no files changed", verification: { status: "passed", headSha: "a".repeat(40), results: [] } };
+
+    let launch = await next();
+    assert.doesNotMatch(launch.intent.prompt, /RETRY:/, "a first launch has no note");
+    store.completeRemoteLaunch(launch.id, empty, { workerId: "mac-1" });
+
+    for (let i = 0; i < 2; i++) {
+      launch = await next();
+      assert.match(launch.intent.prompt, /RETRY: an earlier attempt at this task finished without changing any file/);
+      assert.equal(launch.intent.repair, false, "an empty run is not a fix round");
+      store.completeRemoteLaunch(launch.id, empty, { workerId: "mac-1" });
+    }
+    assert.equal(store.getWorkstream(ws.id).state, "waiting_human");
+    const park = store.workstreamHistory(ws.id).filter((e) => e.type === "blocker").at(-1);
+    assert.deepEqual([park.payload.code, park.payload.cause], ["launch_failures", "no_changes"]);
+    const reasons = Object.fromEntries(store.engineeringIntelligence().repeatReasons.map((r) => [r.key, r.count]));
+    assert.deepEqual(reasons, { no_change: 3 });
+
+    store.resumeWorkstream(ws.id, { actor: "owner" });
+    assert.match((await next()).intent.prompt, /RETRY:/, "the note survives an owner resume");
+  } finally {
+    cleanup();
+  }
+});

@@ -14,7 +14,9 @@ export function repeatReason(ev) {
     return p.kind === "conflict" ? "integration" : "review_changes";
   }
   if (ev.type !== "blocker") return null;
-  const code = String(ev.payload?.code || "");
+  // A park after repeated failures names the last failure in `cause`; older events have none.
+  const raw = String(ev.payload?.code || "");
+  const code = raw === "launch_failures" ? String(ev.payload?.cause || raw) : raw;
   if (code === "verification_failed") return "implementation_defect";
   if (code === "verification_env") return "environment";
   if (code === "rate_limited" || code === "E09") return "allowance";
