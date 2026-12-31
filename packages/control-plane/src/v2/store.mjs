@@ -2258,7 +2258,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           payload?.seos?.workstreamId ||
           payload?.pull_request?.body?.match?.(/seos:workstream:([^\s]+)/)?.[1];
         const pull=payload?.pull_request;
-        if(merged&&wsId&&(improvementMarker(pull?.body,pull?.head?.ref)||isDirectedPR({db,orgId},pull?.html_url,pull?.head?.ref)))return {duplicate:false,deliveryId,source,event,action:"improvement_pr_ignored",result:null};
+        if(merged&&wsId&&(improvementMarker(pull?.body,pull?.head?.ref)||isDirectedPR({db,orgId},pull?.html_url,pull?.head?.ref,pull?.head?.repo?.full_name||payload?.repository?.full_name)))return {duplicate:false,deliveryId,source,event,action:"improvement_pr_ignored",result:null};
         if (merged && wsId) {
           // Human reconcile path — nested transaction not available; inline merge unlock
           const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(wsId);
@@ -4001,11 +4001,13 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      *
      * Reclaim when claim age ≥ maxAgeSeconds and the claiming worker is unhealthy,
      * when a launch that was heartbeating goes silent for staleWorkerSeconds
-     * (worker alive but lost the run), or when claim age ≥ hardMaxSeconds.
+     * (worker alive but lost the run), or when claim age ≥ hardMaxSeconds. A launch no
+     * worker claims is released after queuedMaxSeconds.
      */
     reclaimStaleRemoteLaunches({
       maxAgeSeconds = Number(process.env.SEOS_V2_REMOTE_CLAIM_STALE_S || 600),
-      hardMaxSeconds = Number(process.env.SEOS_V2_REMOTE_CLAIM_HARD_MAX_S || 1800),
+      hardMaxSeconds = claimMaxSeconds(),
+      queuedMaxSeconds = 1800,
       staleWorkerSeconds = 90,
       cloudSilenceSeconds = cloudTimings().silenceSeconds,
       cloudHardMaxSeconds = cloudTimings().hardMaxSeconds,
@@ -4023,7 +4025,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         Math.max(0, Number(maxAgeSeconds ?? 600)) * 1000;
       const hardMaxMs = Math.max(
         maxAgeMs,
-        Math.max(0, Number(hardMaxSeconds ?? 1800)) * 1000,
+        Math.max(0, Number(hardMaxSeconds ?? claimMaxSeconds())) * 1000,
       );
 
       for (const row of claimed) {
@@ -4040,10 +4042,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         // Only launches from workers that send launchId heartbeats can go silent.
         const launchSilent = Number.isFinite(hbAt) && Date.now() - hbAt >= silenceMs;
         const rowHardMaxMs = cloud ? Math.max(0, Number(cloudHardMaxSeconds)) * 1000 : hardMaxMs;
-        // Queued past the hard max = no worker serves this repo; free the lease so it surfaces.
+        // Queued this long = no worker serves this repo; free the lease so it surfaces.
         const unclaimed = row.state === "queued";
         const due = unclaimed
-          ? ageMs >= hardMaxMs
+          ? ageMs >= Math.min(hardMaxMs, Number(queuedMaxSeconds) * 1000)
           : ageMs >= rowHardMaxMs || launchSilent || (ageMs >= maxAgeMs && !workerHealthy);
         if (!due) continue;
         const code = unclaimed ? "unclaimed_remote_launch" : "stale_remote_claim";
@@ -4980,6 +4982,16 @@ function serializeWorkstreamDetailed(db, w) {
 /** Cloud agents (Claude Code, Codex, Cursor sessions) register with ids that start "cloud-". */
 export function isCloudWorkerId(id) {
   return /^cloud-[a-z0-9][a-z0-9._-]*$/i.test(String(id || ""));
+}
+
+/**
+ * Longest an attached worker may hold one claim while it still reports. It covers a full agent run
+ * (SEOS_WORKER_TIMEOUT_MS, 40 minutes), the repo checks, and one more run to fix them. A worker that
+ * dies or loses the run stops its heartbeats and is reclaimed within minutes, whatever this says.
+ */
+export function claimMaxSeconds(env = process.env) {
+  const s = Number(env.SEOS_V2_REMOTE_CLAIM_HARD_MAX_S);
+  return Number.isFinite(s) && s > 0 ? s : 7200;
 }
 
 /** How long a cloud agent may go without a heartbeat, and the longest one claim may run. */

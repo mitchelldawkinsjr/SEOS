@@ -75,6 +75,7 @@ export function DirectedImprovementQueue(){
           {t.lease?<p className="mono">Worker {t.lease.workerId} · {t.lease.branch} · pinned {t.lease.startHead}</p>:null}
           {(t.result?.prRef||t.target.prRef)?<p><a href={t.result?.prRef||t.target.prRef} target="_blank" rel="noreferrer">Open exact PR</a> · {t.result?.headSha||t.target.headSha}</p>:null}
           {t.mergedEvidence?<p className="mono">Verified merged: {t.mergedEvidence.mergeSha}</p>:null}
+          {t.reconciliationEvidence?<p className="mono">Recorded review head: {t.reconciliationEvidence.recordedHeadSha} · Observed: {t.reconciliationEvidence.observedHeadSha} ({t.reconciliationEvidence.observedState}) · Explicit replacement required.</p>:null}
           {pending(t)?<div className="scope-actions" style={{display:"flex",flexWrap:"wrap",gap:8}}>
             <button type="button" className="btn btn-secondary" disabled={busy} onClick={()=>edit(t)}>Edit / prioritize</button>
             {t.target.kind==="existing"?<div style={{width:"100%"}}><label>After owner reconciles dependencies on the same draft PR, enter its exact new commit SHA<input style={inputStyle} value={repinHeads[t.id]||""} onChange={e=>{setRepinHeads(v=>({...v,[t.id]:e.target.value}));setPreview(null);}} /></label><button type="button" className="btn btn-secondary" disabled={busy||!reason.trim()||!/^[a-f0-9]{40}$/i.test(repinHeads[t.id]||"")} onClick={()=>void ask({action:"repin",taskId:t.id,task:{headSha:repinHeads[t.id]}})}>Preview repin exact head</button></div>:null}

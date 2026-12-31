@@ -68,8 +68,21 @@ function exact(value,keys,label){
 }
 export const reservedMachineMarker = /seos:(?:workstream|improvement|event):/i;
 export const improvementMarker = (body,branch)=>/seos:improvement:/i.test(String(body||""))||/(?:^|[/-])directed-[a-f0-9]{24}(?:$|[/-])/i.test(String(branch||""));
-export function isDirectedPR(store,ref,branch){
-  return listDirectedImprovements(store).some(t=>[t.target?.prRef,t.result?.prRef].some(p=>p&&ref&&p.toLowerCase()===String(ref).toLowerCase())||[t.target?.branch,t.lease?.branch,t.result?.branch].some(b=>b&&branch&&b===branch));
+function prIdentity(ref){
+  if(typeof ref!=="string")return null;
+  const m=ref.trim().match(/^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)\/?$/i)||ref.trim().match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/);
+  const number=m&&Number(m[2]);
+  return m&&Number.isSafeInteger(number)&&number>0?{repo:m[1].toLowerCase(),number}:null;
+}
+function samePR(a,b){
+  const p=prIdentity(a),q=prIdentity(b);
+  return !!p&&!!q&&p.repo===q.repo&&p.number===q.number;
+}
+export function isDirectedPR(store,ref,branch,repo=null){
+  const identity=prIdentity(ref);
+  const verifiedRepo=identity?(!repo||sameRepo(identity.repo,repo)?identity.repo:null):REPO.test(repo||"")?repo:null;
+  return listDirectedImprovements(store).some(t=>[t.target?.prRef,t.result?.prRef].some(p=>samePR(p,ref))||
+    (sameRepo(t.repo,verifiedRepo)&&[t.target?.branch,t.lease?.branch,t.result?.branch].some(b=>b&&branch&&b===branch)));
 }
 function text(v,label,max,min=1){
   if(typeof v!=="string"||v.trim().length<min||v.trim().length>max) fail(label+" must be "+min+"–"+max+" characters");
@@ -126,11 +139,10 @@ function actorFor(store,principal,body){
   fail("Owner authorization required",403,"E08");
 }
 export function standardDirectedClaimConflict(store,repo,branch,ref){
-  return listDirectedImprovements(store).some(t=>t.state==="claimed"&&sameRepo(t.repo,repo)&&((branch&&[t.lease?.branch,t.target?.branch].includes(branch))||(ref&&t.target?.prRef===ref)));
+  return listDirectedImprovements(store).some(t=>t.state==="claimed"&&sameRepo(t.repo,repo)&&((branch&&[t.lease?.branch,t.target?.branch].includes(branch))||samePR(t.target?.prRef,ref)));
 }
 export function standardOwnerConflict(store,repo,branch,ref){
-  const canonical=(r)=>String(r||"").toLowerCase().replace(/\/$/,"").replace(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/,"$1#$2");
-  const match=(b,p)=>!!(branch&&b&&branch===b||ref&&p&&canonical(ref)===canonical(p));
+  const match=(b,p)=>!!(branch&&b&&branch===b||samePR(ref,p));
   const epics=new Map(store.listEpics().map(e=>[e.id,e.repo]));
   if(store.listWorkstreams().some(w=>sameRepo(epics.get(w.epicId),repo)&&match(w.branch,w.prRef)))return true;
   const launches=store.db.prepare("SELECT epic_id,intent_json FROM remote_launches WHERE state IN ('queued','claimed')").all();
@@ -237,9 +249,11 @@ async function reconcileMerge(store,github,task,nowMs){
   const r=task.result,pr=await github.getPullRequestState(r.prRef).catch(()=>null);
   if(exactPR(pr,task.repo,r.prRef,{branch:r.branch,headSha:r.headSha,merged:true})){
     systemChange(store,task,{state:"landed",reason:null,mergedEvidence:{prRef:r.prRef,headSha:r.headSha,mergeSha:pr.mergeSha,observedAt:iso(nowMs)}},"landed","GitHub verified exact PR head merged",nowMs);
-  }else if(pr?.ok&&(pr.merged||pr.state==="closed"||pr.headSha!==r.headSha)){
-    const why="PR closed or its recorded review head changed; exact merge not verified";
-    if(task.reason!==why)systemChange(store,task,{reason:why},"merge_unverified",why,nowMs);
+  }else if(pr?.ok===true&&samePR(pr.url,r.prRef)&&sameRepo(pr.headRepo,task.repo)&&sameRepo(pr.baseRepo,task.repo)&&
+      typeof pr.head==="string"&&SHA.test(pr.headSha||"")&&["open","closed"].includes(pr.state)&&
+      (pr.head!==r.branch||pr.headSha.toLowerCase()!==r.headSha.toLowerCase()||(pr.state==="closed"&&pr.merged===false))){
+    const why="Recorded review head changed or PR closed without merging; owner must inspect and explicitly authorize a replacement task";
+    systemChange(store,task,{state:"failed",reason:why,reconciliationEvidence:{prRef:r.prRef,recordedHeadSha:r.headSha,recordedBranch:r.branch,observedHeadSha:pr.headSha,observedBranch:pr.head,observedState:pr.state,observedMerged:pr.merged,observedMergeSha:pr.mergeSha||null,observedAt:iso(nowMs)}},"merge_unverified",why,nowMs);
   }
 }
 function blocked(store,t,reason,nowMs){

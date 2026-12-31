@@ -418,6 +418,7 @@ export interface DirectedImprovementTask {
   leaseExpired?: boolean;
   result?: {prRef?: string;headSha?: string;branch?: string} | null;
   mergedEvidence?: {prRef:string;headSha:string;mergeSha:string;observedAt:string};
+  reconciliationEvidence?: {prRef:string;recordedHeadSha:string;recordedBranch:string;observedHeadSha:string;observedBranch:string;observedState:string;observedMerged:boolean;observedMergeSha?:string|null;observedAt:string};
   reason?: string | null;
   authorizedBy: string;
 }

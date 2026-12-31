@@ -867,6 +867,38 @@ test("format-only resume requires provider verification before and after, not me
   }
 });
 
+test("a run that hits the time limit is reported as timeout, and a resumed one is not started over", async () => {
+  const { dir, repo, env } = tempRepo();
+  const bin = join(dir, "slow-opencode");
+  const runs = join(dir, "runs");
+  writeFileSync(bin, `#!/usr/bin/env node
+if (process.argv[2] !== "run") console.log(process.argv[2] === "models" ? "opencode-go/glm-5.3\\nopencode-go/deepseek-v4.1-flash" : "1.0.0");
+else {
+  require("node:fs").appendFileSync(${JSON.stringify(runs)}, "run\\n");
+  process.on("SIGTERM", () => process.exit(1));
+  setInterval(() => {}, 1000);
+}
+`);
+  chmodSync(bin, 0o755);
+  const child = fork(new URL("../src/run-v2-launch.mjs", import.meta.url), [], {
+    env: { ...process.env, ...env, SEOS_WORKER_REPOS: `acme/widgets:${repo}`, SEOS_V2_MODE: "opencode", SEOS_V2_OPENCODE_LIVE: "1", SEOS_OPENCODE_BIN: bin, SEOS_V2_VERIFY: "0", SEOS_WORKER_TIMEOUT_MS: "1000" },
+  });
+  try {
+    const result = await new Promise((resolve, reject) => {
+      child.on("message", (m) => m.result && resolve(m.result));
+      child.once("error", reject);
+      child.once("exit", (code) => reject(new Error(`exited ${code} without a result`)));
+      const intent = { repo: "acme/widgets", role: "implementer", branch: "seos/T", prompt: "x", resumeSession: { sessionRef: "ses_1", workerId: "mac-1" }, resumePrompt: "fix it" };
+      child.send({ workerId: "mac-1", launch: { id: "rl_t", correlationId: "c_t", intent } });
+    });
+    assert.deepEqual([result.ok, result.code, result.message], [false, "timeout", "opencode stopped at the run time limit (1 s)"]);
+    assert.equal(readFileSync(runs, "utf8"), "run\n");
+  } finally {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a launch sends each edit as a diff and the whole branch as it grows, before any commit", async () => {
   const { dir, repo, env } = tempRepo();
   const bin = join(dir, "fake-opencode");

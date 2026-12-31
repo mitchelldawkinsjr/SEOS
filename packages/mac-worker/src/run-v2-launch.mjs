@@ -842,6 +842,12 @@ async function repairReview({ adapter, intent, started, invalid, read, headSha, 
 }
 
 /**
+ * One agent run may take 40 minutes: at 20, Go models were cut off mid-work on large streams. The
+ * plane's claim limit (claimMaxSeconds in its store.mjs) has to cover a run, the checks and a fix run.
+ */
+export const RUN_LIMIT_MS = 2_400_000;
+
+/**
  * Run a V2 remote launch on this machine using the matrix/OpenCode adapters.
  * @param {object} [opts]
  * @param {(ev: { kind?: string, text: string }) => void} [opts.onLog] live tee → CP/Runtime
@@ -919,8 +925,7 @@ async function runLaunch(launch, env, opts, scope) {
     reverts && intent.repo ? { repo: intent.repo, prNumbers: reverts, ...(fixes ? { fixedPrNumbers: fixes.fixed } : {}) } : null;
   const where = {
     ...(revertScan ? { revertScan } : {}), cwd: intent.cwd, repoCwd, worktree: intent.cwd, branch, disposable: reviewer };
-  // Dashboard-sized streams often need >10m on Go models; default 20m.
-  intent.timeoutMs = Number(env.SEOS_WORKER_TIMEOUT_MS || 1_200_000);
+  intent.timeoutMs = Number(env.SEOS_WORKER_TIMEOUT_MS || RUN_LIMIT_MS);
 
   const { createRuntimeAdapter } = await import("@seos/core/runtime");
   let runners = null;
@@ -967,8 +972,9 @@ async function runLaunch(launch, env, opts, scope) {
   if (!reviewer && resume?.sessionRef && resumePrompt && (!resume.workerId || resume.workerId === opts.workerId)) {
     started = await adapter.start({ ...intent, prompt: resumePrompt, resumeSessionRef: resume.sessionRef }, `${launch.correlationId}:resume`);
     resumed = Boolean(started && started.ok !== false && started.runRef);
-    // A rate limit would hit a cold start too: report it rather than spend a second request.
-    if (!resumed && started?.code !== "rate_limited") {
+    // A rate limit would hit a cold start too: report it rather than spend a second request. A session
+    // that ran out of time did resume, and its work is on the branch for the next launch.
+    if (!resumed && !["rate_limited", "timeout"].includes(started?.code)) {
       onLog?.({ kind: "status", text: `resume failed (${started?.code || "no run"}) · starting fresh` });
       started = null;
     }

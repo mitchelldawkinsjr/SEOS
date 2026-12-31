@@ -145,3 +145,46 @@ esac
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a run stopped at its time limit says so, however the CLI takes the stop", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "seos-limit-"));
+  // A transcript that mentions a limit: only the time ran out here.
+  const talk = JSON.stringify({ type: "text", part: { text: "handle: You've hit your 5-hour limit, usage limit reached" } });
+  const fake = (name, onTerm) => {
+    const bin = join(dir, name);
+    writeFileSync(bin, `#!/usr/bin/env node
+process.on("SIGTERM", () => { ${onTerm} });
+console.log(${JSON.stringify(talk)});
+setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+    return bin;
+  };
+  const exits1 = fake("exits1", "process.exit(1)"); // what OpenCode does: no exit signal
+  const exits0 = fake("exits0", "process.exit(0)");
+  const ignores = fake("ignores", "");
+  // Gone at SIGTERM, but a process it started still holds its output open.
+  const leaves = fake("leaves", 'require("node:child_process").spawn("sleep", ["30"], { stdio: "inherit", detached: true }).unref(); process.exit(1)');
+  try {
+    const opencode = createOpenCodeStreamingRunner(() => {}, { killGraceMs: 200 });
+    const other = createExecFileStreamingRunner(() => {}, { killGraceMs: 200 });
+    const { claudeLaunchFailure } = await import("@seos/adapter-claude");
+    await Promise.all([exits1, exits0, ignores, leaves].map(async (bin) => {
+      const started = Date.now();
+      const r = await opencode({ bin, args: ["run"], timeoutMs: 1_000 });
+      assert.deepEqual([r.ok, r.code, r.timedOut, r.error], [false, "timeout", true, "opencode stopped at the run time limit (1 s)"], bin);
+      assert.match(r.stdout, /5-hour limit/, "what it printed is kept");
+      const err = await other(bin, [], { timeout: 1_000 }).then(() => null, (e) => e);
+      assert.equal(err?.timedOut, true, bin);
+      assert.deepEqual(claudeLaunchFailure(err), { ok: false, code: "timeout", message: "claude stopped at the run time limit (1 s)" });
+      assert.ok(Date.now() - started < 10_000, "it does not wait for what was left behind");
+    }));
+    // Stopped by someone else: not a time limit.
+    const quick = fake("killed", "");
+    writeFileSync(quick, "#!/bin/sh\nkill -TERM $$\n", { mode: 0o755 });
+    const killed = await opencode({ bin: quick, args: ["run"], timeoutMs: 5_000 });
+    assert.deepEqual([killed.timedOut, killed.code], [false, "launch_failed"]);
+    assert.match(killed.error, /SIGTERM/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

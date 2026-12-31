@@ -45,6 +45,19 @@ describe("adapter-codex worker launch", () => {
     assert.equal(seen.args.at(-1), "fix");
   });
 
+  it("a run stopped at its time limit is a timeout", async () => {
+    const a = createCodexAdapter({
+      live: true,
+      registry: { routes: [{ routeId: "chatgpt-plus/gpt-6.2", modelId: "gpt-6.2", enabled: true }] },
+      runner: async (_bin, args) => {
+        if (args[0] !== "exec") return { stdout: "1.0.0\n" };
+        throw Object.assign(new Error("stopped at the run time limit (40 min)"), { timedOut: true, stdout: "", stderr: "" });
+      },
+    });
+    const r = await a.start({ prompt: "fix", label: "GPT-6.2", cwd: "/tmp/wt" }, "x_limit");
+    assert.deepEqual([r.ok, r.code, r.message], [false, "timeout", "codex stopped at the run time limit (40 min)"]);
+  });
+
   it("sets CODEX_HOME to ~/.codex, never $HOME (401 Missing bearer)", async () => {
     const { resolveCodexHome } = await import("../src/index.mjs");
     assert.equal(resolveCodexHome({ HOME: "/Users/x" }), "/Users/x/.codex");
