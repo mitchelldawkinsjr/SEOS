@@ -74,6 +74,7 @@ export function scopeNeeds(park, scope, events = []) {
       files: scope.asked || [],
       ...(scope.earlier?.length ? { namedEarlier: scope.earlier } : {}),
       ...(scope.alreadyAllowed?.length ? { alreadyAllowed: scope.alreadyAllowed } : {}),
+      ...(scope.requiresInScopeDecision ? { requiresInScopeDecision: true } : {}),
       ...(scope.heldBecause ? { heldBecause: scope.heldBecause } : {}),
       ...(scope.locks?.length ? { heldByOtherStreams: scope.locks.map((l) => ({ file: l.glob, stream: l.key, running: l.running })) } : {}),
     };
@@ -101,7 +102,7 @@ function suggestForPark(park, needs) {
   if (needs?.alreadyAllowed?.length) {
     return {
       action: park.type === "review_verdict" ? "seos_allow_fixup" : "seos_resume",
-      note: `Every file it names is already in scope (${needs.alreadyAllowed.join(", ")}). Run it again and say so in the reason${park.type === "review_verdict" ? ", with inScope true" : ""}.`,
+      note: `Every named file is already in scope (${needs.alreadyAllowed.join(", ")}). Check the review or blocker for any unnamed path; only after the owner confirms an in-scope round, run it${park.type === "review_verdict" ? " with inScope true if required" : ""}. No scope widening is needed for the named files.`,
     };
   }
   if (needs) {

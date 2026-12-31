@@ -119,7 +119,7 @@ function asPath(word, { bare = false } = {}) {
 /** Does this sentence ask for scope (rather than say the change stayed in it)? */
 function asksForScope(sentence) {
   const s = sentence.replace(/\b(?:in|within|inside)[\s-]+(?:the\s+|its\s+)?(?:approved\s+|current\s+)?(?:[\w-]+\s+)?scope\b/gi, "");
-  return /\bscopes?\b|widen|outside|authori[sz]|wiring (?:stream|owner)|shared file/i.test(s) || /^\s*(?:paths?|files?)\s*:/i.test(sentence);
+  return /\bscopes?\b|widen|outside|authori[sz]|wiring (?:stream|owner)|shared file|\b(?:owner|planner)\b.{0,60}\b(?:allow|approve)\b/i.test(s) || /^\s*(?:paths?|files?)\s*:/i.test(sentence);
 }
 
 /** Paths named in free text: [{ path, clear }]. `clear` = named in a sentence that asks for scope. */
@@ -147,9 +147,77 @@ export function namedInReview(payload = {}) {
       const path = normalizeScope([f.path])[0]?.replace(/:\d+(?:[-:]\d+)*$/, "").replace(/^\.\//, "");
       if (path && isSafeScopeGlob(path) && !path.startsWith(".seos/")) out.push({ path, clear: asksForScope(text) });
     }
-    out.push(...namedInText(text));
+    out.push(...namedInText(text), ...namedInText(f.verification));
   }
   return out;
+}
+
+/**
+ * A product acceptance rule about the scope of input data is not a request to modify
+ * files outside a workstream. Only subtract a complete, unambiguous rejection instruction;
+ * do not treat arbitrary "scope" prose, missing paths, or broad fix suggestions as safe.
+ */
+const INPUT_SCOPE_RULE = /^(?:reject|deny|refuse|block)\s+(?:the\s+)?(?:inputs?|payloads?|values?|data|content)\s+outside\s+(?:the\s+)?(?:approved|allowed|authori[sz]ed)\s+scope\s+with\s+(?:a\s+)?(?:structured|validation)\s+error(?:\s+before\s+returning\s+(?:a|the)\s+(?:spec|result|response))?[.!?;]?$/i;
+const SCOPE_GAP_SIGNAL = /widen|scope expansion|outside .{0,40}scope|cannot close/i;
+// Additional uncertainty is enough to keep a suspected gap parked, even if the
+// old broad detector was triggered by the product validation sentence.
+const FILE_SCOPE_UNCERTAINTY = /\b(?:wider scope|scope (?:gap|change|extension|request)|(?:owner|planner).{0,70}(?:allow\w*|approv\w*|authori[sz]\w*)|(?:additional|another|unnamed|outside|external|different|upstream)\s+(?:repo(?:sitory)?|packages?|modules?|helpers?|files?|paths?|globs?|workstreams?)|shared file|wiring (?:stream|owner)|cannot (?:fix|edit|change)|elsewhere)\b/i;
+
+/** The existing conservative scope-gap suspicion, before checking concrete review evidence. */
+export function reviewRequiresScopeChange(summary, findings = []) {
+  const text = [summary, ...(Array.isArray(findings) ? findings : []).map(findingText)].filter(Boolean).join("\n");
+  return /\bscope\b/i.test(text) && SCOPE_GAP_SIGNAL.test(text);
+}
+
+/** A concrete finding path, not a glob, a missing path, or an ambiguous prose fragment. */
+function concreteFindingPath(finding) {
+  if (typeof finding?.path !== "string") return null;
+  const path = finding.path.trim().replace(/:\d+(?:[-:]\d+)*$/, "").replace(/^\.\//, "");
+  return !path.includes("*") && asPath(path, { bare: true }) === path ? path : null;
+}
+
+/**
+ * Classify a suspected scope gap. To take the ordinary repair path, every open blocking
+ * finding must have a concrete in-scope file, there must be no outstanding earlier park or
+ * request for outside files, and every trigger must be accounted for by explicit input-data
+ * validation language. Otherwise keep the scope gate, even when every named path is covered.
+ */
+export function assessReviewScopeGap(db, ws, { summary, findings = [] }) {
+  const payload = { scopeGap: true, reviewSummary: summary, findings };
+  const request = scopeRequest(db, ws, { park: { type: "review_verdict", payload } });
+  const held = {
+    scopeGap: true,
+    scopePaths: request.asked,
+    ...(request.asked.length === 0 && request.alreadyAllowed.length
+      ? { scopeClassification: "named_paths_already_covered" }
+      : {}),
+  };
+  if (request.asked.length || openScopeParks(db, ws.id).length) return held;
+  if (!Array.isArray(findings) || findings.length === 0 || findings.length > 50) return held;
+  const open = findings.filter((f) => !DONE_FINDING.has(f?.status) && f?.blocking !== false);
+  if (!open.length || open.some((f) => {
+    const path = concreteFindingPath(f);
+    return f?.blocking !== true || !path || !scopeCovers(request.current, path);
+  })) return held;
+
+  const sentences = (parts) => parts.filter(Boolean)
+    .flatMap((part) => String(part).split(/\n|(?<=[.!?;])\s+/))
+    .map((sentence) => sentence.trim());
+  // Only remove the product rule from a blocking finding's actual expected fix,
+  // never from a summary, an optional suggestion, or a separate verification note.
+  const productRules = new Set(open.flatMap((f) => sentences([f.fix, f.expected])).filter((sentence) => INPUT_SCOPE_RULE.test(sentence)));
+  if (!productRules.size) return held;
+  const remaining = sentences([summary, ...findings.flatMap((f) => [f?.issue, f?.problem, f?.verification])])
+    .concat(findings.flatMap((f) => sentences([f?.fix, f?.expected]).filter((sentence) => !open.includes(f) || !productRules.has(sentence))))
+    .join("\n");
+  if (SCOPE_GAP_SIGNAL.test(remaining) || FILE_SCOPE_UNCERTAINTY.test(remaining)) return held;
+
+  return {
+    scopeGap: false,
+    scopePaths: [],
+    scopeClassification: "in_scope_defect",
+    scopePathsCovered: normalizeScope(open.map(concreteFindingPath)),
+  };
 }
 
 /** True when this park event waits for a scope decision. */
@@ -195,6 +263,18 @@ export function latestPark(db, workstreamId) {
   );
 }
 
+/** True when the stream's scope was widened after its latest review verdict. */
+export function scopeWidenedSinceReview(db, workstreamId) {
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM events w WHERE w.workstream_id = ? AND json_extract(w.payload_json, '$.code') = 'scope_widened'
+           AND w.sequence > (SELECT MAX(sequence) FROM events WHERE workstream_id = ? AND type = 'review_verdict')`
+      )
+      .get(workstreamId, workstreamId)
+  );
+}
+
 /** Scope parks since the last approved review, newest first. An approval closes what came before. */
 function openScopeParks(db, workstreamId) {
   return db
@@ -215,6 +295,8 @@ function openScopeParks(db, workstreamId) {
  * earlier = the ones only an earlier park named;
  * alreadyAllowed = paths this park asks for that the scope already has;
  * parkedBy = "review" (a fix round follows) or "worker" (a resume follows).
+ * requiresInScopeDecision = a review scope gate holds even though no file remains named;
+ * a plain fixup requires widening since the review or an explicit inScope choice.
  * `park` defaults to the newest park; pass one that is not saved yet to describe it.
  */
 export function scopeRequest(db, ws, { park = latestPark(db, ws.id), current = null } = {}) {
@@ -234,6 +316,8 @@ export function scopeRequest(db, ws, { park = latestPark(db, ws.id), current = n
     earlier,
     alreadyAllowed: normalizeScope(now.filter((n) => n.clear).map((n) => n.path)).filter((g) => scopeCovers(scope, g)),
     parkedBy: park?.type === "review_verdict" ? "review" : "worker",
+    ...(park?.id && park.type === "review_verdict" && isScopePark(park) && !own.length && !earlier.length &&
+        !scopeWidenedSinceReview(db, ws.id) ? { requiresInScopeDecision: true } : {}),
   };
 }
 
