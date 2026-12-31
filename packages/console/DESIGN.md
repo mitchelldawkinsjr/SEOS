@@ -184,7 +184,7 @@ typography:
 
 ## Layout & Spacing
 
-Desktop-first **12-column Fluid Grid** constrained to a `1360px` max container width (`24px` page gutters on laptop/desktop, `16px` on compact viewports), built on a strict `4px` / `8px` spacing scale. The shell pairs a sticky `56px` top command bar (SEOS product mark, primary route navigation, and live API/Bearer chip) with a `40px` persistent runtime/spend posture strip immediately beneath it. Main content uses a `2:1` or `12-column` asymmetric grid so telemetry, capability probes, adapters, and agent roster sit in scannable, aligned panes rather than a single narrow vertical column.
+Desktop-first **12-column Fluid Grid** constrained to a `1360px` max container width (`24px` page gutters on laptop/desktop, `16px` on compact viewports), built on a strict `4px` / `8px` spacing scale. The shell pairs a sticky `56px` top command bar (SEOS product mark and live API/Bearer chip) with a one-line worker strip beneath it that opens the list of workers. The one menu is a bar fixed to the bottom of every page at every screen size: all nine pages from tablet width up, four and **More** on a phone. Main content uses a `2:1` or `12-column` asymmetric grid so telemetry, capability probes, adapters, and agent roster sit in scannable, aligned panes rather than a single narrow vertical column.
 
 ```yaml
 spacing:
