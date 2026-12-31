@@ -33,6 +33,7 @@ SEOS_WORKER_SLOTS=3 bash scripts/start-mac-worker-v2.sh   # ids mac-<host>-1..3
 - The plane's concurrency cap (`maxConcurrentWorkstreams`, default 3) and scope locks still limit how much runs at once.
 - Branches are `seos/<key>-<last 8 of workstream id>` unless the workstream already has a bound branch (from its draft PR), so the same key in two epics never collides.
 - Heartbeats carry the current `launchId`: the plane renews the lease, and reclaims the launch if those heartbeats stop for 90s even while the worker itself is alive.
+- One agent run may take 40 minutes (`SEOS_WORKER_TIMEOUT_MS`, default 2400000). At the limit the worker stops it, the launch ends as `timeout`, and its files stay on the branch for the next launch. The plane lets one claim run for 2 hours (`SEOS_V2_REMOTE_CLAIM_HARD_MAX_S`, default 7200), which covers a full run, the repo checks and a fix run; raise both together, the plane first.
 - SIGTERM/Ctrl-C kills the agent and releases the claim (`worker_shutdown`) so the plane reschedules immediately. A second signal force-exits.
 
 ### What the console shows while an agent works

@@ -10,7 +10,7 @@
  */
 import { agentOf } from "./cloud-worker.mjs";
 import { currentImprovement } from "./cloud-improvement.mjs";
-import { cloudTimings, isCloudWorkerId } from "./store.mjs";
+import { claimMaxSeconds, cloudTimings, isCloudWorkerId } from "./store.mjs";
 
 function heldWork(store, launch) {
   const intent = launch.intent || {};
@@ -103,5 +103,5 @@ export function rosterBoard(store, { nowMs = Date.now() } = {}) {
 
 /** Longest a claim may run before the doctor calls it stale: cloud agents get their own limit. */
 export function claimLimitMs(workerId) {
-  return isCloudWorkerId(workerId) ? cloudTimings().hardMaxSeconds * 1000 : 30 * 60 * 1000;
+  return (isCloudWorkerId(workerId) ? cloudTimings().hardMaxSeconds : claimMaxSeconds()) * 1000;
 }

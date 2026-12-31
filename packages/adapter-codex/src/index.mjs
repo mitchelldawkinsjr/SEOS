@@ -184,8 +184,8 @@ export function createCodexAdapter({
         return (
           codexLimitHit(err?.stdout, err?.stderr) || {
             ok: false,
-            code: "launch_failed",
-            message: String(err?.message || err),
+            code: err?.timedOut ? "timeout" : "launch_failed",
+            message: err?.timedOut ? `codex ${err.message}` : String(err?.message || err),
           }
         );
       }

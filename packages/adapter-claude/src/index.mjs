@@ -50,6 +50,8 @@ export function parseClaudeOutput(stdout) {
 }
 
 export function claudeLaunchFailure(err, stdoutFallback = "") {
+  // Before the transcript is read: an agent that wrote about a usage limit did not hit one.
+  if (err?.timedOut) return { ok: false, code: "timeout", message: `claude ${err.message}` };
   const stdout = String(err?.stdout ?? stdoutFallback ?? "");
   const stderr = String(err?.stderr || "").trim();
   const j = parseClaudeOutput(stdout);
