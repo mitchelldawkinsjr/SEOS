@@ -72,6 +72,10 @@ function setup({ scopeGlobs = SCOPE, autoScope = false } = {}) {
     rejected: ({ summary, findings = [], structured }) => round({ review: { verdict: "request_changes", summary, findings, structured, headSha: "x" } }),
     approved: () => round({ review: { verdict: "approve", summary: "All good.", findings: [], headSha: "x" } }),
     card: () => store.listNeedsYou().items.find((i) => i.workstreamId === stream().id),
+    idleTick: async () => {
+      await scheduler.tick({ holder: "t" });
+      return store.claimRemoteLaunch("mac-1");
+    },
     cleanup: () => (store.close(), rmSync(dir, { recursive: true, force: true })),
   };
 }
@@ -165,6 +169,50 @@ test("mixed, missing, ambiguous and explicit repository scope requests retain th
       asked: ["package.json"],
     },
     {
+      label: "independent review: root package.json in a separate edit sentence",
+      review: { ...WS25, summary: WS25.summary + " Update package.json to register the validator." },
+      asked: ["package.json"],
+    },
+    {
+      label: "independent review: root dotfile in a separate edit sentence",
+      review: { ...WS25, summary: WS25.summary + " Update .gitignore to exclude generated data." },
+      asked: [".gitignore"],
+    },
+    {
+      label: "a root edit named in the covered finding's remedy",
+      review: { ...WS25, findings: [WS25.findings[0], {
+        ...WS25.findings[1], fix: WS25.findings[1].fix + " Update `package.json` to register the validator.",
+      }] },
+      asked: ["package.json"],
+    },
+    {
+      label: "independent review: changes beyond allowed paths, no concrete name",
+      review: { ...WS25, summary: WS25.summary + " The fix also requires changes beyond the allowed paths." },
+      asked: [],
+    },
+    {
+      label: "independent review: permission to change an unnamed registry",
+      review: { ...WS25, summary: WS25.summary + " This requires permission to change the central registry." },
+      asked: [],
+    },
+    {
+      label: "independent review: a second unnamed file",
+      review: { ...WS25, summary: WS25.summary + " A second file must change." },
+      asked: [],
+    },
+    {
+      label: "a basename in a separate sentence is not proof of coverage",
+      review: { ...WS25, summary: WS25.summary + " Review spec.ts." },
+      asked: [],
+    },
+    {
+      label: "an unfamiliar additional edit directive in a covered finding is not proof of scope",
+      review: { ...WS25, findings: [WS25.findings[0], {
+        ...WS25.findings[1], fix: WS25.findings[1].fix + " Register the validator in the central registry.",
+      }] },
+      asked: [],
+    },
+    {
       label: "missing blocking path",
       review: { ...WS25, findings: [WS25.findings[0], { ...WS25.findings[1], path: null }] },
       asked: [],
@@ -206,8 +254,13 @@ test("mixed, missing, ambiguous and explicit repository scope requests retain th
       await w.built();
       await w.rejected(review);
       assert.equal(w.stream().state, "waiting_human", label);
-      assert.equal(w.store.latestReviewVerdict(w.stream().id).scopeGap, true, label);
-      assert.equal(w.store.latestReviewVerdict(w.stream().id).repairsUsed, undefined, label);
+      const verdict = w.store.latestReviewVerdict(w.stream().id);
+      assert.equal(verdict.scopeGap, true, label);
+      assert.equal(verdict.repairDisposition, "owner_action_required", label);
+      assert.deepEqual(verdict.scopePaths, asked, label);
+      assert.equal(verdict.repairsUsed, undefined, label);
+      assert.notEqual(verdict.scopeClassification, "in_scope_defect", label);
+      assert.deepEqual(verdict.findings, review.findings, label);
       assert.equal(w.card().kind, "scope", label);
       assert.deepEqual(w.card().scope.asked, asked, label);
       assert.throws(() => w.store.allowFixup(w.stream().id, { actor: "owner" }), (e) => e.code === "scope_gap", label);
@@ -219,9 +272,32 @@ test("mixed, missing, ambiguous and explicit repository scope requests retain th
       assert.equal(w.stream().state, "waiting_human", label);
       assert.deepEqual(w.events("fixup_granted"), [], label);
       assert.deepEqual(w.stream().scopeGlobs, WS25_SCOPE, label);
+      assert.deepEqual(w.events("scope_widened"), [], label);
+      assert.equal(await w.idleTick(), null, label + ": no automatic launch");
     } finally {
       w.cleanup();
     }
+  }
+});
+
+test("a separately named root file remains visible in later scope parks until explicitly covered", async () => {
+  const w = setup({ scopeGlobs: WS25_SCOPE, autoScope: true });
+  try {
+    await w.built();
+    await w.rejected({ ...WS25, summary: WS25.summary + " Update package.json to register the validator." });
+    assert.deepEqual(w.card().scope.asked, ["package.json"]);
+    w.store.sweepAutoScope();
+    assert.deepEqual(w.stream().scopeGlobs, WS25_SCOPE);
+    w.store.allowFixup(w.stream().id, { actor: "owner", inScope: true });
+    await w.built();
+    await w.rejected(WS25);
+    assert.equal(w.stream().state, "waiting_human");
+    assert.deepEqual(w.card().scope.asked, ["package.json"]);
+    assert.deepEqual(w.card().scope.earlier, ["package.json"]);
+    assert.throws(() => w.store.allowFixup(w.stream().id, { actor: "owner" }), outside(["package.json"]));
+    assert.equal(await w.idleTick(), null);
+  } finally {
+    w.cleanup();
   }
 });
 

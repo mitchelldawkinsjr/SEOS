@@ -122,17 +122,30 @@ function asksForScope(sentence) {
   return /\bscopes?\b|widen|outside|authori[sz]|wiring (?:stream|owner)|shared file|\b(?:owner|planner)\b.{0,60}\b(?:allow|approve)\b/i.test(s) || /^\s*(?:paths?|files?)\s*:/i.test(sentence);
 }
 
-/** Paths named in free text: [{ path, clear }]. `clear` = named in a sentence that asks for scope. */
-function namedInText(text) {
+function textWords(sentence) {
+  return [
+    ...[...sentence.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]),
+    ...sentence.replace(/`/g, " ").split(/[\s,;(){}"'<>]+/),
+  ];
+}
+
+/** Paths named in free text: [{ path, clear }]. `clear` = a scope ask or a root file in a suspect product-scope review. */
+function namedInText(text, { includeBareRoots = false } = {}) {
   const out = [];
   for (const sentence of String(text || "").split(/\n|(?<=[.!?;])\s+/)) {
     const clear = asksForScope(sentence);
-    const words = [
-      ...[...sentence.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]),
-      ...sentence.replace(/`/g, " ").split(/[\s,;(){}"'<>]+/),
-    ];
+    const words = textWords(sentence);
     const paths = [...plainPaths(sentence).filter(isSafeScopeGlob), ...words.map((w) => asPath(w, { bare: clear })).filter(Boolean)];
     for (const path of paths) out.push({ path, clear });
+    // On a suspected product-scope false positive only, ask the owner about named
+    // root files even in a different sentence ("Update package.json"). Do not
+    // add these to the narrow scopePathsFromReview list used by auto-scope.
+    if (includeBareRoots) {
+      for (const word of words) {
+        const path = asPath(word, { bare: true });
+        if (path && !path.includes("/")) out.push({ path, clear: true });
+      }
+    }
   }
   return out;
 }
@@ -140,14 +153,17 @@ function namedInText(text) {
 /** Every path a review names, including the ones only a person should decide on. */
 export function namedInReview(payload = {}) {
   const open = (Array.isArray(payload.findings) ? payload.findings : []).filter((f) => f && !DONE_FINDING.has(f.status));
-  const out = namedInText(payload.reviewSummary);
+  const includeBareRoots = payload.scopeGap === true && open.some((f) =>
+    f.blocking === true && reviewSentences([f.fix, f.expected]).some((sentence) => INPUT_SCOPE_RULE.test(sentence)));
+  const options = { includeBareRoots };
+  const out = namedInText(payload.reviewSummary, options);
   for (const f of open) {
     const text = findingText(f);
     if (f.blocking !== false && f.path) {
       const path = normalizeScope([f.path])[0]?.replace(/:\d+(?:[-:]\d+)*$/, "").replace(/^\.\//, "");
       if (path && isSafeScopeGlob(path) && !path.startsWith(".seos/")) out.push({ path, clear: asksForScope(text) });
     }
-    out.push(...namedInText(text), ...namedInText(f.verification));
+    out.push(...namedInText(text, options), ...namedInText(f.verification, options));
   }
   return out;
 }
@@ -162,6 +178,52 @@ const SCOPE_GAP_SIGNAL = /widen|scope expansion|outside .{0,40}scope|cannot clos
 // Additional uncertainty is enough to keep a suspected gap parked, even if the
 // old broad detector was triggered by the product validation sentence.
 const FILE_SCOPE_UNCERTAINTY = /\b(?:wider scope|scope (?:gap|change|extension|request)|(?:owner|planner).{0,70}(?:allow\w*|approv\w*|authori[sz]\w*)|(?:additional|another|unnamed|outside|external|different|upstream)\s+(?:repo(?:sitory)?|packages?|modules?|helpers?|files?|paths?|globs?|workstreams?)|shared file|wiring (?:stream|owner)|cannot (?:fix|edit|change)|elsewhere)\b/i;
+
+/*
+ * Narrow allowlist for this known input-validation misuse. A phrase with a file,
+ * scope or authority word is not automatically evidence of permission. It keeps
+ * the gate unless it is a complete benign observation or a covered diagnostic
+ * instruction. An unfamiliar directive (including "a second file must change")
+ * must stay with the owner, even if no parseable file name accompanies it.
+ */
+const AUTHORITY_OR_EDIT = /\b(?:scope\w*|files?|paths?|globs?|permission\w*|approv\w*|authori[sz]\w*|owner|planner|registr\w*|manifests?|configur\w*|workflows?|allow\w*|beyond|additional|another|second|third|unnamed|unlisted|upstream|downstream|external|shared|central|elsewhere|outside|updat\w*|edit\w*|modif\w*|chang\w*|mov\w*|delet\w*|remov\w*|touch\w*|requir\w*|needs?|must|should|add\w*|creat\w*|writ\w*|set|repo(?:sitory)?)\b/i;
+const COVERED_DIAGNOSTIC_FIX = [
+  /^Use fixed (?:error )?paths for unknown keys(?: and keep caller data out of diagnostics)?[.!]?$/i,
+  /^Apply the same policy to AI copy and prompt inputs[.!]?$/i,
+];
+const BENIGN_PRODUCT_OBSERVATION = [
+  /^All(?: (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten))? changed files are (?:already )?in (?:the approved )?scope(?: and matching-head CI passed)?[.!]?$/i,
+  /^Unknown brief keys are copied into error paths[.!]?$/i,
+  /^WS\d+ accepts about text containing (?:'[^'\r\n]*'|"[^"\r\n]*") and returns ok:true with the WS\d+ scope[.!]?$/i,
+  /^WS\d+ requires a longer credential suffix than WS\d+[.!]?$/i,
+  /^Test manual and mocked AI copy and check that every successful spec passes WS\d+ review with an authorized fixture[.!]?$/i,
+];
+
+function reviewSentences(parts) {
+  return parts.filter(Boolean)
+    .flatMap((part) => String(part).split(/\n|(?<=[.!?;])\s+/))
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+}
+
+/** A basename can be ambiguous (relative to a directory or the root). Never use it as proof of coverage. */
+function hasUnresolvedFileWord(sentence, current) {
+  return textWords(sentence).some((word) => {
+    const path = asPath(word, { bare: true });
+    if (path) return !scopeCovers(current, path);
+    const bare = String(word).replace(/[.,;:!?'"\x60]+$/, "");
+    // Slash-bearing paths which the parser could not resolve are not proof of a safe file either.
+    if (bare.includes("/") && !/^https?:\/\//i.test(bare)) return true;
+    return /^[\w.-]+\.[\w]+$/.test(bare) && KNOWN_EXT.has(bare.split(".").pop().toLowerCase());
+  });
+}
+
+function remainingScopeUnclear(sentence, current) {
+  if (hasUnresolvedFileWord(sentence, current) || SCOPE_GAP_SIGNAL.test(sentence) || FILE_SCOPE_UNCERTAINTY.test(sentence)) return true;
+  return AUTHORITY_OR_EDIT.test(sentence) &&
+    !BENIGN_PRODUCT_OBSERVATION.some((rule) => rule.test(sentence)) &&
+    !COVERED_DIAGNOSTIC_FIX.some((rule) => rule.test(sentence));
+}
 
 /** The existing conservative scope-gap suspicion, before checking concrete review evidence. */
 export function reviewRequiresScopeChange(summary, findings = []) {
@@ -200,17 +262,19 @@ export function assessReviewScopeGap(db, ws, { summary, findings = [] }) {
     return f?.blocking !== true || !path || !scopeCovers(request.current, path);
   })) return held;
 
-  const sentences = (parts) => parts.filter(Boolean)
-    .flatMap((part) => String(part).split(/\n|(?<=[.!?;])\s+/))
-    .map((sentence) => sentence.trim());
   // Only remove the product rule from a blocking finding's actual expected fix,
   // never from a summary, an optional suggestion, or a separate verification note.
-  const productRules = new Set(open.flatMap((f) => sentences([f.fix, f.expected])).filter((sentence) => INPUT_SCOPE_RULE.test(sentence)));
-  if (!productRules.size) return held;
-  const remaining = sentences([summary, ...findings.flatMap((f) => [f?.issue, f?.problem, f?.verification])])
-    .concat(findings.flatMap((f) => sentences([f?.fix, f?.expected]).filter((sentence) => !open.includes(f) || !productRules.has(sentence))))
-    .join("\n");
-  if (SCOPE_GAP_SIGNAL.test(remaining) || FILE_SCOPE_UNCERTAINTY.test(remaining)) return held;
+  const fixes = open.flatMap((f) => reviewSentences([f.fix, f.expected]));
+  if (!fixes.some((sentence) => INPUT_SCOPE_RULE.test(sentence))) return held;
+  // Do not infer that another instruction is covered just because its finding has
+  // a covered path. Only the known product rule and concrete diagnostic remedies
+  // used by this false-positive replay can take this exceptional repair path.
+  if (fixes.some((sentence) => !INPUT_SCOPE_RULE.test(sentence) &&
+      !COVERED_DIAGNOSTIC_FIX.some((rule) => rule.test(sentence)))) return held;
+  const remaining = reviewSentences([summary, ...findings.flatMap((f) => [f?.issue, f?.problem, f?.verification])])
+    .concat(findings.flatMap((f) => reviewSentences([f?.fix, f?.expected])
+      .filter((sentence) => !open.includes(f) || !INPUT_SCOPE_RULE.test(sentence))));
+  if (remaining.some((sentence) => remainingScopeUnclear(sentence, request.current))) return held;
 
   return {
     scopeGap: false,
