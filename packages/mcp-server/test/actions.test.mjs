@@ -146,3 +146,23 @@ test("find stuck, detail and overview list the files a scope request needs", asy
   assert.equal(allowed.suggested.action, "seos_allow_fixup");
   assert.match(allowed.suggested.note, /already in scope \(package\.json\).*inScope true/);
 });
+
+test("scope-review preview with no named file left requires explicit in-scope consent", async () => {
+  parkForScope({ asked: [], earlier: [], alreadyAllowed: ["package.json"], requiresInScopeDecision: true });
+  const args = { workstreamId: "ws_am", reason: "review verified to be in scope" };
+  const stopped = (await call("seos_allow_fixup", args)).structuredContent;
+  assert.equal(stopped.blockedBy, "scope");
+  assert.deepEqual(stopped.filesOutsideScope, []);
+  assert.deepEqual(stopped.alreadyAllowed, ["package.json"]);
+  assert.equal(stopped.confirmToken, undefined);
+  assert.match(stopped.warning, /not proof/);
+  assert.equal(posts().length, 0);
+  const explicit = (await call("seos_allow_fixup", { ...args, inScope: true })).structuredContent;
+  assert.match(explicit.warning, /in-scope-only/);
+  assert.ok(explicit.confirmToken);
+  const wrong = await call("seos_allow_fixup", { ...args, confirm: explicit.confirmToken });
+  assert.equal(wrong.isError, true);
+  assert.equal(posts().length, 0);
+  await call("seos_allow_fixup", { ...args, inScope: true, confirm: explicit.confirmToken });
+  assert.deepEqual(posts()[0].body, { inScope: true, actor: "agent:steward", reason: args.reason });
+});

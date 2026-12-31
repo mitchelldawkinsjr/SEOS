@@ -231,3 +231,20 @@ describe("adapter-opencode", () => {
     assert.equal(probe.verificationStatus, "failed");
   });
 });
+
+it("attests to a resumable review session only when provider events confirm the requested ID", async () => {
+  for (const outcome of ["matching", "missing", "different", "conflicting"]) {
+    const a = createOpenCodeAdapter({
+      live: true,
+      runner: async ({ args }) => {
+        if (args[0] !== "run") return { ok: true, stdout: args[0] === "models" ? "opencode/big-pickle" : "1.0.0" };
+        const id = args[args.indexOf("-s") + 1];
+        const sessions = outcome === "matching" ? [id] : outcome === "conflicting" ? [id, "other"] :
+          outcome === "different" ? ["other"] : [];
+        return { ok: true, stdout: sessions.map((sessionID) => JSON.stringify({ type: "step_finish", sessionID })).join("\n") };
+      },
+    });
+    const r = await a.start({ prompt: "review", model: "opencode/big-pickle" }, outcome);
+    assert.equal(r.reviewResumeVerified, outcome === "matching");
+  }
+});

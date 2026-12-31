@@ -153,3 +153,20 @@ describe("adapter-codex usage limit", () => {
     assert.equal(r.ok, true);
   });
 });
+
+it("attests to a resumable review session only with a unique provider thread and completed turn", async () => {
+  const topic = (id) => JSON.stringify({ type: "thread.started", thread_id: id });
+  const done = JSON.stringify({ type: "turn.completed", usage: {} });
+  for (const [events, verified] of [
+    [[topic("t1"), done], true], [[topic("t1")], false],
+    [[done], false], [[topic("t1"), topic("t2"), done], false],
+  ]) {
+    const a = createCodexAdapter({
+      live: true,
+      registry: { routes: [{ routeId: "chatgpt-plus/gpt-6.2", modelId: "gpt-6.2", enabled: true }] },
+      runner: async (_bin, args) => ({ stdout: args[0] === "--version" ? "codex 1" : events.join("\n") }),
+    });
+    const r = await a.start({ prompt: "review", label: "GPT-6.2" }, "corr");
+    assert.equal(r.reviewResumeVerified, verified);
+  }
+});

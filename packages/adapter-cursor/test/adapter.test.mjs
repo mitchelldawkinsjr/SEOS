@@ -41,6 +41,7 @@ test("runs a local agent in the worktree and is idempotent per correlation id", 
   const r = await a.start(intent, "corr_1");
   assert.equal(r.ok, true);
   assert.equal(r.runRef, "run_1");
+  assert.equal(r.reviewResumeVerified, false, "creating an agent is not proof of resumable reviewer identity");
   assert.equal(r.model, "composer-2.5");
   assert.deepEqual(calls.create[0].local, { cwd: "/tmp/wt" });
   assert.equal(calls.create[0].idempotencyKey, "corr_1");

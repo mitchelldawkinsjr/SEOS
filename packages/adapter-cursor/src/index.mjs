@@ -116,6 +116,8 @@ export function createCursorAdapter({
           ok: true,
           runRef: run.id,
           sessionRef: agent.agentId || null,
+          // The SDK launch path always creates a new agent; no format-only resume.
+          reviewResumeVerified: false,
           correlationId,
           model: resolved.modelId,
           label: resolved.label,

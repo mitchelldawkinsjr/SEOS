@@ -23,6 +23,7 @@ import { describeMilestones, editMilestoneText, milestonesDigest, milestoneStatu
 import { computeIntelligence } from "./intelligence.mjs";
 import { checkPlan, MAX_PROSE_RULES } from "./learning.mjs";
 import {
+  assessReviewScopeGap,
   heldBecause,
   heldReason,
   isSafeScopeGlob,
@@ -31,12 +32,14 @@ import {
   listPaths,
   normalizeScope,
   outsideScopeError,
+  reviewRequiresScopeChange,
   scopeCovers,
   scopePathsFromReview,
   scopeRequest,
+  scopeWidenedSinceReview,
 } from "./scope-request.mjs";
 
-export { restoreV2Db, scopePathsFromReview };
+export { restoreV2Db, reviewRequiresScopeChange, scopePathsFromReview };
 
 function now() {
   return new Date().toISOString();
@@ -3396,10 +3399,10 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
                  AND COALESCE(json_extract(payload_json, '$.scopeGap'), 0) = 0`
               )
               .get(target.id).n;
-        const scopeGap = !accepted && !conflict && reviewRequiresScopeChange(summary, findings);
-        const scopePaths = scopeGap
-          ? scopeRequest(db, target, { park: { type: "review_verdict", payload: { scopeGap, reviewSummary: summary, findings } } }).asked
-          : [];
+        const scopeAssessment = !accepted && !conflict && reviewRequiresScopeChange(summary, findings)
+          ? assessReviewScopeGap(db, target, { summary, findings })
+          : { scopeGap: false, scopePaths: [] };
+        const { scopeGap, scopePaths, scopeClassification, scopePathsCovered } = scopeAssessment;
         const next = accepted
           ? WorkstreamState.awaiting_merge
           : scopeGap
@@ -3428,10 +3431,14 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
               : conflict
                 ? `${target.key} PR conflicts with base — merge fixup scheduled`
                 : scopeGap
-                ? `${target.key} review needs a scope change — waiting for the owner${scopePaths.length ? ` to allow ${listPaths(scopePaths)}` : ""}`
-                : next === WorkstreamState.waiting_human
-                ? `${target.key} changes requested again — repair limit reached, needs a human`
-                : `${target.key} changes requested — fixup scheduled`,
+                ? scopeClassification === "named_paths_already_covered"
+                  ? `${target.key} review asks for a scope change, but named files are already allowed — confirm the requested scope or approve an in-scope repair`
+                  : `${target.key} review needs a scope change — waiting for the owner${scopePaths.length ? ` to allow ${listPaths(scopePaths)}` : ""}`
+                : scopeClassification === "in_scope_defect"
+                  ? `${target.key} in-scope input validation defects — ${next === WorkstreamState.waiting_human ? "repair limit reached; approve one more fixup" : "fixup scheduled within the existing repair budget"}`
+                  : next === WorkstreamState.waiting_human
+                  ? `${target.key} changes requested again — repair limit reached, needs a human`
+                  : `${target.key} changes requested — fixup scheduled`,
             accepted,
             verdict,
             kind,
@@ -3442,6 +3449,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
             prRef,
             published,
             reviewerWorkstreamId,
+            ...(scopeClassification ? { scopeClassification } : {}),
+            ...(scopePathsCovered?.length ? { scopePathsCovered } : {}),
             ...(scopeGap ? { scopeGap: true, scopePaths, repairDisposition: "owner_action_required" } : {}),
             ...(accepted || conflict || scopeGap ? {} : {
               repairLimit: maxRepairs,
@@ -4771,18 +4780,6 @@ function latestParkReason(db, workstreamId) {
   return { type: row?.type || null, code: row?.code || null };
 }
 
-/** True when the stream's scope was widened after its latest review verdict. */
-function scopeWidenedSinceReview(db, workstreamId) {
-  return Boolean(
-    db
-      .prepare(
-        `SELECT 1 FROM events w WHERE w.workstream_id = ? AND json_extract(w.payload_json, '$.code') = 'scope_widened'
-           AND w.sequence > (SELECT MAX(sequence) FROM events WHERE workstream_id = ? AND type = 'review_verdict')`
-      )
-      .get(workstreamId, workstreamId)
-  );
-}
-
 /** Safe to approve without the owner: no top-level wildcard, dotfiles, CI, dependencies or vendored code. */
 export function isAutoScopeGlob(glob) {
   const g = String(glob || "").trim();
@@ -5009,14 +5006,6 @@ export function cloudTimings(env = process.env) {
 function repoMatches(repo, repos) {
   if (!Array.isArray(repos) || !repo) return true;
   return repos.includes(repo) || repos.includes(`*/${String(repo).split("/").pop()}`);
-}
-
-/** A review that says the fix sits outside the approved scope cannot be repaired in scope. */
-export function reviewRequiresScopeChange(summary, findings = []) {
-  const text = [summary, ...(Array.isArray(findings) ? findings : []).flatMap((f) => [f?.issue, f?.fix, f?.problem, f?.expected])]
-    .filter(Boolean)
-    .join("\n");
-  return /\bscope\b/i.test(text) && /widen|scope expansion|outside .{0,40}scope|cannot close/i.test(text);
 }
 
 /**

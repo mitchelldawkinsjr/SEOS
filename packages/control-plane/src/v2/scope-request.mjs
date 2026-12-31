@@ -119,20 +119,33 @@ function asPath(word, { bare = false } = {}) {
 /** Does this sentence ask for scope (rather than say the change stayed in it)? */
 function asksForScope(sentence) {
   const s = sentence.replace(/\b(?:in|within|inside)[\s-]+(?:the\s+|its\s+)?(?:approved\s+|current\s+)?(?:[\w-]+\s+)?scope\b/gi, "");
-  return /\bscopes?\b|widen|outside|authori[sz]|wiring (?:stream|owner)|shared file/i.test(s) || /^\s*(?:paths?|files?)\s*:/i.test(sentence);
+  return /\bscopes?\b|widen|outside|authori[sz]|wiring (?:stream|owner)|shared file|\b(?:owner|planner)\b.{0,60}\b(?:allow|approve)\b/i.test(s) || /^\s*(?:paths?|files?)\s*:/i.test(sentence);
 }
 
-/** Paths named in free text: [{ path, clear }]. `clear` = named in a sentence that asks for scope. */
-function namedInText(text) {
+function textWords(sentence) {
+  return [
+    ...[...sentence.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]),
+    ...sentence.replace(/`/g, " ").split(/[\s,;(){}"'<>]+/),
+  ];
+}
+
+/** Paths named in free text: [{ path, clear }]. `clear` = a scope ask or a root file in a suspect product-scope review. */
+function namedInText(text, { includeBareRoots = false } = {}) {
   const out = [];
   for (const sentence of String(text || "").split(/\n|(?<=[.!?;])\s+/)) {
     const clear = asksForScope(sentence);
-    const words = [
-      ...[...sentence.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]),
-      ...sentence.replace(/`/g, " ").split(/[\s,;(){}"'<>]+/),
-    ];
+    const words = textWords(sentence);
     const paths = [...plainPaths(sentence).filter(isSafeScopeGlob), ...words.map((w) => asPath(w, { bare: clear })).filter(Boolean)];
     for (const path of paths) out.push({ path, clear });
+    // On a suspected product-scope false positive only, ask the owner about named
+    // root files even in a different sentence ("Update package.json"). Do not
+    // add these to the narrow scopePathsFromReview list used by auto-scope.
+    if (includeBareRoots) {
+      for (const word of words) {
+        const path = asPath(word, { bare: true });
+        if (path && !path.includes("/")) out.push({ path, clear: true });
+      }
+    }
   }
   return out;
 }
@@ -140,16 +153,139 @@ function namedInText(text) {
 /** Every path a review names, including the ones only a person should decide on. */
 export function namedInReview(payload = {}) {
   const open = (Array.isArray(payload.findings) ? payload.findings : []).filter((f) => f && !DONE_FINDING.has(f.status));
-  const out = namedInText(payload.reviewSummary);
+  const includeBareRoots = payload.scopeGap === true && open.some((f) =>
+    f.blocking === true && reviewSentences([f.fix, f.expected]).some((sentence) => INPUT_SCOPE_RULE.test(sentence)));
+  const options = { includeBareRoots };
+  const out = namedInText(payload.reviewSummary, options);
   for (const f of open) {
     const text = findingText(f);
     if (f.blocking !== false && f.path) {
       const path = normalizeScope([f.path])[0]?.replace(/:\d+(?:[-:]\d+)*$/, "").replace(/^\.\//, "");
       if (path && isSafeScopeGlob(path) && !path.startsWith(".seos/")) out.push({ path, clear: asksForScope(text) });
     }
-    out.push(...namedInText(text));
+    out.push(...namedInText(text, options), ...namedInText(f.verification, options));
   }
   return out;
+}
+
+/**
+ * A product acceptance rule about the scope of input data is not a request to modify
+ * files outside a workstream. Only subtract a complete, unambiguous rejection instruction;
+ * do not treat arbitrary "scope" prose, missing paths, or broad fix suggestions as safe.
+ */
+const INPUT_SCOPE_RULE = /^(?:reject|deny|refuse|block)\s+(?:the\s+)?(?:inputs?|payloads?|values?|data|content)\s+outside\s+(?:the\s+)?(?:approved|allowed|authori[sz]ed)\s+scope\s+with\s+(?:a\s+)?(?:structured|validation)\s+error(?:\s+before\s+returning\s+(?:a|the)\s+(?:spec|result|response))?[.!?;]?$/i;
+const SCOPE_GAP_SIGNAL = /widen|scope expansion|outside .{0,40}scope|cannot close/i;
+/*
+ * Deliberately narrow positive evidence for this input-validation false-positive
+ * case. These complete sentences describe the covered diagnostics or the verified
+ * product behavior, not authorization to modify any other file. Unknown prose
+ * (not merely text matching a known negative keyword) keeps the owner gate.
+ * Do not expand this list to arbitrary natural-language interpretations.
+ */
+const COVERED_DIAGNOSTIC_FIX = /^Use fixed (?:error )?paths for unknown keys and keep caller data out of diagnostics[.!]?$/i;
+const FOLLOW_PRODUCT_FIX = /^Apply the same policy to AI copy and prompt inputs[.!]?$/i;
+const BENIGN_PRODUCT_OBSERVATION = [
+  /^The offline adapter implements manual generation and optional AI through the existing provider[.!]?$/i,
+  /^All(?: (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten))? changed files are (?:already )?in (?:the approved )?scope(?: and matching-head CI passed)?[.!]?$/i,
+  /^(?:Two|2) reproduced defects affect diagnostic privacy and WS\d+ compatibility[.!]?$/i,
+  /^Unknown brief keys are copied into error paths[.!]?$/i,
+  /^A synthetic (?:ghp_|credential) key appeared in errors and formattedErrors, which also exposes it in CLI JSON[.!]?$/i,
+  /^The same pattern occurs for module keys and adapter options[.!]?$/i,
+  /^Assert serialized errors and CLI output omit synthetic credentials used as unknown keys at all three levels[.!]?$/i,
+  /^WS\d+ accepts about text containing 'Ask about Bearer example' and returns ok:true with the WS\d+ scope[.!]?$/i,
+  /^WS\d+ review rejects that exact specJson with unsafe_content[.!]?$/i,
+  /^WS\d+ requires a longer credential suffix than WS\d+[.!]?$/i,
+  /^Test manual and mocked AI copy(?: containing Bearer example)? and check that every successful spec passes WS\d+ review with an authorized fixture[.!]?$/i,
+];
+
+function reviewSentences(parts) {
+  return parts.filter(Boolean)
+    .flatMap((part) => String(part).split(/\n|(?<=[.!?;])\s+/))
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+}
+
+/** A basename can be ambiguous (relative to a directory or the root). Never use it as proof of coverage. */
+function hasUnresolvedFileWord(sentence, current) {
+  return textWords(sentence).some((word) => {
+    const path = asPath(word, { bare: true });
+    if (path) return !scopeCovers(current, path);
+    const bare = String(word).replace(/[.,;:!?'"\x60]+$/, "");
+    // Slash-bearing paths which the parser could not resolve are not proof of a safe file either.
+    if (bare.includes("/") && !/^https?:\/\//i.test(bare)) return true;
+    return /^[\w.-]+\.[\w]+$/.test(bare) && KNOWN_EXT.has(bare.split(".").pop().toLowerCase());
+  });
+}
+
+function remainingScopeUnclear(sentence, current) {
+  if (hasUnresolvedFileWord(sentence, current) || SCOPE_GAP_SIGNAL.test(sentence)) return true;
+  // Fail closed: not recognizing an instruction is not evidence of scope.
+  return !BENIGN_PRODUCT_OBSERVATION.some((rule) => rule.test(sentence));
+}
+
+/** The existing conservative scope-gap suspicion, before checking concrete review evidence. */
+export function reviewRequiresScopeChange(summary, findings = []) {
+  const text = [summary, ...(Array.isArray(findings) ? findings : []).map(findingText)].filter(Boolean).join("\n");
+  return /\bscope\b/i.test(text) && SCOPE_GAP_SIGNAL.test(text);
+}
+
+/** A concrete finding path, not a glob, a missing path, or an ambiguous prose fragment. */
+function concreteFindingPath(finding) {
+  if (typeof finding?.path !== "string") return null;
+  const path = finding.path.trim().replace(/:\d+(?:[-:]\d+)*$/, "").replace(/^\.\//, "");
+  return !path.includes("*") && asPath(path, { bare: true }) === path ? path : null;
+}
+
+/**
+ * Classify a suspected scope gap. To take the ordinary repair path, every open blocking
+ * finding must have a concrete in-scope file, there must be no outstanding earlier park or
+ * request for outside files, and every trigger must be accounted for by explicit input-data
+ * validation language. Otherwise keep the scope gate, even when every named path is covered.
+ */
+export function assessReviewScopeGap(db, ws, { summary, findings = [] }) {
+  const payload = { scopeGap: true, reviewSummary: summary, findings };
+  const request = scopeRequest(db, ws, { park: { type: "review_verdict", payload } });
+  const held = {
+    scopeGap: true,
+    scopePaths: request.asked,
+    ...(request.asked.length === 0 && request.alreadyAllowed.length
+      ? { scopeClassification: "named_paths_already_covered" }
+      : {}),
+  };
+  if (request.asked.length || openScopeParks(db, ws.id).length) return held;
+  if (!Array.isArray(findings) || findings.length === 0 || findings.length > 50) return held;
+  const open = findings.filter((f) => !DONE_FINDING.has(f?.status) && f?.blocking !== false);
+  if (!open.length || open.some((f) => {
+    const path = concreteFindingPath(f);
+    return f?.blocking !== true || !path || !scopeCovers(request.current, path);
+  })) return held;
+
+  // Only remove the product rule from a blocking finding's actual expected fix,
+  // never from a summary, an optional suggestion, or a separate verification note.
+  const fixes = open.map((f) => reviewSentences([f.fix, f.expected]));
+  if (!fixes.flat().some((sentence) => INPUT_SCOPE_RULE.test(sentence))) return held;
+  // A covered finding location alone is not its remedy. Every blocker needs a
+  // recognized standalone remedy. A follow-on product instruction is safe only
+  // in the same finding as a standalone product validation rule.
+  if (fixes.some((sentences) => {
+    const hasProductRule = sentences.some((sentence) => INPUT_SCOPE_RULE.test(sentence));
+    const hasDiagnosticFix = sentences.some((sentence) => COVERED_DIAGNOSTIC_FIX.test(sentence));
+    return (!hasProductRule && !hasDiagnosticFix) || sentences.some((sentence) =>
+      !INPUT_SCOPE_RULE.test(sentence) && !COVERED_DIAGNOSTIC_FIX.test(sentence) &&
+      !(hasProductRule && FOLLOW_PRODUCT_FIX.test(sentence)));
+  })) return held;
+  // Every open remedy is accounted for above. Everything else must be a
+  // recognized observation/test, including prose from nonblocking/closed findings.
+  const remaining = reviewSentences([summary, ...findings.flatMap((f) => [f?.issue, f?.problem, f?.verification])])
+    .concat(findings.filter((f) => !open.includes(f)).flatMap((f) => reviewSentences([f?.fix, f?.expected])));
+  if (remaining.some((sentence) => remainingScopeUnclear(sentence, request.current))) return held;
+
+  return {
+    scopeGap: false,
+    scopePaths: [],
+    scopeClassification: "in_scope_defect",
+    scopePathsCovered: normalizeScope(open.map(concreteFindingPath)),
+  };
 }
 
 /** True when this park event waits for a scope decision. */
@@ -195,6 +331,18 @@ export function latestPark(db, workstreamId) {
   );
 }
 
+/** True when the stream's scope was widened after its latest review verdict. */
+export function scopeWidenedSinceReview(db, workstreamId) {
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM events w WHERE w.workstream_id = ? AND json_extract(w.payload_json, '$.code') = 'scope_widened'
+           AND w.sequence > (SELECT MAX(sequence) FROM events WHERE workstream_id = ? AND type = 'review_verdict')`
+      )
+      .get(workstreamId, workstreamId)
+  );
+}
+
 /** Scope parks since the last approved review, newest first. An approval closes what came before. */
 function openScopeParks(db, workstreamId) {
   return db
@@ -215,6 +363,8 @@ function openScopeParks(db, workstreamId) {
  * earlier = the ones only an earlier park named;
  * alreadyAllowed = paths this park asks for that the scope already has;
  * parkedBy = "review" (a fix round follows) or "worker" (a resume follows).
+ * requiresInScopeDecision = a review scope gate holds even though no file remains named;
+ * a plain fixup requires widening since the review or an explicit inScope choice.
  * `park` defaults to the newest park; pass one that is not saved yet to describe it.
  */
 export function scopeRequest(db, ws, { park = latestPark(db, ws.id), current = null } = {}) {
@@ -234,6 +384,8 @@ export function scopeRequest(db, ws, { park = latestPark(db, ws.id), current = n
     earlier,
     alreadyAllowed: normalizeScope(now.filter((n) => n.clear).map((n) => n.path)).filter((g) => scopeCovers(scope, g)),
     parkedBy: park?.type === "review_verdict" ? "review" : "worker",
+    ...(park?.id && park.type === "review_verdict" && isScopePark(park) && !own.length && !earlier.length &&
+        !scopeWidenedSinceReview(db, ws.id) ? { requiresInScopeDecision: true } : {}),
   };
 }
 
