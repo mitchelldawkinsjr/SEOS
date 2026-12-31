@@ -24,7 +24,7 @@ export function ScopeRequestNotes({ scope, prRef }: { scope: ScopeRequest; prRef
           <Paths paths={scope.asked} />
         </p>
       ) : allowed.length ? (
-        <p>Every file it names is already allowed, so it can run again as it is.</p>
+        <p>Every named file is already allowed. Check for any unnamed files before explicitly approving an in-scope {scope.parkedBy === "review" ? "fix round" : "resume"}.</p>
       ) : (
         <p>
           SEOS found no file name in this request. Read{" "}
