@@ -416,7 +416,7 @@ export function readReviewVerdict(worktree, { headSha = null, criteria = [], req
     const text = readFileSync(join(worktree, ".seos", "review.json"), "utf8");
     const raw = JSON.parse(text);
     if (requireStructured && (raw?.schema_version !== 1 || raw.reviewed_commit !== headSha ||
-      !["approve", "changes_requested"].includes(raw.verdict) || !singleVerdictKey(text) ||
+      !["approve", "changes_requested"].includes(raw.verdict) || !singleVerdictKey(text) || !uniqueObjectKeys(text) ||
       !Array.isArray(raw.criteria) || !Array.isArray(raw.findings) ||
       raw.findings.some((f) => typeof f?.blocking !== "boolean"))) return null;
     if (raw?.schema_version === 1) return structuredVerdict(raw, { headSha, criteria });
@@ -567,12 +567,16 @@ function writtenReview(worktree) {
 
 // The only currently supported cosmetic repair for an approval is a malformed check hint.
 // All other evidence must already be valid and must survive correction unchanged.
-const COSMETIC_REVIEW_ERROR = /^F-\d{3,}: check_hint needs kind \(/;
+const COSMETIC_REVIEW_ERROR = /^(F-\d{3,}): check_hint needs kind \(/;
 
-function reviewEvidence(raw) {
+function reviewEvidence(raw, malformedHintIds) {
   return {
     ...raw,
-    findings: raw.findings.map(({ check_hint, ...finding }) => finding),
+    findings: raw.findings.map((finding) => {
+      if (!malformedHintIds.has(finding.id)) return finding;
+      const { check_hint, ...evidence } = finding;
+      return evidence;
+    }),
   };
 }
 
@@ -588,8 +592,11 @@ function repairableApprovalEvidence(raw, { invalid, headSha, criteria }) {
   if (raw.criteria.some((c) => !c || typeof c.id !== "string" || c.status !== "passed") ||
       new Set(raw.criteria.map((c) => c.id)).size !== raw.criteria.length ||
       raw.findings.some((f) => !f || typeof f.id !== "string" || typeof f.blocking !== "boolean")) return null;
-  const evidence = reviewEvidence(raw);
-  return validateReviewResult(evidence, { headSha, criteria }).length ? null : evidence;
+  // Only the specific hints reported malformed may change; all valid hints and absent hints
+  // are part of the original evidence. Use the raw result rather than normalized findings.
+  const malformedHintIds = new Set(invalid.map((error) => error.match(COSMETIC_REVIEW_ERROR)[1]));
+  const evidence = reviewEvidence(raw, malformedHintIds);
+  return validateReviewResult(evidence, { headSha, criteria }).length ? null : { evidence, malformedHintIds };
 }
 
 // Not spelling mistakes: the review itself does not support an approval, or covers another commit.
@@ -608,8 +615,8 @@ async function repairReview({ adapter, intent, started, invalid, read, headSha, 
   if (!started.sessionRef || started.reviewResumeVerified !== true ||
       invalid?.some((e) => REVIEW_SUBSTANCE.test(e))) return { verdict: null, usage: null };
   const before = writtenReview(intent.cwd);
-  const evidence = repairableApprovalEvidence(before, { invalid, headSha, criteria });
-  if (before?.verdict === "approve" && !evidence) return { verdict: null, usage: null };
+  const repair = repairableApprovalEvidence(before, { invalid, headSha, criteria });
+  if (before?.verdict === "approve" && !repair) return { verdict: null, usage: null };
   onLog?.({ kind: "status", text: "review file invalid · asking the reviewer to correct it" });
   const prompt = [
     invalid
@@ -632,8 +639,9 @@ async function repairReview({ adapter, intent, started, invalid, read, headSha, 
   // change. Missing, ambiguous, rejected, or substantively edited originals never approve.
   if (verdict.verdict === "approve") {
     const after = writtenReview(intent.cwd);
-    if (!evidence || after?.verdict !== "approve" ||
-        !Array.isArray(after.findings) || !isDeepStrictEqual(evidence, reviewEvidence(after)))
+    if (!repair || after?.verdict !== "approve" ||
+        !Array.isArray(after.findings) ||
+        !isDeepStrictEqual(repair.evidence, reviewEvidence(after, repair.malformedHintIds)))
       return { verdict: null, usage };
   }
   return { verdict, usage };

@@ -164,7 +164,8 @@ Reviewers write [`contracts/review-result.schema.json`](contracts/review-result.
   must be a structured result for the full, exact PR head. An approval may be repaired only when its
   original schema-v1 result already identifies that exact full commit, has unambiguous valid evidence,
   and the only validator errors concern a malformed check hint. All original evidence other than the
-  check hint must be preserved. Missing, unreadable or ambiguous original verdicts cannot become
+  specific malformed hints must be preserved, including any valid hints. Duplicate JSON keys make
+  any corrected result invalid, even a rejection. Missing, unreadable or ambiguous original verdicts cannot become
   approvals, and unsupported or unverified sessions get a fresh review.
   If that doesn't give a valid result, or the approval is not
   supported by its own criteria, findings or commit, the reviewer run fails (`no_verdict`) and is retried. A correction

@@ -737,7 +737,7 @@ test("duplicate evidence keys, including escaped spellings, cannot authorize a r
 
 test("cosmetic approval repair preserves exact substantive findings and criterion evidence", async () => {
   const criterion = { id: "AC-001", status: "passed" };
-  const verifiedBlocker = { ...blocker, id: "F-002", status: "verified" };
+  const verifiedBlocker = { ...blocker, id: "F-002", status: "verified", check_hint: { kind: "test", detail: "original regression test" } };
   const first = { verdict: "approve", criteria: [criterion], findings: [badHint, verifiedBlocker] };
   const repaired = { ...first, findings: [{ ...badHint, check_hint: { kind: "test", detail: "a test" } }, verifiedBlocker] };
   const good = await runReviewer([first, repaired], { acceptance: ["AC-001"] });
@@ -748,10 +748,48 @@ test("cosmetic approval repair preserves exact substantive findings and criterio
     { ...repaired, findings: [verifiedBlocker] },
     { ...repaired, findings: [{ ...repaired.findings[0], problem: "changed" }, verifiedBlocker] },
     { ...repaired, findings: [repaired.findings[0], { ...verifiedBlocker, status: "invalidated" }] },
+    { ...repaired, findings: [repaired.findings[0], { ...verifiedBlocker, check_hint: { kind: "test", detail: "rewritten valid hint" } }] },
+    { ...repaired, findings: [repaired.findings[0], { ...verifiedBlocker, check_hint: undefined }] },
     { ...repaired, criteria: [{ ...criterion, evidence: "invented" }] },
     { ...repaired, summary: "new claims" },
   ]) {
     const { r, starts } = await runReviewer([first, changed], { acceptance: ["AC-001"] });
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 2);
+    assert.equal(r.usage.inputTotal, 200);
+  }
+});
+
+test("cosmetic repair may change only the individually malformed hints", async () => {
+  const anotherBadHint = { ...badHint, id: "F-002" };
+  const noHint = { ...badHint, id: "F-003", check_hint: undefined };
+  const before = { verdict: "approve", findings: [badHint, anotherBadHint, noHint] };
+  const after = { verdict: "approve", findings: [
+    { ...badHint, check_hint: undefined },
+    { ...anotherBadHint, check_hint: { kind: "test", detail: "corrected second hint" } },
+    noHint,
+  ] };
+  const good = await runReviewer([before, after]);
+  assert.equal(good.r.review.verdict, "approve");
+  const added = await runReviewer([before, {
+    ...after, findings: [after.findings[0], after.findings[1], { ...noHint, check_hint: { kind: "test", detail: "invented hint" } }],
+  }]);
+  assert.equal(added.r.code, "no_verdict");
+  assert.equal(added.starts.length, 2);
+});
+
+test("a corrected rejection with duplicate object keys is not accepted", async () => {
+  for (const second of [
+    (head) => JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true, findings: [blocker],
+      criteria: [], verdict: "changes_requested",
+    }).replace('"blocking":true', '"blocking":false,"\\u0062locking":true'),
+    (head) => JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true, findings: [blocker],
+      criteria: [], verdict: "changes_requested",
+    }).replace('"problem":"p"', '"problem":"old evidence","problem":"p"'),
+  ]) {
+    const { r, starts } = await runReviewer([null, second]);
     assert.equal(r.code, "no_verdict");
     assert.equal(starts.length, 2);
     assert.equal(r.usage.inputTotal, 200);
