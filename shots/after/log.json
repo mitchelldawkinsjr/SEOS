@@ -1,0 +1,442 @@
+[
+ {
+  "size": "phone",
+  "name": "status",
+  "doc": 390,
+  "client": 390,
+  "inner": 390,
+  "wide": [
+   "THEAD.:491",
+   "TR.:491",
+   "TH.:429",
+   "TH.:491"
+  ]
+ },
+ {
+  "size": "phone",
+  "name": "epics",
+  "doc": 390,
+  "client": 390,
+  "inner": 390,
+  "wide": []
+ },
+ {
+  "size": "phone",
+  "name": "epic",
+  "doc": 390,
+  "client": 390,
+  "inner": 390,
+  "wide": [
+   "THEAD.:660",
+   "TR.:660",
+   "TH.:484",
+   "TH.:564"
+  ]
+ },
+ {
+  "size": "phone",
+  "name": "economics",
+  "doc": 390,
+  "client": 390,
+  "inner": 390,
+  "wide": [
+   "THEAD.:526",
+   "TR.:526",
+   "TH.:392",
+   "TH.:526"
+  ]
+ },
+ {
+  "size": "phone",
+  "name": "context",
+  "doc": 390,
+  "client": 390,
+  "inner": 390,
+  "wide": [
+   "THEAD.:395",
+   "TR.:395",
+   "TH.:395",
+   "TBODY.:395"
+  ]
+ },
+ {
+  "size": "phone",
+  "name": "needs-you",
+  "doc": 390,
+  "client": 390,
+  "inner": 390,
+  "wide": []
+ },
+ {
+  "size": "phone",
+  "name": "runtime",
+  "doc": 390,
+  "client": 390,
+  "inner": 390,
+  "wide": [
+   "THEAD.:654",
+   "TR.:654",
+   "TH.:400",
+   "TH.:480"
+  ]
+ },
+ {
+  "size": "phone",
+  "name": "inbox",
+  "doc": 4369,
+  "client": 390,
+  "inner": 1560,
+  "wide": [
+   "STRONG.:4369"
+  ]
+ },
+ {
+  "size": "phone",
+  "name": "plane",
+  "doc": 390,
+  "client": 390,
+  "inner": 390,
+  "wide": []
+ },
+ {
+  "size": "phone",
+  "name": "settings",
+  "doc": 390,
+  "client": 390,
+  "inner": 390,
+  "wide": []
+ },
+ {
+  "size": "unfolded",
+  "name": "status",
+  "doc": 686,
+  "client": 686,
+  "inner": 686,
+  "wide": []
+ },
+ {
+  "size": "unfolded",
+  "name": "epics",
+  "doc": 686,
+  "client": 686,
+  "inner": 686,
+  "wide": []
+ },
+ {
+  "size": "unfolded",
+  "name": "epic",
+  "doc": 686,
+  "client": 686,
+  "inner": 686,
+  "wide": []
+ },
+ {
+  "size": "unfolded",
+  "name": "economics",
+  "doc": 686,
+  "client": 686,
+  "inner": 686,
+  "wide": [
+   "THEAD.:693",
+   "TR.:693",
+   "TH.:693",
+   "TBODY.:693"
+  ]
+ },
+ {
+  "size": "unfolded",
+  "name": "context",
+  "doc": 686,
+  "client": 686,
+  "inner": 686,
+  "wide": []
+ },
+ {
+  "size": "unfolded",
+  "name": "needs-you",
+  "doc": 686,
+  "client": 686,
+  "inner": 686,
+  "wide": []
+ },
+ {
+  "size": "unfolded",
+  "name": "runtime",
+  "doc": 686,
+  "client": 686,
+  "inner": 686,
+  "wide": []
+ },
+ {
+  "size": "unfolded",
+  "name": "inbox",
+  "doc": 4369,
+  "client": 686,
+  "inner": 2744,
+  "wide": [
+   "STRONG.:4369"
+  ]
+ },
+ {
+  "size": "unfolded",
+  "name": "plane",
+  "doc": 686,
+  "client": 686,
+  "inner": 686,
+  "wide": []
+ },
+ {
+  "size": "unfolded",
+  "name": "settings",
+  "doc": 686,
+  "client": 686,
+  "inner": 686,
+  "wide": []
+ },
+ {
+  "size": "tablet",
+  "name": "status",
+  "doc": 768,
+  "client": 768,
+  "inner": 768,
+  "wide": []
+ },
+ {
+  "size": "tablet",
+  "name": "epics",
+  "doc": 768,
+  "client": 768,
+  "inner": 768,
+  "wide": []
+ },
+ {
+  "size": "tablet",
+  "name": "epic",
+  "doc": 768,
+  "client": 768,
+  "inner": 768,
+  "wide": []
+ },
+ {
+  "size": "tablet",
+  "name": "economics",
+  "doc": 768,
+  "client": 768,
+  "inner": 768,
+  "wide": []
+ },
+ {
+  "size": "tablet",
+  "name": "context",
+  "doc": 768,
+  "client": 768,
+  "inner": 768,
+  "wide": []
+ },
+ {
+  "size": "tablet",
+  "name": "needs-you",
+  "doc": 768,
+  "client": 768,
+  "inner": 768,
+  "wide": []
+ },
+ {
+  "size": "tablet",
+  "name": "runtime",
+  "doc": 768,
+  "client": 768,
+  "inner": 768,
+  "wide": []
+ },
+ {
+  "size": "tablet",
+  "name": "inbox",
+  "doc": 4377,
+  "client": 768,
+  "inner": 3072,
+  "wide": [
+   "STRONG.:4377"
+  ]
+ },
+ {
+  "size": "tablet",
+  "name": "plane",
+  "doc": 768,
+  "client": 768,
+  "inner": 768,
+  "wide": []
+ },
+ {
+  "size": "tablet",
+  "name": "settings",
+  "doc": 768,
+  "client": 768,
+  "inner": 768,
+  "wide": []
+ },
+ {
+  "size": "laptop",
+  "name": "status",
+  "doc": 1024,
+  "client": 1024,
+  "inner": 1024,
+  "wide": []
+ },
+ {
+  "size": "laptop",
+  "name": "epics",
+  "doc": 1024,
+  "client": 1024,
+  "inner": 1024,
+  "wide": []
+ },
+ {
+  "size": "laptop",
+  "name": "epic",
+  "doc": 1024,
+  "client": 1024,
+  "inner": 1024,
+  "wide": []
+ },
+ {
+  "size": "laptop",
+  "name": "economics",
+  "doc": 1024,
+  "client": 1024,
+  "inner": 1024,
+  "wide": []
+ },
+ {
+  "size": "laptop",
+  "name": "context",
+  "doc": 1024,
+  "client": 1024,
+  "inner": 1024,
+  "wide": []
+ },
+ {
+  "size": "laptop",
+  "name": "needs-you",
+  "doc": 1024,
+  "client": 1024,
+  "inner": 1024,
+  "wide": []
+ },
+ {
+  "size": "laptop",
+  "name": "runtime",
+  "doc": 1024,
+  "client": 1024,
+  "inner": 1024,
+  "wide": []
+ },
+ {
+  "size": "laptop",
+  "name": "inbox",
+  "doc": 4377,
+  "client": 1024,
+  "inner": 1024,
+  "wide": [
+   "STRONG.:4377"
+  ]
+ },
+ {
+  "size": "laptop",
+  "name": "plane",
+  "doc": 1024,
+  "client": 1024,
+  "inner": 1024,
+  "wide": []
+ },
+ {
+  "size": "laptop",
+  "name": "settings",
+  "doc": 1024,
+  "client": 1024,
+  "inner": 1024,
+  "wide": []
+ },
+ {
+  "size": "desktop",
+  "name": "status",
+  "doc": 1440,
+  "client": 1440,
+  "inner": 1440,
+  "wide": []
+ },
+ {
+  "size": "desktop",
+  "name": "epics",
+  "doc": 1440,
+  "client": 1440,
+  "inner": 1440,
+  "wide": []
+ },
+ {
+  "size": "desktop",
+  "name": "epic",
+  "doc": 1440,
+  "client": 1440,
+  "inner": 1440,
+  "wide": []
+ },
+ {
+  "size": "desktop",
+  "name": "economics",
+  "doc": 1440,
+  "client": 1440,
+  "inner": 1440,
+  "wide": []
+ },
+ {
+  "size": "desktop",
+  "name": "context",
+  "doc": 1440,
+  "client": 1440,
+  "inner": 1440,
+  "wide": []
+ },
+ {
+  "size": "desktop",
+  "name": "needs-you",
+  "doc": 1440,
+  "client": 1440,
+  "inner": 1440,
+  "wide": []
+ },
+ {
+  "size": "desktop",
+  "name": "runtime",
+  "doc": 1440,
+  "client": 1440,
+  "inner": 1440,
+  "wide": []
+ },
+ {
+  "size": "desktop",
+  "name": "inbox",
+  "doc": 4417,
+  "client": 1440,
+  "inner": 1440,
+  "wide": [
+   "STRONG.:4417"
+  ]
+ },
+ {
+  "size": "desktop",
+  "name": "plane",
+  "doc": 1440,
+  "client": 1440,
+  "inner": 1440,
+  "wide": []
+ },
+ {
+  "size": "desktop",
+  "name": "settings",
+  "doc": 1440,
+  "client": 1440,
+  "inner": 1440,
+  "wide": []
+ }
+]
