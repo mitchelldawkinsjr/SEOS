@@ -1491,6 +1491,13 @@ select {
   margin-left: 0;
 }
 
+/* Flex rows: a long word wraps inside the row instead of stretching it. */
+.attn-head > *,
+.plain-list li > *,
+.readiness li > * {
+  min-width: 0;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
