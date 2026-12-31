@@ -83,12 +83,10 @@
  {
   "size": "phone",
   "name": "inbox",
-  "doc": 4369,
+  "doc": 390,
   "client": 390,
-  "inner": 1560,
-  "wide": [
-   "STRONG.:4369"
-  ]
+  "inner": 390,
+  "wide": []
  },
  {
   "size": "phone",
@@ -170,12 +168,10 @@
  {
   "size": "unfolded",
   "name": "inbox",
-  "doc": 4369,
+  "doc": 686,
   "client": 686,
-  "inner": 2744,
-  "wide": [
-   "STRONG.:4369"
-  ]
+  "inner": 686,
+  "wide": []
  },
  {
   "size": "unfolded",
@@ -252,12 +248,10 @@
  {
   "size": "tablet",
   "name": "inbox",
-  "doc": 4377,
+  "doc": 768,
   "client": 768,
-  "inner": 3072,
-  "wide": [
-   "STRONG.:4377"
-  ]
+  "inner": 768,
+  "wide": []
  },
  {
   "size": "tablet",
@@ -334,12 +328,10 @@
  {
   "size": "laptop",
   "name": "inbox",
-  "doc": 4377,
+  "doc": 1024,
   "client": 1024,
   "inner": 1024,
-  "wide": [
-   "STRONG.:4377"
-  ]
+  "wide": []
  },
  {
   "size": "laptop",
@@ -416,12 +408,10 @@
  {
   "size": "desktop",
   "name": "inbox",
-  "doc": 4417,
+  "doc": 1440,
   "client": 1440,
   "inner": 1440,
-  "wide": [
-   "STRONG.:4417"
-  ]
+  "wide": []
  },
  {
   "size": "desktop",
