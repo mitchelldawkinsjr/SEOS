@@ -2946,6 +2946,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
               ? `Launch failed ${streak} times in a row; parked for a human (resume to retry): ${message || code}`
               : `Launch failed: ${message || code}`,
             code: parked ? "launch_failures" : code,
+            ...(parked ? { cause: code } : {}), // what the last run died of, for metrics and the next prompt
             correlationId,
             attemptId: attempt.id,
             released: true,
