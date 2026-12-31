@@ -1,4 +1,4 @@
-/** The worker strip: what it says about attached workers and cloud agents, and its phone size. */
+/** The worker strip: what it says about attached workers and cloud agents, and its one-line form at every size. */
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "vite";
@@ -33,10 +33,10 @@ after(async () => {
   await vite?.close();
 });
 
-async function openConsole({ width, height, workers, cloud }) {
+async function openConsole({ width, height, workers, cloud, touch = false }) {
   server ??= await startConsoleServer();
   browser ??= await chromium.launch();
-  const context = await browser.newContext({ viewport: { width, height } });
+  const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
   const base = buildReviewFixture();
   await installFixtureRoutes(context, {
     fixture: {
@@ -78,33 +78,44 @@ test("cloud wording covers working, waiting, none now and none ever", () => {
   assert.equal(lib.workerStatus({ ...CLOUD, status: "quiet" }), "no word");
 });
 
-test("on a phone the strip is one line until it is opened", { skip: browserMissing }, async () => {
-  const { page, strip, close } = await openConsole({ width: 390, height: 844, workers: [...MACS, CLOUD], cloud: { ...NONE, working: 1 } });
-  try {
-    const summary = strip.getByRole("button", { name: /1 needs login/ });
-    assert.match(await summary.innerText(), /1 cloud working/);
-    assert.equal(await strip.getByText("Claude Code").isVisible(), false);
-    assert.ok((await strip.boundingBox()).height <= 40, "closed strip is one line");
+for (const [name, width, height] of [["phone", 390, 844], ["tablet", 768, 1024], ["desktop", 1440, 900]]) {
+  test(`on a ${name} the strip is one line until it is opened`, { skip: browserMissing }, async () => {
+    const { page, strip, close } = await openConsole({ width, height, workers: [...MACS, CLOUD], cloud: { ...NONE, working: 1 } });
+    try {
+      const summary = strip.getByRole("button", { name: /1 needs login/ });
+      assert.match(await summary.innerText(), /1 cloud working/);
+      assert.equal(await strip.getByText("Claude Code").isVisible(), false);
+      assert.ok((await strip.boundingBox()).height <= 40, "closed strip is one line");
 
-    await summary.click();
-    assert.equal(await summary.getAttribute("aria-expanded"), "true");
-    const link = strip.getByRole("link", { name: /B: Restore button/ });
-    assert.equal(await link.getAttribute("href"), "/epics/epic-m1");
-    assert.equal(await strip.getByRole("button", { name: "Claude login needed" }).isVisible(), true);
-    assert.ok((await strip.boundingBox()).height <= 844 / 2 + 40, "open strip leaves the page visible");
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
-  } finally {
-    await close();
-  }
-});
+      await summary.click();
+      assert.equal(await summary.getAttribute("aria-expanded"), "true");
+      const link = strip.getByRole("link", { name: /B: Restore button/ });
+      assert.equal(await link.getAttribute("href"), "/epics/epic-m1");
+      assert.equal(await strip.getByRole("button", { name: "Claude login needed" }).isVisible(), true);
+      assert.equal(await strip.getByText("Mitchells-MacBook-Pro-5").isVisible(), true);
+      assert.ok((await strip.boundingBox()).height <= height / 2 + 40, "open strip leaves the page visible");
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 
-test("on a desktop every worker shows without a tap, and no cloud agents is said in words", { skip: browserMissing }, async () => {
-  const { page, strip, close } = await openConsole({ width: 1440, height: 900, workers: MACS, cloud: { ...NONE, last: { agent: "claude-code", lastSeenAt: at(660) } } });
+      // From the keyboard: Enter closes it, Space opens it again.
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await link.isVisible(), false);
+      await page.keyboard.press("Space");
+      assert.equal(await link.isVisible(), true);
+    } finally {
+      await close();
+    }
+  });
+}
+
+test("the open strip says in words that no cloud agent is working, and a tap opens it", { skip: browserMissing }, async () => {
+  const { page, strip, close } = await openConsole({ width: 390, height: 844, touch: true, workers: MACS, cloud: { ...NONE, last: { agent: "claude-code", lastSeenAt: at(660) } } });
   try {
-    assert.equal(await strip.getByRole("button", { name: /1 busy/ }).isVisible(), false);
-    assert.equal(await strip.getByText("Mitchells-MacBook-Pro-5").isVisible(), true);
-    assert.equal(await strip.getByText("No cloud agents working · last was Claude Code, 11h ago").isVisible(), true);
-    assert.equal(await page.getByText("No cloud agents working · last was Claude Code, 11h ago.", { exact: true }).isVisible(), true, "the Status page says it too");
+    const words = "No cloud agents working · last was Claude Code, 11h ago";
+    assert.equal(await strip.getByText(words).isVisible(), false);
+    await strip.getByRole("button", { name: /1 busy/ }).tap();
+    assert.equal(await strip.getByText(words).isVisible(), true);
+    assert.equal(await page.getByText(`${words}.`, { exact: true }).isVisible(), true, "the Status page says it too");
   } finally {
     await close();
   }

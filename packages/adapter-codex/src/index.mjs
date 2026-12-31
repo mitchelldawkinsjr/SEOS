@@ -154,11 +154,15 @@ export function createCodexAdapter({
         );
         const text = String(stdout || "");
         let sessionId = null;
+        const threadIds = new Set();
+        let completedTurn = false;
         for (const line of text.split("\n")) {
           try {
             const ev = JSON.parse(line);
             if (ev?.session_id) sessionId = ev.session_id;
             if (ev?.thread_id) sessionId = sessionId || ev.thread_id;
+            if (ev?.type === "thread.started" && typeof ev.thread_id === "string" && ev.thread_id) threadIds.add(ev.thread_id);
+            if (ev?.type === "turn.completed") completedTurn = true;
           } catch {
             /* non-json progress line */
           }
@@ -170,6 +174,7 @@ export function createCodexAdapter({
           ok: true,
           runRef: sessionId || `codex_${correlationId}`,
           sessionRef: sessionId,
+          reviewResumeVerified: completedTurn && threadIds.size === 1 && threadIds.has(sessionId),
           correlationId,
           model: resolved.modelId,
           label: resolved.label,

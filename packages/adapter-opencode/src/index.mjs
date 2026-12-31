@@ -212,10 +212,24 @@ export function createOpenCodeAdapter({
         timeoutMs: Number(intent?.timeoutMs || process.env.SEOS_OPENCODE_TIMEOUT_MS || 600_000),
       });
 
-      if (!result.ok && !(!result.timedOut && finishedDespiteRefusal(result.stdout))) {
+      const finished = result.ok || (!result.timedOut && finishedDespiteRefusal(result.stdout));
+      // A runner that keeps no stderr apart puts it in `error`, which is only stdout's tail when there is stdout.
+      const plain = finished ? "" : result.stderr ?? (result.stdout ? "" : result.error);
+      const limit = result.timedOut ? null : opencodeLimitHit(result.stdout, plain);
+      if (limit) {
         return {
           ok: false,
-          code: !result.timedOut && OPENCODE_LIMIT.test(String(result.error || "")) ? "rate_limited" : result.code || (result.timedOut ? "timeout" : "launch_failed"),
+          code: "rate_limited",
+          message: limit.message,
+          ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}),
+          timedOut: false,
+          launch_unknown: false,
+        };
+      }
+      if (!finished) {
+        return {
+          ok: false,
+          code: result.code || (result.timedOut ? "timeout" : "launch_failed"),
           message: result.error,
           timedOut: Boolean(result.timedOut),
           launch_unknown: false,
@@ -223,6 +237,16 @@ export function createOpenCodeAdapter({
       }
 
       const usage = extractUsage(result.stdout);
+      // -s is only a requested ID. The CLI must report that same session in its
+      // JSON event stream before a format-only continuation can be trusted.
+      const observedSessions = new Set();
+      for (const line of String(result.stdout || "").split("\n")) {
+        try {
+          const event = JSON.parse(line);
+          if (typeof event.sessionID === "string" && event.sessionID) observedSessions.add(event.sessionID);
+        } catch { /* non-JSON progress */ }
+      }
+      const reviewResumeVerified = observedSessions.size === 1 && observedSessions.has(sessionId);
       const runRef = `run_${randomUUID()}`;
       const record = {
         runRef,
@@ -240,6 +264,7 @@ export function createOpenCodeAdapter({
         ok: true,
         runRef,
         sessionRef: sessionId,
+        reviewResumeVerified,
         state: "terminal",
         model,
         modelResolve: resolved,
@@ -379,9 +404,57 @@ export function finishedDespiteRefusal(stdout) {
   return finished;
 }
 
-/** OpenCode Go allowance spent (weekly/5-hour/monthly cap, 429, no credits): park, don't retry. */
+/**
+ * OpenCode Go's allowance is spent (5-hour, weekly or monthly cap, 429, empty balance). The kind of
+ * limit has to be named, so a context, output-token or step limit is not taken for a spent plan.
+ */
 export const OPENCODE_LIMIT =
-  /\b(weekly|monthly|daily|5-hour|rolling|usage|rate)[ -]limit\b|limit (reached|exceeded)|quota (exceeded|exhausted|reached)|insufficient (credits|balance|quota)|too many requests|\b429\b/i;
+  /\b(weekly|monthly|daily|5-hour|five-hour|rolling|usage|rate|spending|subscription|plan|OpenCode Go|Go)[ -]limit\b|\blimit for (your )?(OpenCode )?Go\b|\bfree usage exceeded\b|\bquota (is )?(exceeded|exhausted|reached|used up)|\binsufficient (credits|balance|quota|funds)|\bbalance is empty\b|\btoo many requests\b|(?<![:\d.])\b429\b(?![:\d])/i;
+
+/** Provider error types and statuses that mean the same whatever the wording. */
+const LIMIT_TYPE = /quota|rate[ ._-]?limit|usage[ ._-]?limit|insufficient_(credits|balance|funds)/i;
+const LIMIT_STATUS = new Set([402, 429]);
+
+/**
+ * The limit that ended an `opencode run --format json`, as { message, resetsAt }, or null.
+ * On stdout only the CLI's own error events count, never what the agent or a tool printed, and a limit
+ * the run got past (its last step finished) is not a hit. `stderr` is plain text, read line by line.
+ */
+export function opencodeLimitHit(stdout = "", stderr = "", now = Date.now()) {
+  let hit = null;
+  for (const line of String(stdout || "").split("\n")) {
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (e?.type === "step_finish" && e.part?.reason === "stop") hit = null;
+    if (e?.type !== "error") continue;
+    const err = e.error && typeof e.error === "object" ? e.error : { message: e.error || e.message };
+    const message = String(err.data?.message || err.message || "");
+    const status = Number(err.status ?? err.statusCode ?? err.data?.statusCode);
+    if (LIMIT_TYPE.test(String(err.type || err.name || "")) || LIMIT_STATUS.has(status) || OPENCODE_LIMIT.test(message)) {
+      hit = { message: (message || `OpenCode refused the request (${err.type || status})`).slice(0, 2000), resetsAt: resetTime(err, message, now) };
+    }
+  }
+  if (hit) return hit;
+  const plain = String(stderr || "").split("\n").find((l) => OPENCODE_LIMIT.test(l));
+  return plain ? { message: plain.trim().slice(0, 2000), resetsAt: resetTime({}, plain, now) } : null;
+}
+
+const UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+
+/** When the provider says the limit resets, as ISO: a `resetsAt`, a retry-after in seconds, or "resets in 2 days 3 hours". */
+function resetTime(err, message, now) {
+  const at = Date.parse(err.resetsAt || err.data?.resetsAt || "");
+  if (at > now) return new Date(at).toISOString();
+  const headers = err.response?.headers || err.data?.responseHeaders || {};
+  let wait = Number(err.retryAfter ?? headers["retry-after"]) * 1000 || 0;
+  const said = /\bresets? in ((?:\d+ ?(?:d|h|m(?!o)|s)[a-z]*[ ,]*(?:and )?)+)/i.exec(message)?.[1];
+  if (!wait && said) for (const [, n, unit] of said.matchAll(/(\d+) ?([dhms])/gi)) wait += Number(n) * UNIT_MS[unit.toLowerCase()];
+  return wait > 0 ? new Date(now + wait).toISOString() : null;
+}
 
 async function defaultRunner({ bin, args, timeoutMs = 120_000, cwd } = {}) {
   try {
@@ -407,6 +480,7 @@ async function defaultRunner({ bin, args, timeoutMs = 120_000, cwd } = {}) {
       error: base.slice(0, 2000),
       timedOut,
       stdout: String(err?.stdout || ""),
+      stderr,
       code: timedOut ? "timeout" : "launch_failed",
     };
   }

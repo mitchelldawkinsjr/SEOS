@@ -281,6 +281,7 @@ export function listWaitingFeed(store, { asOf = now() } = {}) {
     };
     const scope = scopeAsk || reviewPark ? scopeRequest(db, ws, { park: last }) : null;
     if (scope && (scopeAsk || scope.asked.length)) {
+      if (reviewPark && !scope.asked.length) row.action = streamAction(ws.id, "review");
       row.scope = {
         ...scope,
         heldBecause: heldBecause(db, ws.id, last, scope),

@@ -48,7 +48,9 @@ export function collectAttention({ store, boardErrors = [], consoleUrl = "", now
       const why = scope
         ? scope.asked.length
           ? `needs your OK to change ${listPaths(scope.asked.map((f) => `\`${f}\``), 10)}`
-          : `needs a scope change: ${heldReason(scope)}`
+          : scope.alreadyAllowed?.length
+            ? `named files are already in scope (${listPaths(scope.alreadyAllowed.map((f) => `\`${f}\``), 10)}); confirm any unnamed files or approve an in-scope ${scope.parkedBy === "review" ? "fix round" : "resume"}`
+            : `needs a scope change: ${heldReason(scope)}`
         : v?.accepted === false
           ? "review rejected again — repair limit reached"
           : "needs a decision";
