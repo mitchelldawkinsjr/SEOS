@@ -657,6 +657,7 @@ async function runLaunch(launch, env, opts, scope) {
       ok: false,
       code: started.code || "launch_failed",
       message: started.message || started.code || "launch failed",
+      ...(started.resetsAt ? { resetsAt: started.resetsAt } : {}),
       // A failed run can still have spent provider quota: report it so it is accounted.
       usage: started.usage || null,
       model: started.model || null,

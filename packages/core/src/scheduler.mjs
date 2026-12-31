@@ -49,6 +49,7 @@ export function createScheduler({
       }
 
       store.retireMergedReviewers?.();
+      store.releaseOpencodeLimitParks?.();
       const matrix = store.getModelMatrix?.().overrides || {};
       const workstreams = store.listWorkstreams();
       // Cooldown streams with repeated remote launch failures so one bad stream
@@ -179,6 +180,11 @@ export function createScheduler({
         if (claudeUntil > Date.now()) {
           if (matrixIntent.provider === "ChatGPT Plus") matrixIntent = codexFallback(matrixIntent, { claudeLimited: true });
           matrixIntent = claudeLimitFallback(matrixIntent, claudeUntil);
+        }
+        // Last, so no other stand-in can put the launch back on OpenCode while its limit is used up.
+        const opencodeUntil = Number(store.opencodeLimitedUntil?.() || 0);
+        if (matrixIntent.provider === "OpenCode Go" && opencodeUntil > Date.now()) {
+          matrixIntent = opencodeLimitFallback(matrixIntent, { until: opencodeUntil, claudeUntil, avoid: otherSideProvider(store, ws, matrix) });
         }
         const intent = buildLaunchIntent(store, ws, matrixIntent);
 
@@ -451,6 +457,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
     provider: matrixIntent.provider,
     // e.g. Composer when Cursor is off: shows why a stream ran on its fallback model.
     ...(matrixIntent.fallbackFrom ? { fallbackFrom: matrixIntent.fallbackFrom } : {}),
+    ...(matrixIntent.fallbackReason ? { fallbackReason: matrixIntent.fallbackReason } : {}),
     scopeGlobs: ws.scopeGlobs,
     title,
     githubIssueRef: hubRef,
@@ -769,7 +776,8 @@ export function reviewerMatrixIntent() {
  * explicitly; SEOS does not auto-classify complexity.
  */
 /**
- * While OpenCode Go's allowance is spent, set SEOS_V2_OPENCODE_FALLBACK:
+ * A used-up OpenCode Go limit moves its launches by itself (opencodeLimitFallback). To keep them off
+ * OpenCode Go for another reason, or to choose the stand-in, set SEOS_V2_OPENCODE_FALLBACK:
  *   - `codex` | `sol` | `chatgpt` → GPT-6.2 Sol via ChatGPT Plus
  *   - `claude` | `sonnet` → Sonnet 5.5 via Claude Pro
  * Every OpenCode Go row (GLM 5.3, DeepSeek Flash) moves there; unset restores the matrix.
@@ -808,6 +816,41 @@ function withFallbacks(intent) {
 export function claudeLimitFallback(intent, until = 0, now = Date.now()) {
   if (intent?.provider !== "Claude Pro" || !(Number(until) > now)) return intent;
   return { ...intent, label: "GPT-6.2 Sol", provider: "ChatGPT Plus", fallbackFrom: intent.fallbackFrom || intent.label };
+}
+
+/**
+ * While OpenCode Go's limit is used up (`until`, set by a hit), its launches run on Sonnet 5.5 or
+ * GPT-6.2 Sol, with no setting to change. Skips a provider that is spent too (Claude's own window, or
+ * one the owner marked spent with a fallback setting) and prefers one other than `avoid`, so the
+ * writer and the reviewer of a stream stay on different models where both are open. With everything
+ * spent it picks Sol, whose limit parks the stream instead of bouncing it.
+ */
+export function opencodeLimitFallback(intent, { until = 0, claudeUntil = 0, avoid = null, now = Date.now(), env = process.env } = {}) {
+  if (intent?.provider !== "OpenCode Go" || !(Number(until) > now)) return intent;
+  const markedSpent = (v) => !["", "off"].includes(String(v || "").toLowerCase().trim());
+  const sonnet = { label: "Sonnet 5.5", provider: "Claude Pro" };
+  const sol = { label: "GPT-6.2 Sol", provider: "ChatGPT Plus" };
+  const open = [
+    !(Number(claudeUntil) > now) && !markedSpent(env.SEOS_V2_REVIEWER_FALLBACK) ? sonnet : null,
+    !markedSpent(env.SEOS_V2_CODEX_FALLBACK) ? sol : null,
+  ].filter(Boolean);
+  const pick = open.find((o) => o.provider !== avoid) || open[0] || sol;
+  return { ...intent, ...pick, fallbackFrom: intent.fallbackFrom || intent.label, fallbackReason: "opencode_limit" };
+}
+
+/** The provider on the other side of a stream's review: who will review it, or for a reviewer, who wrote it last. */
+function otherSideProvider(store, ws, matrix) {
+  try {
+    if (String(ws.role || "").toLowerCase().includes("review")) {
+      const target = findReviewTarget(store, ws);
+      const label = String((target && store.latestSession?.(target.workstreamId)?.label) || "");
+      return /sonnet|opus|claude/i.test(label) ? "Claude Pro" : /gpt/i.test(label) ? "ChatGPT Plus" : null;
+    }
+    const entry = (store.getApprovedPlan?.(ws.epicId)?.plan?.workstreams || []).find((p) => p.reviewsKey === ws.key);
+    return entry ? mapRoleToMatrixIntent(entry.role || "reviewer", { tier: entry.tier || null, matrix }).provider : null;
+  } catch {
+    return null; // a preference only: never block a launch on it
+  }
 }
 
 /** Stable [0, 1) bucket per stream (FNV-1a), so every attempt of a stream stays in one A/B arm. */

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createOpenCodeAdapter, probeOpenCode } from "../src/index.mjs";
+import { createOpenCodeAdapter, opencodeLimitHit, probeOpenCode } from "../src/index.mjs";
 
 describe("adapter-opencode", () => {
   it("capabilities report probe and paid routes off", async () => {
@@ -150,7 +150,7 @@ describe("adapter-opencode", () => {
     );
   });
 
-  it("a spent OpenCode Go allowance is rate_limited (parked), other failures are not", async () => {
+  it("a spent OpenCode Go allowance is rate_limited, other failures are not", async () => {
     const run = (error) =>
       createOpenCodeAdapter({
         live: true,
@@ -160,7 +160,67 @@ describe("adapter-opencode", () => {
     for (const msg of ["You have reached your weekly limit for OpenCode Go", "Error: 429 Too Many Requests", "usage limit reached, resets Monday", "insufficient credits"]) {
       assert.equal((await run(msg)).code, "rate_limited", msg);
     }
-    assert.equal((await run("SyntaxError in tool call")).code, "launch_failed");
+    for (const msg of ["SyntaxError in tool call", "context limit exceeded", "output token limit reached", "step limit reached", "at run (src/quota.ts:429:12)"]) {
+      assert.equal((await run(msg)).code, "launch_failed", msg);
+    }
+  });
+
+  // What `opencode run --format json` printed on Dec 30 2026 when Go ran out (ids replaced).
+  const START = '{"type":"step_start","timestamp":1798681552698,"sessionID":"ses_1","part":{"id":"prt_1","type":"step-start"}}';
+  const GO_USED_UP =
+    '{"type":"error","timestamp":1798681552726,"sessionID":"ses_1","error":{"type":"provider.quota","message":"Your OpenCode Go limit is used up. Use balance is on, but your balance is empty. Add balance at https://opencode.ai/console/org_X/billing?credits=1 to keep going, or wait until the limit resets.","status":402,"response":{"body":"{\\"error\\":{\\"type\\":\\"invalid_request_error\\"}}"}}}';
+
+  it("reads the used-up Go limit from OpenCode's own error event, through both runners' failure shape", async () => {
+    const out = [START, GO_USED_UP].join("\n");
+    const start = (result) =>
+      createOpenCodeAdapter({
+        live: true,
+        runner: async ({ args }) => (args[0] === "run" ? result : { ok: true, stdout: args[0] === "models" ? "opencode/big-pickle\n" : "1.0.0\n" }),
+      }).start({ prompt: "hi", model: "opencode/big-pickle" }, `c_${Math.random()}`);
+    const failed = { ok: false, code: "launch_failed", error: out, stdout: out, stderr: "" };
+    const r = await start(failed);
+    assert.equal(r.code, "rate_limited");
+    assert.match(r.message, /^Your OpenCode Go limit is used up\./, "the message, not the raw event stream");
+    assert.equal("resetsAt" in r, false, "this message gives no reset time");
+    assert.equal((await start({ ok: true, stdout: out, stderr: "" })).code, "rate_limited", "whatever the exit code");
+    assert.equal((await start({ ...failed, timedOut: true, code: "timeout" })).code, "timeout");
+
+    // The agent's own words and tool output are not OpenCode's error.
+    const talk = [
+      JSON.stringify({ type: "text", part: { text: "Added a test for: Your OpenCode Go limit is used up (429 Too Many Requests)" } }),
+      JSON.stringify({ type: "tool_use", part: { tool: "bash", state: { output: "usage limit reached" } } }),
+      START,
+    ].join("\n");
+    assert.equal((await start({ ...failed, error: talk, stdout: talk })).code, "launch_failed");
+  });
+
+  it("opencodeLimitHit: similar wordings, ordinary errors, limits the run got past, reset times", () => {
+    const now = Date.parse("2026-12-31T00:00:00Z");
+    const ev = (error) => JSON.stringify({ type: "error", error });
+    for (const e of [
+      { message: "Weekly usage limit reached" },
+      { message: "You have reached your limit for OpenCode Go" },
+      { message: "Free usage exceeded, subscribe to Go" },
+      { type: "provider.quota", message: "Add credits to continue" },
+      { name: "APIError", data: { message: "Request refused", statusCode: 429 } },
+    ]) assert.ok(opencodeLimitHit(ev(e), "", now), JSON.stringify(e));
+    for (const e of [
+      { message: "context limit exceeded" },
+      { message: "Maximum output token limit reached" },
+      { type: "provider.auth", message: "Invalid API key", status: 401 },
+      { message: "socket hang up" },
+    ]) assert.equal(opencodeLimitHit(ev(e), "", now), null, JSON.stringify(e));
+
+    const done = JSON.stringify({ type: "step_finish", part: { reason: "stop" } });
+    assert.equal(opencodeLimitHit([ev({ status: 429, message: "slow down" }), done].join("\n")), null, "retried and finished");
+
+    const reset = (e) => opencodeLimitHit(ev({ type: "provider.quota", message: "Limit", ...e }), "", now).resetsAt;
+    assert.equal(reset({}), null);
+    assert.equal(reset({ resetsAt: "2026-12-31T04:00:00Z" }), "2026-12-31T04:00:00.000Z");
+    assert.equal(reset({ resetsAt: "2026-12-30T04:00:00Z" }), null, "a time that has passed says nothing");
+    assert.equal(reset({ response: { headers: { "retry-after": "7200" } } }), "2026-12-31T02:00:00.000Z");
+    assert.equal(reset({ message: "5-hour limit reached. Resets in 2 hours 15 min." }), "2026-12-31T02:15:00.000Z");
+    assert.equal(reset({ message: "Weekly limit reached, resets in 3 days" }), "2027-01-03T00:00:00.000Z");
   });
 
   it("probeOpenCode surfaces binary failure", async () => {

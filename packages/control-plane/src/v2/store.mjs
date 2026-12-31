@@ -16,6 +16,7 @@ import {
   summarizeOwnerBudget,
 } from "@seos/economics";
 import { reviewAttempt } from "@seos/validation";
+import { opencodeLimitHit } from "@seos/adapter-opencode";
 import { modelMatrixSettings, validateModelMatrixOverrides } from "@seos/core/scheduler";
 import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
 import { describeMilestones, editMilestoneText, milestonesDigest, milestoneStatus, unacceptedCriteria } from "./seed-plan.mjs";
@@ -118,6 +119,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
 
     claudeLimitedUntil() {
       return Number(this.getMeta("claude_limited_until") || 0);
+    },
+
+    /** OpenCode Go's used-up limit: { at, until } from the last hit, or null once a run got through again. */
+    opencodeLimit() {
+      return parseJson(this.getMeta("opencode_limit") || "null", null);
+    },
+
+    /** Epoch ms until which OpenCode launches run elsewhere; the first launch after it tries OpenCode again. */
+    opencodeLimitedUntil() {
+      return Number(this.opencodeLimit()?.until || 0);
     },
 
     setMeta(key, value) {
@@ -279,7 +290,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           group: "Model fallbacks",
           label: "OpenCode fallback",
           ...fromEnv("SEOS_V2_OPENCODE_FALLBACK", "off", fallbackTo),
-          notes: "Where OpenCode work goes while it is unavailable.",
+          notes:
+            "A used-up OpenCode limit moves its work to Sonnet 5.5 or GPT-6.2 Sol by itself, and back. Set this only to keep OpenCode work off it all the time." +
+            (this.opencodeLimitedUntil() > Date.now() ? ` The limit is used up now; SEOS tries OpenCode again at ${utcMinute(this.opencodeLimitedUntil())}.` : ""),
         },
         {
           key: "meteredEnabled",
@@ -2691,6 +2704,67 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       }
     },
 
+    /**
+     * OpenCode Go's limit is used up: its launches run elsewhere until the provider's reset time, or for
+     * an hour when it gives none. After that the next launch tries OpenCode; a new hit costs seconds and
+     * starts the wait again. A long reset is still tried daily, in case the plan or balance changed.
+     */
+    noteOpencodeLimit(row, result) {
+      const at = Date.now();
+      const reset = Date.parse(result.resetsAt || "");
+      const until = reset > at ? Math.min(reset, at + OPENCODE_RETRY_MAX_MS) : at + OPENCODE_RETRY_MS;
+      this.setMeta("opencode_limit", JSON.stringify({ at, until }));
+      appendEvent({
+        orgId,
+        epicId: row.epic_id,
+        workstreamId: row.workstream_id,
+        type: "progress",
+        payload: {
+          summary: `OpenCode Go's limit is used up. Its work moves to another model, and SEOS tries OpenCode again at ${utcMinute(until)}`,
+          code: "opencode_limit",
+          until: new Date(until).toISOString(),
+        },
+      });
+    },
+
+    /**
+     * Put streams that parked on OpenCode Go's limit back in the queue: a quota park, or three failed
+     * launches the last of which was the limit. Their next launch goes wherever OpenCode work goes now.
+     * One that then found the stand-in spent as well goes on once OpenCode is due another try.
+     */
+    releaseOpencodeLimitParks() {
+      const due = this.opencodeLimitedUntil() <= Date.now();
+      const rows = db
+        .prepare("SELECT * FROM workstreams WHERE org_id = ? AND state IN (?, ?)")
+        .all(orgId, WorkstreamState.waiting_quota, WorkstreamState.waiting_human);
+      const released = [];
+      for (const ws of rows) {
+        const code = parkHistory(db, ws.id, 1)[0]?.payload?.code;
+        if (code !== (ws.state === WorkstreamState.waiting_quota ? "E09" : "launch_failures")) continue;
+        const last = db
+          .prepare("SELECT * FROM remote_launches WHERE workstream_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
+          .get(ws.id);
+        const intent = parseJson(last?.intent_json, {});
+        const result = parseJson(last?.result_json, null);
+        const standInSpent = intent.fallbackReason === "opencode_limit" && result?.code === "rate_limited";
+        if (!opencodeLimitResult(intent, result) && !(standInSpent && due)) continue;
+        db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(
+          hasUnmetDependencies(db, ws.id) ? WorkstreamState.blocked_dependency : WorkstreamState.ready,
+          now(),
+          ws.id
+        );
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "unblocked",
+          payload: { summary: `${ws.key} goes on: it was parked only because OpenCode Go's limit was used up`, code: "opencode_limit" },
+        });
+        released.push(ws.id);
+      }
+      return released;
+    },
+
     /** E09: park on unknown/exhausted quota; never paid overflow by default. */
     parkForQuota(workstreamId, { reason = "quota", paidAllowed = false } = {}) {
       return withTransaction(db, () => {
@@ -2847,7 +2921,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
                  AND e.type = 'progress'
                  AND json_extract(e.payload_json, '$.remoteLaunchId') = rl.id
              WHERE rl.workstream_id = ? AND rl.state IN ('done','failed')
-               AND COALESCE(json_extract(rl.result_json, '$.code'), '') <> 'auth_required'
+               AND COALESCE(json_extract(rl.result_json, '$.code'), '') NOT IN ('auth_required', 'rate_limited')
                AND e.sequence > COALESCE((SELECT MAX(sequence) FROM events WHERE workstream_id = ? AND type = 'unblocked'
                  AND json_extract(payload_json, '$.actor') IS NOT NULL AND json_extract(payload_json, '$.steward') IS NULL), 0)
              ORDER BY e.sequence DESC LIMIT ?`
@@ -2855,7 +2929,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           // An owner resume starts a fresh streak; a steward resume does not, so an agent cannot loop launches.
           .all(ws.id, ws.id, maxFailures - 1);
         const firstOk = prior.findIndex((r) => r.state !== "failed");
-        // A launch that never reached the agent (lapsed worker login) is requeued and not counted.
+        // A lapsed worker login or a spent plan is not the stream's fault: requeued and not counted.
         const streak = countsAsFailure ? 1 + (firstOk === -1 ? prior.length : firstOk) : 0;
         const parked = countsAsFailure && streak >= maxFailures;
         db.prepare(
@@ -3635,13 +3709,21 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         ts
       );
       const ws = db.prepare("SELECT key FROM workstreams WHERE id = ?").get(workstreamId);
+      const moved = intent.fallbackReason === "opencode_limit";
+      // The limit has not been cleared by a run that got through yet, so this launch finds out.
+      const retry = intent.provider === "OpenCode Go" && this.opencodeLimit();
+      const why = moved
+        ? ` on ${intent.label} in place of ${intent.fallbackFrom}: OpenCode Go's limit is used up`
+        : retry
+          ? ` on ${intent.label}: trying OpenCode Go again after its limit`
+          : "";
       appendEvent({
         orgId,
         epicId,
         workstreamId,
         type: "progress",
         payload: {
-          summary: `Queued remote launch for ${ws?.key || workstreamId}`,
+          summary: `Queued remote launch for ${ws?.key || workstreamId}${why}`,
           remoteLaunchId: id,
           correlationId,
         },
@@ -3665,7 +3747,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           `SELECT workstream_id AS workstreamId, COUNT(*) AS n
            FROM remote_launches
            WHERE state = 'failed' AND updated_at >= ?
-             AND COALESCE(json_extract(result_json, '$.code'), '') <> 'auth_required'
+             AND COALESCE(json_extract(result_json, '$.code'), '') NOT IN ('auth_required', 'rate_limited')
            GROUP BY workstream_id`
         )
         .all(cutoff);
@@ -4068,6 +4150,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       }
       const ts = now();
       const correlationId = row.correlation_id;
+      const opencodeLimit = opencodeLimitResult(parseJson(row.intent_json, {}), result);
+      if (opencodeLimit) result = opencodeLimit;
       let bind = null;
       const obs = launchUsageObservation(orgId, row, result, ts);
       if (obs) {
@@ -4194,6 +4278,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         bind = this.failLaunch(correlationId, {
           code: result.code || "launch_failed",
           message: result.message || result.error || "remote launch failed",
+          countsAsFailure: result.code !== "rate_limited",
         });
         db.prepare(
           `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ?`
@@ -4231,13 +4316,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           }
         }
         // Claude Pro / subscription caps: do not bounce ready→retry until the owner resumes.
-        // A Claude 5-hour limit instead sends later Claude launches to Sol and retries this stream.
+        // A Claude 5-hour limit instead sends later Claude launches to Sol and retries this stream,
+        // and a used-up OpenCode Go limit does the same for OpenCode launches (opencodeLimitFallback).
         if (String(result.code || "") === "rate_limited") {
           const intent = parseJson(row.intent_json, {});
           const claudeHit = intent.provider === "Claude Pro" || /sonnet|opus|claude/i.test(String(intent.label || ""));
           if (claudeHit) {
             this.setMeta("claude_limited_until", String(Date.now() + 5 * 60 * 60 * 1000));
             this.releaseClaudeQuotaParks(row.workstream_id);
+          } else if (opencodeLimit) {
+            this.noteOpencodeLimit(row, result);
           } else {
             try {
               this.parkForQuota(row.workstream_id, {
@@ -4328,6 +4416,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         db.prepare(
           `UPDATE remote_launches SET state = 'done', result_json = ?, updated_at = ? WHERE id = ?`
         ).run(JSON.stringify(result), ts, id);
+        // An OpenCode run that started after the last hit and got through: the limit has reset.
+        const limit = this.opencodeLimit();
+        if (limit && /^opencode/.test(String(result.model || "")) && Date.parse(row.claimed_at) > limit.at) this.setMeta("opencode_limit", "");
         // A Claude run that got this far proves the worker's login works again.
         if (loginWorker && isClaudeIntent(parseJson(row.intent_json, {}))) {
           this.clearClaudeLogin(loginWorker, { actor: "worker", reason: "Claude launch succeeded" });
@@ -4632,6 +4723,25 @@ function applyEnvSetting(env, spec, value) {
   if (spec.type === "bool") env[spec.envKey] = value ? "1" : "0";
   else if (value === "off") delete env[spec.envKey];
   else env[spec.envKey] = String(value);
+}
+
+/** How long OpenCode launches stay elsewhere after a limit hit: with no reset time, and at most. */
+const OPENCODE_RETRY_MS = 60 * 60_000;
+const OPENCODE_RETRY_MAX_MS = 24 * 60 * 60_000;
+
+/**
+ * An OpenCode Go launch that ended on its used-up limit, as a `rate_limited` result, else null.
+ * Reads the error text of a plain launch failure too: a worker on older code reports it that way.
+ */
+function opencodeLimitResult(intent, result) {
+  if (intent?.provider !== "OpenCode Go" || !result || result.ok !== false) return null;
+  if (result.code === "rate_limited") return result;
+  const hit = result.code === "launch_failed" ? opencodeLimitHit(result.message || result.error) : null;
+  return hit ? { ...result, code: "rate_limited", message: hit.message, ...(hit.resetsAt ? { resetsAt: hit.resetsAt } : {}) } : null;
+}
+
+function utcMinute(ms) {
+  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
 /** Launch intent that runs on Claude (the same test the rate-limit path uses). */

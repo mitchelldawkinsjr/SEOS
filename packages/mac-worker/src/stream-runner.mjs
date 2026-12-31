@@ -315,6 +315,7 @@ export function createOpenCodeStreamingRunner(onLine, { onToolDone } = {}) {
           error: base.slice(0, 2000),
           timedOut,
           stdout,
+          stderr,
           code: timedOut ? "timeout" : "launch_failed",
         });
       });
