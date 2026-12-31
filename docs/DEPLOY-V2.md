@@ -16,9 +16,12 @@
 
 ## Provider allowance spent
 
-A spent subscription parks the workstream (`rate_limited` → waiting for the owner) instead of retrying. That holds for OpenCode Go (weekly/5-hour/usage caps, 429, no credits) and for ChatGPT Plus. A Claude Pro 5-hour limit retries the stream on GPT-6.2 Sol and keeps later Claude Pro launches on Sol until the window ends.
+A spent subscription parks the workstream (`rate_limited` → waiting for the owner) instead of retrying. That holds for ChatGPT Plus and Cursor. Two providers switch by themselves:
 
-To keep work moving while a provider is spent, set a stand-in in the VPS `.env` and restart, then resume the parked workstreams. The deploy script keeps these values across redeploys.
+- **Claude Pro**: a 5-hour limit retries the stream on GPT-6.2 Sol and keeps later Claude Pro launches on Sol until the window ends.
+- **OpenCode Go** (5-hour, weekly or monthly cap, 429, empty balance): a hit retries the stream on Sonnet 5.5, or on GPT-6.2 Sol when Claude is limited too or Sonnet is going to review that stream, and keeps later OpenCode launches there. SEOS tries OpenCode again at the reset time the provider gives (at least once a day), or every hour when it gives none. A hit never counts as a failed launch or a defect, the stream's timeline shows each move, and Settings shows the next try. If every stand-in is spent as well, the stream parks until OpenCode is due another try.
+
+To choose the stand-in yourself, or to cover ChatGPT Plus, set it in the Command Center's Settings, or in the VPS `.env` and restart, then resume any parked workstreams. It applies until you clear it, whether or not the limit has reset. The deploy script keeps these values across redeploys.
 
 | Spent | Setting | Effect |
 |---|---|---|

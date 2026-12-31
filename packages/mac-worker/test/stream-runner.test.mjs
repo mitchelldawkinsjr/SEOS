@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatStreamLine, toolFinished, createLogBatcher, createExecFileStreamingRunner } from "../src/stream-runner.mjs";
+import { formatStreamLine, toolFinished, createLogBatcher, createExecFileStreamingRunner, createOpenCodeStreamingRunner } from "../src/stream-runner.mjs";
 import { spawnSync } from "node:child_process";
-import { writeFileSync, chmodSync, mkdtempSync } from "node:fs";
+import { writeFileSync, chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -116,4 +116,32 @@ test("toolFinished knows each agent's records", () => {
   assert.equal(is({ type: "item.completed", item: { type: "agent_message" } }), false);
   assert.equal(is({ type: "user", message: { content: "hi" } }), false);
   assert.equal(toolFinished("plain text"), false);
+});
+
+test("an OpenCode run that ends on the used-up Go limit reaches the adapter as rate_limited", async () => {
+  const { createOpenCodeAdapter } = await import("@seos/adapter-opencode");
+  const dir = mkdtempSync(join(tmpdir(), "seos-oc-bin-"));
+  try {
+    const bin = join(dir, "opencode");
+    writeFileSync(
+      bin,
+      `#!/bin/sh
+case "$1" in
+  models) echo opencode/big-pickle ;;
+  run)
+    echo '{"type":"step_start","part":{"type":"step-start"}}'
+    echo '{"type":"error","error":{"type":"provider.quota","message":"Your OpenCode Go limit is used up. Use balance is on, but your balance is empty.","status":402}}'
+    exit 1 ;;
+  *) echo 2.3.0 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    const adapter = createOpenCodeAdapter({ live: true, bin, runner: createOpenCodeStreamingRunner(() => {}) });
+    const r = await adapter.start({ prompt: "hi", model: "opencode/big-pickle" }, "c1");
+    assert.deepEqual([r.ok, r.code], [false, "rate_limited"]);
+    assert.match(r.message, /^Your OpenCode Go limit is used up/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
