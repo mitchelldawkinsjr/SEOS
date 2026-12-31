@@ -1,0 +1,26 @@
+name: Temporary pictures
+on:
+  push:
+    branches: [scratch/console-menu-pictures]
+permissions:
+  contents: write
+jobs:
+  shots:
+    if: "!contains(github.event.head_commit.message, 'pictures taken')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: node packages/console/shots.mjs after
+      - run: |
+          git checkout -q 9e3f698 -- packages/console/src
+          node packages/console/shots.mjs before
+          git checkout -q HEAD -- packages/console/src
+      - run: |
+          git config user.email ci@example.com; git config user.name ci
+          git add -f shots && git commit -qm "pictures taken" && git push
