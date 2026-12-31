@@ -107,7 +107,16 @@ export interface EpicDependency {
   condition?: string | null;
 }
 
+/** Who marked the epic completed, and the streams cancelled with it. Only on a completed epic. */
+export interface EpicCompletionRecord {
+  at?: string;
+  actor?: string;
+  reason?: string | null;
+  cancelled?: { id: string; key: string; title: string; state: string }[];
+}
+
 export interface EpicDetail extends EpicSummary, Freshness {
+  completion?: EpicCompletionRecord | null;
   objective?: string | null;
   acceptance?: string | null;
   plan?: PlanDigest | null;

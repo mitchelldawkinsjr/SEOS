@@ -55,7 +55,7 @@ function blockText(content) {
 }
 
 /** Claude `--output-format stream-json`: assistant/user messages carry content blocks. */
-function formatClaudeMessage(j, full, c) {
+function formatClaudeMessage(j, full, c, diffs) {
   const blocks = Array.isArray(j.message?.content) ? j.message.content : [];
   const lines = [];
   for (const b of blocks) {
@@ -69,8 +69,9 @@ function formatClaudeMessage(j, full, c) {
       const input = b.input || {};
       const what = c(input.description || toolTarget(input), 200);
       lines.push(`${b.name || "tool"}${what ? ` · ${what}` : ""}`);
-      if (full && input.content) lines.push(c(input.content));
-      if (full && input.new_string) lines.push(c(input.new_string));
+      // With a change tracker the edit follows as a diff, so its text isn't sent twice.
+      if (full && !diffs && input.content) lines.push(c(input.content));
+      if (full && !diffs && input.new_string) lines.push(c(input.new_string));
     } else if (b?.type === "tool_result") {
       const out = blockText(b.content);
       if (b.is_error) lines.push(`error · ${c(out, 300)}`);
@@ -116,6 +117,30 @@ function formatToolLine(j, full = false, c = clip) {
   return c(line, 500);
 }
 
+const CHANGE_VERB = { add: "added", delete: "deleted", update: "edited" };
+
+/** Codex names the files of a patch and what happened to each, without the text. */
+function formatFileChange(item, c) {
+  const files = (Array.isArray(item.changes) ? item.changes : []).map((f) => `${CHANGE_VERB[f?.kind] || "changed"} ${f?.path || "a file"}`);
+  const failed = item.status === "failed" ? " (failed)" : "";
+  return files.length ? c(`file_change · ${files.join(", ")}${failed}`, 500) : null;
+}
+
+/** True for a stdout record that says a tool call ended, which is when files may have changed. */
+export function toolFinished(raw) {
+  const s = String(raw || "").trim();
+  if (s[0] !== "{") return false;
+  try {
+    const j = JSON.parse(s);
+    const t = j.type || j.event || j.kind;
+    if (t === "user") return Array.isArray(j.message?.content) && j.message.content.some((b) => b?.type === "tool_result");
+    if (t === "tool_use") return !["pending", "running"].includes(j.part?.state?.status);
+    return t === "item.completed" && ["command_execution", "file_change", "mcp_tool_call"].includes(j.item?.type);
+  } catch {
+    return false;
+  }
+}
+
 function formatStepFinish(j) {
   const part = j.part || {};
   const reason = part.reason === "tool-calls" ? "calling tools" : part.reason === "stop" ? "finished" : part.reason || "done";
@@ -129,8 +154,9 @@ function formatStepFinish(j) {
  * Claude `--output-format stream-json` and Codex `exec --json` are handled too.
  * Model-catalog probes and empty step markers are dropped.
  * `full: true` keeps line breaks, tool output and long text (up to 2000 chars).
+ * `diffs: true` leaves out the text of Claude edits, because a change tracker sends them as diffs.
  */
-export function formatStreamLine(raw, { full = false } = {}) {
+export function formatStreamLine(raw, { full = false, diffs = false } = {}) {
   const c = full ? fullClip : clip;
   const s = String(raw || "").trim();
   if (!s) return null;
@@ -147,7 +173,7 @@ export function formatStreamLine(raw, { full = false } = {}) {
       if (t === "thread.started") return "session started";
       if (t === "system") return j.subtype === "init" ? `session started${j.model ? ` · ${j.model}` : ""}` : null;
       if ((t === "assistant" || t === "user") && Array.isArray(j.message?.content)) {
-        return formatClaudeMessage(j, full, c);
+        return formatClaudeMessage(j, full, c, diffs);
       }
       if (t === "user") return null;
       if (t === "result" && (j.subtype || j.usage)) {
@@ -175,6 +201,7 @@ export function formatStreamLine(raw, { full = false } = {}) {
       }
       if (t === "item.completed" || t === "item.started") {
         const item = j.item || {};
+        if (item.type === "file_change") return t === "item.completed" ? formatFileChange(item, c) : null;
         const body = c(item.text || item.command || item.aggregated_output, 300);
         const name = item.type || "item";
         if (!body) return null;
@@ -194,14 +221,16 @@ export function formatStreamLine(raw, { full = false } = {}) {
 }
 
 /** Emit the short summary line plus its full-view twin (`<kind>.full`) so the full view is complete. */
-function emitLine(line, onLine, kind) {
-  const text = formatStreamLine(line);
+function emitLine(line, onLine, kind, onToolDone) {
+  const diffs = Boolean(onToolDone);
+  const text = formatStreamLine(line, { diffs });
   if (text) onLine({ kind, text });
-  const fullText = formatStreamLine(line, { full: true });
+  const fullText = formatStreamLine(line, { full: true, diffs });
   if (fullText) onLine({ kind: `${kind}.full`, text: fullText });
+  if (onToolDone && toolFinished(line)) onToolDone();
 }
 
-function attachLineReader(stream, onLine, kind) {
+function attachLineReader(stream, onLine, kind, onToolDone) {
   if (!stream || typeof onLine !== "function") return;
   let buf = "";
   stream.setEncoding("utf8");
@@ -211,17 +240,18 @@ function attachLineReader(stream, onLine, kind) {
     while ((i = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, i);
       buf = buf.slice(i + 1);
-      emitLine(line, onLine, kind);
+      emitLine(line, onLine, kind, onToolDone);
     }
   });
-  stream.on("end", () => emitLine(buf, onLine, kind));
+  stream.on("end", () => emitLine(buf, onLine, kind, onToolDone));
 }
 
 /**
  * OpenCode adapter runner shape.
  * @param {(ev: { kind: string, text: string }) => void} onLine
+ * @param {{ onToolDone?: () => void }} [hooks] called after each finished tool call
  */
-export function createOpenCodeStreamingRunner(onLine) {
+export function createOpenCodeStreamingRunner(onLine, { onToolDone } = {}) {
   return async function streamingRunner({ bin, args, timeoutMs = 120_000, cwd } = {}) {
     return new Promise((resolve) => {
       const child = spawn(bin, args, {
@@ -248,7 +278,7 @@ export function createOpenCodeStreamingRunner(onLine) {
       });
       // `opencode models` / `--version` share this runner. Only the session run belongs in Attach.
       if (args?.[0] === "run") {
-        attachLineReader(child.stdout, onLine, "out");
+        attachLineReader(child.stdout, onLine, "out", onToolDone);
         attachLineReader(child.stderr, onLine, "err");
       }
 
@@ -285,6 +315,7 @@ export function createOpenCodeStreamingRunner(onLine) {
           error: base.slice(0, 2000),
           timedOut,
           stdout,
+          stderr,
           code: timedOut ? "timeout" : "launch_failed",
         });
       });
@@ -295,8 +326,9 @@ export function createOpenCodeStreamingRunner(onLine) {
 /**
  * Claude / Codex execFile-compatible runner with line tee.
  * @param {(ev: { kind: string, text: string }) => void} onLine
+ * @param {{ onToolDone?: () => void }} [hooks] called after each finished tool call
  */
-export function createExecFileStreamingRunner(onLine) {
+export function createExecFileStreamingRunner(onLine, { onToolDone } = {}) {
   return function streamingExecFile(bin, args, opts = {}) {
     return new Promise((resolve, reject) => {
       const child = spawn(bin, args, {
@@ -322,7 +354,7 @@ export function createExecFileStreamingRunner(onLine) {
       child.stderr.on("data", (c) => {
         stderr += c;
       });
-      attachLineReader(child.stdout, onLine, "out");
+      attachLineReader(child.stdout, onLine, "out", onToolDone);
       attachLineReader(child.stderr, onLine, "err");
 
       child.on("error", (err) => {

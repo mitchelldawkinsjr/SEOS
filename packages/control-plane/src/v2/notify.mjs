@@ -85,7 +85,7 @@ export function collectAttention({ store, boardErrors = [], consoleUrl = "", now
   }
 
   for (const epic of store.listEpics()) {
-    if (epic.state === "cancelled") continue;
+    if (epic.state === "cancelled" || epic.state === "completed") continue;
     const full = store.getEpic(epic.id);
     const { draft } = milestoneStatus(full, workstreams.filter((w) => w.epicId === epic.id));
     if (draft?.milestone) {

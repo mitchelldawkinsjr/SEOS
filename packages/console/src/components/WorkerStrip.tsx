@@ -17,7 +17,7 @@ import { ClaudeLoginActions } from "./ClaudeLoginActions";
 
 /**
  * Worker health strip under the top bar: attached workers and cloud agents, what each is doing,
- * last seen, Claude login. On a phone it is one line that opens the list.
+ * last seen, Claude login. One line at every screen size; it opens the list.
  */
 export function WorkerStrip() {
   const { state, reload } = useResource(() => api.getWorkersV2(), []);

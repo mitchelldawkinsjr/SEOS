@@ -83,6 +83,31 @@ function resolveApiToken(): string {
   return storedToken() || runtimeConfig().token || import.meta.env.VITE_API_TOKEN || "dev";
 }
 
+/** Everything a launch has changed on its branch so far (the Changes tab). */
+export interface LaunchChanges {
+  launchId: string;
+  state: string;
+  /** `cloud` has no Mac worktree, `reviewer` changes nothing, `worker` is a Mac worker. */
+  source: "worker" | "cloud" | "reviewer";
+  rev: number;
+  at: string | null;
+  changes: {
+    base: string;
+    baseSha: string | null;
+    files: Array<{
+      path: string;
+      oldPath: string | null;
+      status: "added" | "deleted" | "renamed" | "copied" | "modified";
+      added: number;
+      removed: number;
+      patch: string;
+    }>;
+    moreFiles: number;
+    totals: { files: number; added: number; removed: number };
+  } | null;
+  link?: { kind: "pull_request" | "branch"; url: string };
+}
+
 export interface ScopeLock {
   glob: string;
   workstreamId: string;
@@ -232,6 +257,17 @@ export type MilestoneEditPreview = {
   after: { id: string; title: string; bullets: { text: string; checked: boolean }[] }[];
   next: string | null;
   recordedBy: string;
+};
+
+/** What marking an epic completed would cancel, and what isn't done. */
+export type EpicCompletionPreview = {
+  epicId: string;
+  state: string;
+  /** "cancelled" when no plan was ever approved: the epic is closed, not completed. */
+  outcome: "completed" | "cancelled";
+  open: { id: string; key: string; title: string; role: string; state: string; prRef: string | null }[];
+  merged: number;
+  unfinishedMilestones: { id: string; title: string; status: Milestone["status"] }[];
 };
 
 export type PlaneCounts = { created: number; updated: number; unchanged: number; skipped: number; failed: number };
@@ -479,6 +515,22 @@ export const api = {
     });
     return { data: unwrapEpic(res.data) as EpicDetail, fetchedAt: res.fetchedAt };
   },
+  previewEpicCompletion: (id: string) =>
+    request<EpicCompletionPreview>(`/v1/epics/${encodeURIComponent(id)}/complete`, {
+      method: "POST",
+      body: JSON.stringify({ dryRun: true }),
+    }),
+  /** `cancelStreams`: every stream still open, as shown to the owner; the server refuses if one is missing. */
+  completeEpic: (id: string, cancelStreams: string[]) =>
+    request<{ changed: boolean }>(`/v1/epics/${encodeURIComponent(id)}/complete`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner", cancelStreams }),
+    }),
+  reopenEpic: (id: string) =>
+    request<{ restored: { id: string; key: string; state: string }[] }>(`/v1/epics/${encodeURIComponent(id)}/reopen`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "owner" }),
+    }),
   getWorkstreams: async (epicId?: string) => {
     const q = epicId ? `?epicId=${encodeURIComponent(epicId)}` : "";
     const res = await request<unknown>(`/v1/workstreams${q}`);
@@ -623,8 +675,13 @@ export const api = {
       launchId?: string;
       lastSeq?: number;
       events?: Array<{ seq: number; at?: string; kind?: string; text: string }>;
+      /** Counts of the whole diff, null until the worker has sent one. */
+      changes?: { rev: number; at: string; files: number; added: number; removed: number } | null;
     }>(`/v1/remote-launches/${encodeURIComponent(launchId)}/events${suffix}`);
   },
+  /** Everything a launch has changed on its branch so far, before a PR exists. */
+  getRemoteLaunchChanges: (launchId: string) =>
+    request<LaunchChanges>(`/v1/remote-launches/${encodeURIComponent(launchId)}/changes`),
   getDoctor: () => request<Record<string, unknown>>("/v1/doctor"),
   getWorkersV2: () =>
     request<{

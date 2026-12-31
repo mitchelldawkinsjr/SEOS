@@ -29,7 +29,16 @@ const splitGlobs = (v: string) =>
  * Milestone → plan → run. Lists the epic's Mn sections with live status, drafts a
  * plan for one, lets the owner narrow scopes / order before approving, then runs it.
  */
-export function MilestonePanel({ epicId, onChanged }: { epicId: string; onChanged: () => void }) {
+export function MilestonePanel({
+  epicId,
+  completed = false,
+  onChanged,
+}: {
+  epicId: string;
+  /** A completed epic shows its milestones but plans and approves nothing. */
+  completed?: boolean;
+  onChanged: () => void;
+}) {
   const ms = useResource(() => api.getMilestones(epicId), [epicId]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -188,7 +197,7 @@ export function MilestonePanel({ epicId, onChanged }: { epicId: string; onChange
                     picked={d.nextPicked === m.id}
                     open={open === m.id}
                     onToggle={() => setOpen(open === m.id ? null : m.id)}
-                    canPlan={!d.draft && (m.status === "not_started")}
+                    canPlan={!completed && !d.draft && (m.status === "not_started")}
                     busy={busy}
                     onPlan={() => planMilestone(m.id)}
                   />
@@ -196,7 +205,7 @@ export function MilestonePanel({ epicId, onChanged }: { epicId: string; onChange
               </tbody>
             </table>
 
-            {d.draft ? (
+            {d.draft && !completed ? (
               <div className="surface-panel" aria-labelledby="draft-title">
                 <h3 id="draft-title">
                   Draft plan: {d.draft.milestone || "plan"}{" "}

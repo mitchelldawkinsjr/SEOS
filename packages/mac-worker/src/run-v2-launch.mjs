@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, join, resolve } from "node:path";
 import { runVerification, verificationFixPrompt } from "./verify.mjs";
 import { publishProof } from "./proof.mjs";
@@ -533,16 +534,62 @@ function singleVerdictKey(text) {
   ).length === 1;
 }
 
+/** JSON.parse accepts duplicate keys; require unambiguous evidence at every object depth. */
+function uniqueObjectKeys(text) {
+  const stack = [];
+  // The JSON was already parsed, so its structure is balanced. Ignore structural characters
+  // within strings and decode escaped member names before checking their containing object.
+  for (const match of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\]]/gs)) {
+    const token = match[0];
+    if (token === "{") stack.push(new Set());
+    else if (token === "[") stack.push(null);
+    else if (token === "}" || token === "]") stack.pop();
+    else if (/^\s*:/.test(text.slice(match.index + token.length))) {
+      const key = JSON.parse(token);
+      const keys = stack.at(-1);
+      if (!keys || keys.has(key)) return false;
+      keys.add(key);
+    }
+  }
+  return true;
+}
+
 /** Only an unambiguous, parsed top-level verdict can authorize a corrected approval. */
-function writtenVerdict(worktree) {
+function writtenReview(worktree) {
   try {
     const text = readFileSync(join(worktree, ".seos", "review.json"), "utf8");
     const raw = JSON.parse(text);
-    if (!singleVerdictKey(text)) return null;
-    return typeof raw?.verdict === "string" ? raw.verdict : null;
+    return singleVerdictKey(text) && uniqueObjectKeys(text) ? raw : null;
   } catch {
     return null;
   }
+}
+
+// The only currently supported cosmetic repair for an approval is a malformed check hint.
+// All other evidence must already be valid and must survive correction unchanged.
+const COSMETIC_REVIEW_ERROR = /^F-\d{3,}: check_hint needs kind \(/;
+
+function reviewEvidence(raw) {
+  return {
+    ...raw,
+    findings: raw.findings.map(({ check_hint, ...finding }) => finding),
+  };
+}
+
+function repairableApprovalEvidence(raw, { invalid, headSha, criteria }) {
+  if (!raw || raw.schema_version !== 1 || raw.verdict !== "approve" ||
+      !/^[0-9a-f]{40}$/i.test(headSha || "") || raw.reviewed_commit !== headSha ||
+      raw.coverage_complete !== true || !Array.isArray(raw.criteria) ||
+      !Array.isArray(raw.findings) || !invalid?.length ||
+      !invalid.every((error) => COSMETIC_REVIEW_ERROR.test(error))) return null;
+  // Do not normalize malformed approval evidence: no duplicate or failed criterion, no inferred
+  // blocker status, no invented evidence. The structured validator verifies required criteria,
+  // finding IDs/status/severity and blocking proof after cosmetic hints alone are removed.
+  if (raw.criteria.some((c) => !c || typeof c.id !== "string" || c.status !== "passed") ||
+      new Set(raw.criteria.map((c) => c.id)).size !== raw.criteria.length ||
+      raw.findings.some((f) => !f || typeof f.id !== "string" || typeof f.blocking !== "boolean")) return null;
+  const evidence = reviewEvidence(raw);
+  return validateReviewResult(evidence, { headSha, criteria }).length ? null : evidence;
 }
 
 // Not spelling mistakes: the review itself does not support an approval, or covers another commit.
@@ -555,12 +602,14 @@ const REVIEW_SUBSTANCE = /^approve (requires|with)\b|is not the PR head/;
  * was written as a rejection never comes back as an approval.
  * Returns { verdict, usage }; verdict is null when the review still cannot be used.
  */
-async function repairReview({ adapter, intent, started, invalid, read, headSha, correlationId, onLog }) {
+async function repairReview({ adapter, intent, started, invalid, read, headSha, criteria, correlationId, onLog }) {
   // An adapter must explicitly attest to provider-reported session identity and
   // support continuation. A non-null run ID (or requested session ID) is not proof.
   if (!started.sessionRef || started.reviewResumeVerified !== true ||
       invalid?.some((e) => REVIEW_SUBSTANCE.test(e))) return { verdict: null, usage: null };
-  const before = writtenVerdict(intent.cwd);
+  const before = writtenReview(intent.cwd);
+  const evidence = repairableApprovalEvidence(before, { invalid, headSha, criteria });
+  if (before?.verdict === "approve" && !evidence) return { verdict: null, usage: null };
   onLog?.({ kind: "status", text: "review file invalid · asking the reviewer to correct it" });
   const prompt = [
     invalid
@@ -579,8 +628,14 @@ async function repairReview({ adapter, intent, started, invalid, read, headSha, 
       again.reviewResumeVerified !== true || again.sessionRef !== started.sessionRef) return { verdict: null, usage };
   const verdict = read(true);
   if (!verdict?.structured || verdict.invalid) return { verdict: null, usage };
-  // Missing, unreadable, ambiguous or rejected originals cannot become approvals.
-  if (verdict.verdict === "approve" && (before !== "approve" || !invalid?.length)) return { verdict: null, usage };
+  // Only an already sound exact-head approval may be repaired, and only the hint may
+  // change. Missing, ambiguous, rejected, or substantively edited originals never approve.
+  if (verdict.verdict === "approve") {
+    const after = writtenReview(intent.cwd);
+    if (!evidence || after?.verdict !== "approve" ||
+        !Array.isArray(after.findings) || !isDeepStrictEqual(evidence, reviewEvidence(after)))
+      return { verdict: null, usage };
+  }
   return { verdict, usage };
 }
 
@@ -589,8 +644,19 @@ async function repairReview({ adapter, intent, started, invalid, read, headSha, 
  * @param {object} [opts]
  * @param {(ev: { kind?: string, text: string }) => void} [opts.onLog] live tee → CP/Runtime
  * @param {object} [opts.adapter] runtime adapter to use instead of the configured one (tests)
+ * @param {(changes: object) => void} [opts.onChanges] the whole branch diff so far → CP
  */
 export async function runV2Launch(launch, env = process.env, opts = {}) {
+  const scope = {};
+  try {
+    return await runLaunch(launch, env, opts, scope);
+  } finally {
+    await scope.tracker?.flush();
+    await scope.tracker?.close();
+  }
+}
+
+async function runLaunch(launch, env, opts, scope) {
   const intent = { ...(launch.intent || {}) };
   const onLog = typeof opts.onLog === "function" ? opts.onLog : null;
   const repoCwd = resolveRepoCwd(intent.repo, env);
@@ -660,10 +726,23 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       createOpenCodeStreamingRunner,
       createExecFileStreamingRunner,
     } = await import("./stream-runner.mjs");
+    // Reviewers only read, so there is nothing of theirs to diff.
+    if (!reviewer && env.SEOS_WORKER_DIFFS !== "0") {
+      const { createChangeTracker } = await import("./changes.mjs");
+      scope.tracker = createChangeTracker({
+        worktree: intent.cwd,
+        base: intent.baseBranch || "main",
+        onEdit: (text) => onLog({ kind: "diff", text }),
+        onChanges: opts.onChanges,
+        onError: (why) => onLog({ kind: "status", text: `code changes are no longer shown for this run: ${why}` }),
+      });
+      await scope.tracker.flush();
+    }
+    const hooks = scope.tracker ? { onToolDone: scope.tracker.poke } : {};
     runners = {
-      opencode: createOpenCodeStreamingRunner(onLog),
-      claude: createExecFileStreamingRunner(onLog),
-      codex: createExecFileStreamingRunner(onLog),
+      opencode: createOpenCodeStreamingRunner(onLog, hooks),
+      claude: createExecFileStreamingRunner(onLog, hooks),
+      codex: createExecFileStreamingRunner(onLog, hooks),
     };
     onLog({ kind: "status", text: `start · ${intent.role || "agent"} · ${intent.label || intent.provider || "matrix"}` });
   }
@@ -697,6 +776,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
       ok: false,
       code: started.code || "launch_failed",
       message: started.message || started.code || "launch failed",
+      ...(started.resetsAt ? { resetsAt: started.resetsAt } : {}),
       // A failed run can still have spent provider quota: report it so it is accounted.
       usage: started.usage || null,
       model: started.model || null,
@@ -717,7 +797,7 @@ export async function runV2Launch(launch, env = process.env, opts = {}) {
     const read = (requireStructured = false) => readReviewVerdict(intent.cwd, { headSha, criteria: target.acceptance || [], requireStructured });
     let v = read();
     if (!v || v.invalid) {
-      const fixed = await repairReview({ adapter, intent, started, invalid: v?.invalid, read, headSha, correlationId: launch.correlationId, onLog });
+      const fixed = await repairReview({ adapter, intent, started, invalid: v?.invalid, read, headSha, criteria: target.acceptance || [], correlationId: launch.correlationId, onLog });
       usage = sumUsage(usage, fixed.usage);
       v = fixed.verdict || v;
     }
@@ -835,6 +915,7 @@ if (process.send && process.argv[1] && import.meta.url === pathToFileURL(process
       const result = await runV2Launch(launch, process.env, {
         workerId,
         onLog: (log) => process.send({ log }),
+        onChanges: (changes) => process.send({ changes }),
         checkHeld: () => new Promise((resolve) => {
           process.once("message", ({ held }) => resolve(held));
           process.send({ checkHeld: true });

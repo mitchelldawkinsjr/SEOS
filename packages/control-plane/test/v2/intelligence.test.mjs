@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { computeIntelligence } from "../../src/v2/intelligence.mjs";
+import { computeIntelligence, repeatReason } from "../../src/v2/intelligence.mjs";
 
 const ws = [
   { id: "a", role: "implementer", state: "merged" },
@@ -87,4 +87,12 @@ test("A/B: first-pass acceptance and attempts by starting model", () => {
   assert.deepEqual(m.firstPassByStartingModel.Composer, { reviewedStreams: 1, firstPass: 1, attempts: 1, firstPassAcceptance: 1, attemptsPerStream: 1 });
   assert.deepEqual(m.firstPassByStartingModel["DeepSeek Flash"], { reviewedStreams: 1, firstPass: 0, attempts: 2, firstPassAcceptance: 0, attemptsPerStream: 2 });
   assert.deepEqual(computeIntelligence({}).firstPassByStartingModel, {});
+});
+
+test("a launch-failure park counts under its cause; older parks without one stay launch failures", () => {
+  const park = (cause) => repeatReason({ type: "blocker", payload: { code: "launch_failures", ...(cause ? { cause } : {}) } });
+  assert.equal(park("no_changes"), "no_change");
+  assert.equal(park("verification_failed"), "implementation_defect");
+  assert.equal(park("push_failed"), "launch_or_provider");
+  assert.equal(park(), "launch_or_provider");
 });

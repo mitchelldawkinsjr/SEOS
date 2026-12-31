@@ -49,6 +49,7 @@ export function createScheduler({
       }
 
       store.retireMergedReviewers?.();
+      store.releaseOpencodeLimitParks?.();
       const matrix = store.getModelMatrix?.().overrides || {};
       const workstreams = store.listWorkstreams();
       // Cooldown streams with repeated remote launch failures so one bad stream
@@ -179,6 +180,11 @@ export function createScheduler({
         if (claudeUntil > Date.now()) {
           if (matrixIntent.provider === "ChatGPT Plus") matrixIntent = codexFallback(matrixIntent, { claudeLimited: true });
           matrixIntent = claudeLimitFallback(matrixIntent, claudeUntil);
+        }
+        // Last, so no other stand-in can put the launch back on OpenCode while its limit is used up.
+        const opencodeUntil = Number(store.opencodeLimitedUntil?.() || 0);
+        if (matrixIntent.provider === "OpenCode Go" && opencodeUntil > Date.now()) {
+          matrixIntent = opencodeLimitFallback(matrixIntent, { until: opencodeUntil, claudeUntil, avoid: otherSideProvider(store, ws, matrix) });
         }
         const intent = buildLaunchIntent(store, ws, matrixIntent);
 
@@ -366,6 +372,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   // "ready", and its rejected review is still the latest verdict, so the retry needs the findings too.
   const reviewFixup = isReviewer ? null : reviewFindings(store, ws);
   const fixup = [reviewFixup, gateFixup].filter(Boolean).join("\n\n");
+  const retryNote = isReviewer ? null : noChangesNote(store.workstreamHistory?.(ws.id));
   const basePrompt = isReviewer && reviewTarget?.prRef
     ? reviewerPrompt(ws, reviewTarget, epic, objective, planContext(store, { ...ws, key: reviewTarget.key, title: reviewTarget.title }, epic))
     : ws.prompt ||
@@ -405,7 +412,8 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const selfCheck = isReviewer ? null : "Before committing, check the diff against each explicit requirement. Match each requirement to a changed path and a test or direct inspection that would catch it if missing. Run the relevant checks and report the results and any remaining gaps. If an integration reuses an existing route, config or migration, trace it to the exact file and verify the links or wiring called for by the task.";
   const taskPrompt = [basePrompt, riskBrief, selfCheck].filter(Boolean).join("\n\n");
   const stable = [lessons, taskPrompt].filter(Boolean).join("\n\n");
-  const prompt = fixup ? `${stable}\n\n${fixup}` : stable;
+  const delta = [fixup, retryNote].filter(Boolean).join("\n\n");
+  const prompt = delta ? `${stable}\n\n${delta}` : stable;
 
   // P4: a fix-up continues the provider session that wrote the code, if the model is unchanged,
   // sending only the delta. The worker falls back to the full prompt when it can't resume.
@@ -413,7 +421,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
   const resumeSession =
     last?.sessionRef && last.label === matrixIntent.label ? { sessionRef: last.sessionRef, workerId: last.workerId || null } : null;
   const resumePrompt = resumeSession
-    ? `${fixup}\n\nYou are continuing your earlier session on branch ${workstreamBranch(ws)}: same task and scope. Commit on this branch; do not push or open a PR. ${selfCheck}`
+    ? `${delta}\n\nYou are continuing your earlier session on branch ${workstreamBranch(ws)}: same task and scope. Commit on this branch; do not push or open a PR. ${selfCheck}`
     : null;
 
   // P6: what this launch's context is made of, by digest, so reuse and drift are measurable.
@@ -429,7 +437,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
       segments: [
         lessons ? { kind: "S0", content: lessons } : null,
         { kind: "S1", content: taskPrompt },
-        fixup ? { kind: "D1", content: fixup } : null,
+        delta ? { kind: "D1", content: delta } : null,
       ].filter(Boolean),
       sourceRefs: [ws.id],
     });
@@ -451,6 +459,7 @@ export function buildLaunchIntent(store, ws, matrixIntent) {
     provider: matrixIntent.provider,
     // e.g. Composer when Cursor is off: shows why a stream ran on its fallback model.
     ...(matrixIntent.fallbackFrom ? { fallbackFrom: matrixIntent.fallbackFrom } : {}),
+    ...(matrixIntent.fallbackReason ? { fallbackReason: matrixIntent.fallbackReason } : {}),
     scopeGlobs: ws.scopeGlobs,
     title,
     githubIssueRef: hubRef,
@@ -625,6 +634,24 @@ function verificationFixup(store, ws) {
   ].join("\n");
 }
 
+/**
+ * An earlier attempt ended without changing a file and nothing has been checked or reviewed since:
+ * say so, or the retry gets the same prompt and tends to end the same way.
+ */
+export function noChangesNote(history = []) {
+  let empty = false;
+  for (const e of history) {
+    if (e.type === "verification" || e.type === "review_verdict") empty = false;
+    else if (e.type === "blocker" && (e.payload?.code === "no_changes" || e.payload?.cause === "no_changes")) empty = true;
+  }
+  if (!empty) return null;
+  return [
+    "RETRY: an earlier attempt at this task finished without changing any file, so there was nothing to review. A plan or a description is not a result: edit the files.",
+    "If the requirement needs a file outside the scope globs, report the scope gap instead of finishing empty.",
+    "If the base branch already meets the requirement, add or extend a test in scope that proves it, and name the existing code in your summary. If no such test fits the scope, say exactly what already meets it.",
+  ].join("\n");
+}
+
 /** Fixup instructions from the latest rejected review of this implementer stream. */
 function reviewFindings(store, ws) {
   const v = store.latestReviewVerdict?.(ws.id);
@@ -769,7 +796,8 @@ export function reviewerMatrixIntent() {
  * explicitly; SEOS does not auto-classify complexity.
  */
 /**
- * While OpenCode Go's allowance is spent, set SEOS_V2_OPENCODE_FALLBACK:
+ * A used-up OpenCode Go limit moves its launches by itself (opencodeLimitFallback). To keep them off
+ * OpenCode Go for another reason, or to choose the stand-in, set SEOS_V2_OPENCODE_FALLBACK:
  *   - `codex` | `sol` | `chatgpt` → GPT-6.2 Sol via ChatGPT Plus
  *   - `claude` | `sonnet` → Sonnet 5.5 via Claude Pro
  * Every OpenCode Go row (GLM 5.3, DeepSeek Flash) moves there; unset restores the matrix.
@@ -808,6 +836,41 @@ function withFallbacks(intent) {
 export function claudeLimitFallback(intent, until = 0, now = Date.now()) {
   if (intent?.provider !== "Claude Pro" || !(Number(until) > now)) return intent;
   return { ...intent, label: "GPT-6.2 Sol", provider: "ChatGPT Plus", fallbackFrom: intent.fallbackFrom || intent.label };
+}
+
+/**
+ * While OpenCode Go's limit is used up (`until`, set by a hit), its launches run on Sonnet 5.5 or
+ * GPT-6.2 Sol, with no setting to change. Skips a provider that is spent too (Claude's own window, or
+ * one the owner marked spent with a fallback setting) and prefers one other than `avoid`, so the
+ * writer and the reviewer of a stream stay on different models where both are open. With everything
+ * spent it picks Sol, whose limit parks the stream instead of bouncing it.
+ */
+export function opencodeLimitFallback(intent, { until = 0, claudeUntil = 0, avoid = null, now = Date.now(), env = process.env } = {}) {
+  if (intent?.provider !== "OpenCode Go" || !(Number(until) > now)) return intent;
+  const markedSpent = (v) => !["", "off"].includes(String(v || "").toLowerCase().trim());
+  const sonnet = { label: "Sonnet 5.5", provider: "Claude Pro" };
+  const sol = { label: "GPT-6.2 Sol", provider: "ChatGPT Plus" };
+  const open = [
+    !(Number(claudeUntil) > now) && !markedSpent(env.SEOS_V2_REVIEWER_FALLBACK) ? sonnet : null,
+    !markedSpent(env.SEOS_V2_CODEX_FALLBACK) ? sol : null,
+  ].filter(Boolean);
+  const pick = open.find((o) => o.provider !== avoid) || open[0] || sol;
+  return { ...intent, ...pick, fallbackFrom: intent.fallbackFrom || intent.label, fallbackReason: "opencode_limit" };
+}
+
+/** The provider on the other side of a stream's review: who will review it, or for a reviewer, who wrote it last. */
+function otherSideProvider(store, ws, matrix) {
+  try {
+    if (String(ws.role || "").toLowerCase().includes("review")) {
+      const target = findReviewTarget(store, ws);
+      const label = String((target && store.latestSession?.(target.workstreamId)?.label) || "");
+      return /sonnet|opus|claude/i.test(label) ? "Claude Pro" : /gpt/i.test(label) ? "ChatGPT Plus" : null;
+    }
+    const entry = (store.getApprovedPlan?.(ws.epicId)?.plan?.workstreams || []).find((p) => p.reviewsKey === ws.key);
+    return entry ? mapRoleToMatrixIntent(entry.role || "reviewer", { tier: entry.tier || null, matrix }).provider : null;
+  } catch {
+    return null; // a preference only: never block a launch on it
+  }
 }
 
 /** Stable [0, 1) bucket per stream (FNV-1a), so every attempt of a stream stays in one A/B arm. */

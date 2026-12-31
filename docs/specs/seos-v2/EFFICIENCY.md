@@ -161,8 +161,11 @@ Reviewers write [`contracts/review-result.schema.json`](contracts/review-result.
   Optional improvements never block.
 - An invalid structured result is **never an approval**. A missing file or a format mistake
   is handed back once to a provider-verified resumable reviewer session to correct. The correction
-  must be a structured result for the full, exact PR head. Missing, unreadable or ambiguous original
-  verdicts cannot become approvals, and unsupported or unverified sessions get a fresh review.
+  must be a structured result for the full, exact PR head. An approval may be repaired only when its
+  original schema-v1 result already identifies that exact full commit, has unambiguous valid evidence,
+  and the only validator errors concern a malformed check hint. All original evidence other than the
+  check hint must be preserved. Missing, unreadable or ambiguous original verdicts cannot become
+  approvals, and unsupported or unverified sessions get a fresh review.
   If that doesn't give a valid result, or the approval is not
   supported by its own criteria, findings or commit, the reviewer run fails (`no_verdict`) and is retried. A correction
   never turns a rejection into an approval.

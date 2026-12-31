@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, fork } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -691,6 +691,73 @@ test("an approval its own review does not support gets a fresh review, not a rew
   }
 });
 
+test("missing, malformed or non-exact original commit cannot be repaired into approval", async () => {
+  for (const first of [
+    { reviewed_commit: "not-a-sha" },
+    { reviewed_commit: undefined },
+    { reviewed_commit: "0".repeat(40) },
+    (head) => ({ reviewed_commit: head.slice(0, 7) }),
+  ]) {
+    const original = (head) => ({ verdict: "approve", findings: [badHint], ...(typeof first === "function" ? first(head) : first) });
+    const { r, starts } = await runReviewer([original, { verdict: "approve" }]);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 1, "invalid original approval evidence needs a fresh review");
+  }
+});
+
+test("format repair rejects malformed findings and contradictory original criteria", async () => {
+  for (const original of [
+    { findings: [{ ...blocker, id: "bad", blocking: "true" }] },
+    { findings: [{ ...badHint, severity: "P1", blocking: "true" }] },
+    { findings: [{ ...badHint, id: "bad" }] },
+    { findings: [badHint], criteria: [{ id: "AC-001", status: "failed" }, { id: "AC-001", status: "passed" }] },
+    { findings: [badHint], criteria: [{ id: "AC-001", status: "not_verified" }] },
+  ]) {
+    const { r, starts } = await runReviewer([{ verdict: "approve", ...original }, { verdict: "approve" }]);
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 1);
+  }
+});
+
+test("duplicate evidence keys, including escaped spellings, cannot authorize a repaired approval", async () => {
+  for (const first of [
+    (head) => JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true, findings: [badHint],
+      criteria: [], verdict: "approve",
+    }).replace('"reviewed_commit"', '"reviewed_commit":"not-a-sha","reviewed_commit"'),
+    (head) => JSON.stringify({
+      schema_version: 1, reviewed_commit: head, coverage_complete: true, findings: [badHint],
+      criteria: [], verdict: "approve",
+    }).replace('"blocking":false', '"blocking":true,"\\u0062locking":false'),
+  ]) {
+    const { r } = await runReviewer([first, { verdict: "approve", findings: [{ ...badHint, check_hint: undefined }] }]);
+    assert.equal(r.code, "no_verdict");
+  }
+});
+
+test("cosmetic approval repair preserves exact substantive findings and criterion evidence", async () => {
+  const criterion = { id: "AC-001", status: "passed" };
+  const verifiedBlocker = { ...blocker, id: "F-002", status: "verified" };
+  const first = { verdict: "approve", criteria: [criterion], findings: [badHint, verifiedBlocker] };
+  const repaired = { ...first, findings: [{ ...badHint, check_hint: { kind: "test", detail: "a test" } }, verifiedBlocker] };
+  const good = await runReviewer([first, repaired], { acceptance: ["AC-001"] });
+  assert.equal(good.r.review.verdict, "approve");
+  assert.equal(good.starts.length, 2);
+  for (const changed of [
+    { ...repaired, findings: [] },
+    { ...repaired, findings: [verifiedBlocker] },
+    { ...repaired, findings: [{ ...repaired.findings[0], problem: "changed" }, verifiedBlocker] },
+    { ...repaired, findings: [repaired.findings[0], { ...verifiedBlocker, status: "invalidated" }] },
+    { ...repaired, criteria: [{ ...criterion, evidence: "invented" }] },
+    { ...repaired, summary: "new claims" },
+  ]) {
+    const { r, starts } = await runReviewer([first, changed], { acceptance: ["AC-001"] });
+    assert.equal(r.code, "no_verdict");
+    assert.equal(starts.length, 2);
+    assert.equal(r.usage.inputTotal, 200);
+  }
+});
+
 test("a review that cannot be corrected still fails as no_verdict, with the first reason", async () => {
   const bad = { verdict: "approve", findings: [badHint] };
   const still = await runReviewer([bad, bad, { verdict: "approve" }]);
@@ -755,5 +822,62 @@ test("format-only resume requires provider verification before and after, not me
     assert.equal(r.code, "no_verdict");
     assert.equal(starts.length, 2);
     assert.equal(r.usage.inputTotal, 200, "even the unusable correction is accounted");
+  }
+});
+
+test("a launch sends each edit as a diff and the whole branch as it grows, before any commit", async () => {
+  const { dir, repo, env } = tempRepo();
+  const bin = join(dir, "fake-opencode");
+  const say = (o) => `console.log(JSON.stringify(${JSON.stringify(o)}));`;
+  const tool = (title) => say({ type: "tool_use", part: { tool: "edit", state: { status: "completed", title, output: "ok" } } });
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const { writeFileSync } = require("node:fs");
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+if (process.argv[2] !== "run") {
+  console.log(process.argv[2] === "models" ? "opencode-go/glm-5.3\\nopencode-go/deepseek-v4.1-flash" : "1.0.0");
+} else (async () => {
+  writeFileSync("a.txt", "a\\nsecond\\n");
+  ${tool("a.txt")}
+  await wait(700);
+  writeFileSync("b.txt", "new file\\n");
+  ${tool("b.txt")}
+  await wait(700);
+  ${say({ type: "text", part: { text: "done" } })}
+})();
+`
+  );
+  chmodSync(bin, 0o755);
+  const logs = [];
+  const changes = [];
+  // The adapter reads its CLI path when it loads, so the run gets a process of its own, as in the worker.
+  const child = fork(new URL("../src/run-v2-launch.mjs", import.meta.url), [], {
+    env: { ...process.env, ...env, SEOS_WORKER_REPOS: `acme/widgets:${repo}`, SEOS_V2_MODE: "opencode", SEOS_V2_OPENCODE_LIVE: "1", SEOS_OPENCODE_BIN: bin, SEOS_V2_VERIFY: "0" },
+  });
+  try {
+    const result = await new Promise((resolve, reject) => {
+      child.on("message", (m) => {
+        if (m.log) logs.push(m.log);
+        if (m.changes) changes.push(m.changes);
+        if (m.result) resolve(m.result);
+      });
+      child.once("error", reject);
+      child.once("exit", (code) => reject(new Error(`exited ${code} without a result`)));
+      child.send({ workerId: "mac-1", launch: { id: "rl_d", correlationId: "c_d", intent: { repo: "acme/widgets", role: "implementer", branch: "seos/D", prompt: "x" } } });
+    });
+    assert.equal(result.ok, true, result.message);
+    const kinds = logs.map((l) => l.kind);
+    const diffs = logs.filter((l) => l.kind === "diff").map((l) => l.text);
+    assert.equal(diffs.length, 2, kinds.join(" "));
+    assert.match(diffs[0], /b\/a\.txt[\s\S]*\n\+second$/);
+    assert.match(diffs[1], /new file mode[\s\S]*\n\+new file$/);
+    assert.ok(kinds.indexOf("diff") < logs.findIndex((l) => /b\.txt/.test(l.text)), "the first diff stands before the next step");
+    assert.deepEqual(changes[0].files, []);
+    assert.deepEqual(changes.at(-1).files.map((f) => f.path), ["a.txt", "b.txt"]);
+    assert.equal(git(join(result.cwd), "status", "--porcelain").split("\n").length, 2, "still uncommitted");
+  } finally {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
