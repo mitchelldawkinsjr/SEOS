@@ -402,10 +402,11 @@ test("a Claude 5-hour limit retries the stream on GPT-6.2 Sol", async () => {
   }
 });
 
-test("rate_limited remote failure parks workstream waiting_quota", async () => {
+test("a ChatGPT Plus usage limit parks the workstream waiting_quota", async () => {
   const { store, cleanup } = tempStore();
   try {
     approveOne(store);
+    store.setModelMatrix({ revision: store.getModelMatrix().revision, overrides: { Coordinator: "GPT-6.2 Sol" } });
     store.upsertWorkerHeartbeat({ id: "mac-1", busy: false });
     const scheduler = createScheduler({ store, adapter: createMockAdapter(), execution: "remote" });
     await scheduler.tick({ holder: "test" });
@@ -415,7 +416,7 @@ test("rate_limited remote failure parks workstream waiting_quota", async () => {
       {
         ok: false,
         code: "rate_limited",
-        message: "You've hit your 5-hour limit · resets 12:50am",
+        message: "You've hit your usage limit. Try again at 12:50 AM.",
       },
       { workerId: "mac-1" }
     );

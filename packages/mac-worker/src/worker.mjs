@@ -95,13 +95,14 @@ function scheduleHeartbeat(ms) {
   }, ms);
 }
 
-function runLaunchProcess(launch, onLog) {
+function runLaunchProcess(launch, onLog, onChanges) {
   return new Promise((resolve, reject) => {
     const child = fork(new URL("./run-v2-launch.mjs", import.meta.url), [], { detached: true });
     launchProcess = child;
     let result;
     child.on("message", async (message) => {
       if (message.log) onLog(message.log);
+      if (message.changes) onChanges(message.changes);
       if (message.result) result = message.result;
       if (message.checkHeld) {
         const held = (await heartbeat().catch(() => null))?.launchHeld === true;
@@ -253,14 +254,17 @@ async function pollV2() {
     }
     await heartbeat();
     const { createLogBatcher } = await import("./stream-runner.mjs");
+    const { createLatestSender } = await import("./changes.mjs");
+    const changes = createLatestSender((latest) => client.v2LaunchChanges(launch.id, { workerId, changes: latest }));
     const logBatch = createLogBatcher((events) =>
       client.v2LaunchEvents(launch.id, { workerId, events }).catch((err) => {
         console.warn("launch stream post:", err?.message || err);
       })
     );
     try {
-      result = pauseWatch.isPaused(launch.id) ? pausedResult({}) : await runLaunchProcess(launch, (ev) => logBatch.push(ev));
+      result = pauseWatch.isPaused(launch.id) ? pausedResult({}) : await runLaunchProcess(launch, (ev) => logBatch.push(ev), changes.push);
     } finally {
+      await changes.flush();
       await logBatch.flush().catch(() => {});
     }
     // Fence: if the plane reclaimed this launch while we ran, do not push or publish.

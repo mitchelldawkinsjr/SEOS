@@ -11,7 +11,7 @@ type Props = {
   kicker?: string;
 };
 
-/** Modal transcript for an active workstream — same tee + diff coloring as Runtime Attach. */
+/** Modal transcript for an active workstream — the same output and changes views as Runtime Attach. */
 export function AttachLightbox({
   open,
   onClose,

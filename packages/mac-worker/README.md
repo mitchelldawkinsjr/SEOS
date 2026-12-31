@@ -35,6 +35,15 @@ SEOS_WORKER_SLOTS=3 bash scripts/start-mac-worker-v2.sh   # ids mac-<host>-1..3
 - Heartbeats carry the current `launchId`: the plane renews the lease, and reclaims the launch if those heartbeats stop for 90s even while the worker itself is alive.
 - SIGTERM/Ctrl-C kills the agent and releases the claim (`worker_shutdown`) so the plane reschedules immediately. A second signal force-exits.
 
+### What the console shows while an agent works
+
+After each finished tool call the worker compares the worktree with git (`src/changes.mjs`) and sends two diffs: the edit that just happened, in the transcript, and everything on the branch so far compared with its base, for the **Changes** tab. It uses an index and object folder of its own in the temp folder, so the agent's staging area and the repository are not touched.
+
+- Files that git ignores are never sent. Files that can hold secrets (`.env*`, `*.pem`, `credentials.json` and the like) are listed without their contents, and known token formats are blanked in the rest. Text that an agent prints itself is sent as before.
+- An edit is cut at 400 lines per file and 16,000 characters, the branch diff at 1,500 lines per file and 400,000 characters. Each cut says how much is missing.
+- Edits that finish within the same moment share one block.
+- `SEOS_WORKER_DIFFS=0` turns both off.
+
 ### Run under launchd (restart on crash and at login)
 
 ```bash

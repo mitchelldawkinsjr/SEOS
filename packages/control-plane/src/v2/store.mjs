@@ -16,6 +16,7 @@ import {
   summarizeOwnerBudget,
 } from "@seos/economics";
 import { reviewAttempt } from "@seos/validation";
+import { opencodeLimitHit } from "@seos/adapter-opencode";
 import { modelMatrixSettings, validateModelMatrixOverrides } from "@seos/core/scheduler";
 import { openV2Db, restoreV2Db, withTransaction } from "./db.mjs";
 import { describeMilestones, editMilestoneText, milestonesDigest, milestoneStatus, unacceptedCriteria } from "./seed-plan.mjs";
@@ -68,6 +69,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     return row.m + 1;
   }
 
+  /** Only the worker that holds a launch may write its transcript or its changes. */
+  function assertLaunchHolder(id, workerId) {
+    if (!id) throw Object.assign(new Error("launchId required"), { status: 400 });
+    const row = db.prepare("SELECT claimed_by FROM remote_launches WHERE id = ?").get(id);
+    if (!row) throw Object.assign(new Error("not found"), { status: 404 });
+    if (workerId && row.claimed_by && workerId !== row.claimed_by) {
+      throw Object.assign(new Error(`launch held by ${row.claimed_by}`), { status: 409, code: "stale_worker" });
+    }
+  }
+
   function appendEvent(txFields) {
     const sequence = nextEventSequence(txFields.epicId);
     const id = txFields.id || newId("evt");
@@ -108,6 +119,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
 
     claudeLimitedUntil() {
       return Number(this.getMeta("claude_limited_until") || 0);
+    },
+
+    /** OpenCode Go's used-up limit: { at, until } from the last hit, or null once a run got through again. */
+    opencodeLimit() {
+      return parseJson(this.getMeta("opencode_limit") || "null", null);
+    },
+
+    /** Epoch ms until which OpenCode launches run elsewhere; the first launch after it tries OpenCode again. */
+    opencodeLimitedUntil() {
+      return Number(this.opencodeLimit()?.until || 0);
     },
 
     setMeta(key, value) {
@@ -269,7 +290,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           group: "Model fallbacks",
           label: "OpenCode fallback",
           ...fromEnv("SEOS_V2_OPENCODE_FALLBACK", "off", fallbackTo),
-          notes: "Where OpenCode work goes while it is unavailable.",
+          notes:
+            "A used-up OpenCode limit moves its work to Sonnet 5.5 or GPT-6.2 Sol by itself, and back. Set this only to keep OpenCode work off it all the time." +
+            (this.opencodeLimitedUntil() > Date.now() ? ` The limit is used up now; SEOS tries OpenCode again at ${utcMinute(this.opencodeLimitedUntil())}.` : ""),
         },
         {
           key: "meteredEnabled",
@@ -831,6 +854,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         }));
       return {
         ...serializeEpic(epic),
+        ...(CLOSED_EPIC.has(epic.state) ? { completion: latestCompletion(db, epicId) } : {}),
         plans,
         workstreams,
         dependencies: deps,
@@ -1165,6 +1189,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         if (plan.approved) {
           return this.getEpic(epicId);
         }
+        assertEpicOpen(db, epicId, "approve a plan");
         assertMilestoneOrder(this, epicId, parseJson(plan.plan_json, {}));
         const ts = now();
         db.prepare(
@@ -1219,6 +1244,176 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
     },
 
     /**
+     * What marking an epic completed would do: streams still open (they would be cancelled),
+     * milestones that aren't done, and the state it ends in. An epic whose plan was never
+     * approved did no work, so it is closed (cancelled) rather than completed.
+     */
+    epicCompletionPreview(epicId) {
+      const epic = this.getEpic(epicId);
+      if (!epic) throw Object.assign(new Error("epic not found"), { status: 404 });
+      const { milestones } = milestoneStatus(epic, epic.workstreams, this.provenCriteria(epicId));
+      return {
+        epicId,
+        state: epic.state,
+        outcome: CLOSED_EPIC.has(epic.state)
+          ? epic.state
+          : epic.plans.some((p) => p.approved)
+            ? EpicState.completed
+            : EpicState.cancelled,
+        open: epic.workstreams
+          .filter(isOpenStream)
+          .map((w) => ({ id: w.id, key: w.key, title: w.title, role: w.role, state: w.state, prRef: w.prRef })),
+        merged: epic.workstreams.filter((w) => w.state === WorkstreamState.merged).length,
+        unfinishedMilestones: milestones
+          .filter((m) => m.status !== "done")
+          .map((m) => ({ id: m.id, title: m.title, status: m.status })),
+      };
+    },
+
+    /**
+     * Owner marks an epic completed, or closes one that never started. Streams still open are cancelled with it, but only when
+     * each one is named in cancelStreams, so no work is dropped unseen; otherwise 409 lists
+     * them. Pull requests on GitHub are left alone. reopenEpic undoes all of it.
+     */
+    completeEpic(epicId, { actor = "owner", reason = null, cancelStreams = [] } = {}) {
+      if (isAgentActor(actor)) {
+        throw Object.assign(new Error("only the owner can mark an epic completed"), { status: 403, code: "E08" });
+      }
+      return withTransaction(db, () => {
+        const preview = this.epicCompletionPreview(epicId);
+        if (CLOSED_EPIC.has(preview.state)) return { epic: this.getEpic(epicId), cancelled: [], changed: false };
+        const completed = preview.outcome === EpicState.completed;
+        const [code, did] = completed ? ["epic_completed", "marked the epic completed"] : ["epic_closed", "closed the epic"];
+        const named = new Set(Array.isArray(cancelStreams) ? cancelStreams : []);
+        const unnamed = preview.open.filter((w) => !named.has(w.id));
+        if (unnamed.length) {
+          throw Object.assign(
+            new Error(
+              `${unnamed.length} work stream${unnamed.length === 1 ? " is" : "s are"} still open: ` +
+                `${unnamed.map((w) => `${w.key} (${w.state})`).join(", ")}. Confirm cancelling them to ${completed ? "complete" : "close"} the epic.`
+            ),
+            { status: 409, code: "open_streams", open: preview.open }
+          );
+        }
+        const ts = now();
+        for (const w of preview.open) {
+          db.prepare("DELETE FROM leases WHERE workstream_id = ?").run(w.id);
+          db.prepare("DELETE FROM scope_locks WHERE workstream_id = ?").run(w.id);
+          db.prepare("UPDATE attempts SET state = ?, updated_at = ? WHERE workstream_id = ? AND state NOT IN (?, ?)").run(
+            AttemptState.terminal,
+            ts,
+            w.id,
+            AttemptState.terminal,
+            AttemptState.lost
+          );
+          // Ended here so a launch queued before completing can't be picked up after a reopen.
+          db.prepare(
+            `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ?
+             WHERE workstream_id = ? AND state IN ('queued', 'claimed')`
+          ).run(JSON.stringify({ ok: false, code, message: `${actor} ${did}`, actor }), ts, w.id);
+          db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(WorkstreamState.cancelled, ts, w.id);
+          appendEvent({
+            orgId,
+            epicId,
+            workstreamId: w.id,
+            type: "cancelled",
+            payload: { summary: `${w.key} cancelled: ${actor} ${did}`, code, actor, previousState: w.state },
+          });
+        }
+        db.prepare("UPDATE epics SET state = ?, updated_at = ? WHERE id = ?").run(preview.outcome, ts, epicId);
+        const cancelled = preview.open.map(({ id, key, title, state }) => ({ id, key, title, state }));
+        const why = reason ? String(reason).slice(0, 500) : null;
+        const details = {
+          actor,
+          reason: why,
+          previousState: preview.state,
+          cancelled,
+          unfinishedMilestones: preview.unfinishedMilestones.map((m) => m.id),
+        };
+        appendEvent({
+          orgId,
+          epicId,
+          type: code,
+          payload: {
+            summary:
+              `${completed ? "Epic marked completed" : "Epic closed before it started"} by ${actor}` +
+              `${cancelled.length ? `; cancelled ${cancelled.map((w) => w.key).join(", ")}` : ""}${why ? `: ${why}` : ""}`,
+            ...details,
+          },
+        });
+        db.prepare(
+          "INSERT INTO audit_log(id, org_id, actor, action, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+        ).run(newId("aud"), orgId, actor, completed ? "epic.complete" : "epic.close", JSON.stringify({ epicId, ...details }), ts);
+        return { epic: this.getEpic(epicId), cancelled, changed: true };
+      });
+    },
+
+    /**
+     * Undo completeEpic: the epic goes back to the state it had, and so do the streams it
+     * cancelled. One that a worker could pick up right away waits for the owner to resume it instead.
+     */
+    reopenEpic(epicId, { actor = "owner", reason = null } = {}) {
+      if (isAgentActor(actor)) {
+        throw Object.assign(new Error("only the owner can reopen an epic"), { status: 403, code: "E08" });
+      }
+      return withTransaction(db, () => {
+        const epic = db.prepare("SELECT * FROM epics WHERE id = ? AND org_id = ?").get(epicId, orgId);
+        if (!epic) throw Object.assign(new Error("epic not found"), { status: 404 });
+        if (!CLOSED_EPIC.has(epic.state)) {
+          throw Object.assign(new Error(`cannot reopen from ${epic.state}; only a completed or closed epic can be reopened`), { status: 409 });
+        }
+        const done = latestCompletion(db, epicId);
+        const ts = now();
+        const restored = [];
+        // Dependents last, so their dependencies are already back when they are checked.
+        const waits = (w) => w.state === WorkstreamState.blocked_dependency;
+        const back = done?.cancelled || [];
+        for (const was of [...back.filter((w) => !waits(w)), ...back.filter(waits)]) {
+          const asIs = REOPEN_AS_IS.has(was.state) || (waits(was) && hasUnmetDependencies(db, was.id));
+          const state = asIs ? was.state : WorkstreamState.waiting_human;
+          const { changes } = db
+            .prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ? AND epic_id = ? AND state = ?")
+            .run(state, ts, was.id, epicId, WorkstreamState.cancelled);
+          if (!changes) continue; // merged on GitHub in the meantime
+          restored.push({ id: was.id, key: was.key, state });
+          appendEvent({
+            orgId,
+            epicId,
+            workstreamId: was.id,
+            type: state === was.state ? "restored" : "blocker",
+            payload: {
+              summary:
+                `${was.key} is back: ${actor} reopened the epic` +
+                `${state === was.state ? "" : ` (it was ${was.state}). Resume it to go on.`}`,
+              code: "epic_reopened",
+              actor,
+              previousState: was.state,
+            },
+          });
+        }
+        const state = done?.previousState || (epic.state === EpicState.cancelled ? EpicState.draft : EpicState.active);
+        db.prepare("UPDATE epics SET state = ?, updated_at = ? WHERE id = ?").run(state, ts, epicId);
+        const why = reason ? String(reason).slice(0, 500) : null;
+        const details = { actor, reason: why, state, restored };
+        appendEvent({
+          orgId,
+          epicId,
+          type: "epic_reopened",
+          payload: {
+            summary:
+              `Epic reopened by ${actor}` +
+              `${restored.length ? `; brought back ${restored.map((w) => w.key).join(", ")}` : ""}${why ? `: ${why}` : ""}`,
+            ...details,
+          },
+        });
+        db.prepare(
+          "INSERT INTO audit_log(id, org_id, actor, action, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+        ).run(newId("aud"), orgId, actor, "epic.reopen", JSON.stringify({ epicId, ...details }), ts);
+        return { epic: this.getEpic(epicId), restored };
+      });
+    },
+
+    /**
      * Atomic claim: lease + scope locks + optional budget reservation.
      * Concurrent callers: exactly one winner per workstream; overlapping scope blocks.
      */
@@ -1238,6 +1433,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         if (!ws) throw Object.assign(new Error("workstream not found"), { status: 404 });
 
         const epic = db.prepare("SELECT * FROM epics WHERE id = ?").get(ws.epic_id);
+        assertEpicOpen(db, ws.epic_id, `start ${ws.key}`);
         const plan = db
           .prepare(
             `SELECT * FROM plan_revisions WHERE epic_id = ? AND approved = 1 ORDER BY revision DESC LIMIT 1`
@@ -1894,6 +2090,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
         const { steward } = assertHumanOrSteward(actor, "resume", "unauthorized resume");
+        assertEpicOpen(db, ws.epic_id, `resume ${ws.key}`);
         if (ws.state !== WorkstreamState.waiting_human) {
           throw Object.assign(new Error(`cannot resume from ${ws.state}`), { status: 409 });
         }
@@ -2507,6 +2704,67 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       }
     },
 
+    /**
+     * OpenCode Go's limit is used up: its launches run elsewhere until the provider's reset time, or for
+     * an hour when it gives none. After that the next launch tries OpenCode; a new hit costs seconds and
+     * starts the wait again. A long reset is still tried daily, in case the plan or balance changed.
+     */
+    noteOpencodeLimit(row, result) {
+      const at = Date.now();
+      const reset = Date.parse(result.resetsAt || "");
+      const until = reset > at ? Math.min(reset, at + OPENCODE_RETRY_MAX_MS) : at + OPENCODE_RETRY_MS;
+      this.setMeta("opencode_limit", JSON.stringify({ at, until }));
+      appendEvent({
+        orgId,
+        epicId: row.epic_id,
+        workstreamId: row.workstream_id,
+        type: "progress",
+        payload: {
+          summary: `OpenCode Go's limit is used up. Its work moves to another model, and SEOS tries OpenCode again at ${utcMinute(until)}`,
+          code: "opencode_limit",
+          until: new Date(until).toISOString(),
+        },
+      });
+    },
+
+    /**
+     * Put streams that parked on OpenCode Go's limit back in the queue: a quota park, or three failed
+     * launches the last of which was the limit. Their next launch goes wherever OpenCode work goes now.
+     * One that then found the stand-in spent as well goes on once OpenCode is due another try.
+     */
+    releaseOpencodeLimitParks() {
+      const due = this.opencodeLimitedUntil() <= Date.now();
+      const rows = db
+        .prepare("SELECT * FROM workstreams WHERE org_id = ? AND state IN (?, ?)")
+        .all(orgId, WorkstreamState.waiting_quota, WorkstreamState.waiting_human);
+      const released = [];
+      for (const ws of rows) {
+        const code = parkHistory(db, ws.id, 1)[0]?.payload?.code;
+        if (code !== (ws.state === WorkstreamState.waiting_quota ? "E09" : "launch_failures")) continue;
+        const last = db
+          .prepare("SELECT * FROM remote_launches WHERE workstream_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
+          .get(ws.id);
+        const intent = parseJson(last?.intent_json, {});
+        const result = parseJson(last?.result_json, null);
+        const standInSpent = intent.fallbackReason === "opencode_limit" && result?.code === "rate_limited";
+        if (!opencodeLimitResult(intent, result) && !(standInSpent && due)) continue;
+        db.prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ?").run(
+          hasUnmetDependencies(db, ws.id) ? WorkstreamState.blocked_dependency : WorkstreamState.ready,
+          now(),
+          ws.id
+        );
+        appendEvent({
+          orgId,
+          epicId: ws.epic_id,
+          workstreamId: ws.id,
+          type: "unblocked",
+          payload: { summary: `${ws.key} goes on: it was parked only because OpenCode Go's limit was used up`, code: "opencode_limit" },
+        });
+        released.push(ws.id);
+      }
+      return released;
+    },
+
     /** E09: park on unknown/exhausted quota; never paid overflow by default. */
     parkForQuota(workstreamId, { reason = "quota", paidAllowed = false } = {}) {
       return withTransaction(db, () => {
@@ -2663,7 +2921,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
                  AND e.type = 'progress'
                  AND json_extract(e.payload_json, '$.remoteLaunchId') = rl.id
              WHERE rl.workstream_id = ? AND rl.state IN ('done','failed')
-               AND COALESCE(json_extract(rl.result_json, '$.code'), '') <> 'auth_required'
+               AND COALESCE(json_extract(rl.result_json, '$.code'), '') NOT IN ('auth_required', 'rate_limited')
                AND e.sequence > COALESCE((SELECT MAX(sequence) FROM events WHERE workstream_id = ? AND type = 'unblocked'
                  AND json_extract(payload_json, '$.actor') IS NOT NULL AND json_extract(payload_json, '$.steward') IS NULL), 0)
              ORDER BY e.sequence DESC LIMIT ?`
@@ -2671,7 +2929,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           // An owner resume starts a fresh streak; a steward resume does not, so an agent cannot loop launches.
           .all(ws.id, ws.id, maxFailures - 1);
         const firstOk = prior.findIndex((r) => r.state !== "failed");
-        // A launch that never reached the agent (lapsed worker login) is requeued and not counted.
+        // A lapsed worker login or a spent plan is not the stream's fault: requeued and not counted.
         const streak = countsAsFailure ? 1 + (firstOk === -1 ? prior.length : firstOk) : 0;
         const parked = countsAsFailure && streak >= maxFailures;
         db.prepare(
@@ -3211,6 +3469,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
         const { steward } = assertHumanOrSteward(actor, "allow_fixup", "only a human can grant a fixup");
+        assertEpicOpen(db, ws.epic_id, `grant ${ws.key} a fixup`);
         if (steward) {
           const used = db
             .prepare(
@@ -3282,6 +3541,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       return withTransaction(db, () => {
         const ws = db.prepare("SELECT * FROM workstreams WHERE id = ?").get(workstreamId);
         if (!ws) throw Object.assign(new Error("not found"), { status: 404 });
+        assertEpicOpen(db, ws.epic_id, `re-run ${ws.key}`);
         const role = String(ws.role).toLowerCase();
         const ok =
           ws.state === WorkstreamState.failed ||
@@ -3450,13 +3710,21 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         ts
       );
       const ws = db.prepare("SELECT key FROM workstreams WHERE id = ?").get(workstreamId);
+      const moved = intent.fallbackReason === "opencode_limit";
+      // The limit has not been cleared by a run that got through yet, so this launch finds out.
+      const retry = intent.provider === "OpenCode Go" && this.opencodeLimit();
+      const why = moved
+        ? ` on ${intent.label} in place of ${intent.fallbackFrom}: OpenCode Go's limit is used up`
+        : retry
+          ? ` on ${intent.label}: trying OpenCode Go again after its limit`
+          : "";
       appendEvent({
         orgId,
         epicId,
         workstreamId,
         type: "progress",
         payload: {
-          summary: `Queued remote launch for ${ws?.key || workstreamId}`,
+          summary: `Queued remote launch for ${ws?.key || workstreamId}${why}`,
           remoteLaunchId: id,
           correlationId,
         },
@@ -3480,7 +3748,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           `SELECT workstream_id AS workstreamId, COUNT(*) AS n
            FROM remote_launches
            WHERE state = 'failed' AND updated_at >= ?
-             AND COALESCE(json_extract(result_json, '$.code'), '') <> 'auth_required'
+             AND COALESCE(json_extract(result_json, '$.code'), '') NOT IN ('auth_required', 'rate_limited')
            GROUP BY workstream_id`
         )
         .all(cutoff);
@@ -3883,6 +4151,8 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       }
       const ts = now();
       const correlationId = row.correlation_id;
+      const opencodeLimit = opencodeLimitResult(parseJson(row.intent_json, {}), result);
+      if (opencodeLimit) result = opencodeLimit;
       let bind = null;
       const obs = launchUsageObservation(orgId, row, result, ts);
       if (obs) {
@@ -4009,6 +4279,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         bind = this.failLaunch(correlationId, {
           code: result.code || "launch_failed",
           message: result.message || result.error || "remote launch failed",
+          countsAsFailure: result.code !== "rate_limited",
         });
         db.prepare(
           `UPDATE remote_launches SET state = 'failed', result_json = ?, updated_at = ? WHERE id = ?`
@@ -4046,13 +4317,16 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           }
         }
         // Claude Pro / subscription caps: do not bounce ready→retry until the owner resumes.
-        // A Claude 5-hour limit instead sends later Claude launches to Sol and retries this stream.
+        // A Claude 5-hour limit instead sends later Claude launches to Sol and retries this stream,
+        // and a used-up OpenCode Go limit does the same for OpenCode launches (opencodeLimitFallback).
         if (String(result.code || "") === "rate_limited") {
           const intent = parseJson(row.intent_json, {});
           const claudeHit = intent.provider === "Claude Pro" || /sonnet|opus|claude/i.test(String(intent.label || ""));
           if (claudeHit) {
             this.setMeta("claude_limited_until", String(Date.now() + 5 * 60 * 60 * 1000));
             this.releaseClaudeQuotaParks(row.workstream_id);
+          } else if (opencodeLimit) {
+            this.noteOpencodeLimit(row, result);
           } else {
             try {
               this.parkForQuota(row.workstream_id, {
@@ -4143,6 +4417,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
         db.prepare(
           `UPDATE remote_launches SET state = 'done', result_json = ?, updated_at = ? WHERE id = ?`
         ).run(JSON.stringify(result), ts, id);
+        // An OpenCode run that started after the last hit and got through: the limit has reset.
+        const limit = this.opencodeLimit();
+        if (limit && /^opencode/.test(String(result.model || "")) && Date.parse(row.claimed_at) > limit.at) this.setMeta("opencode_limit", "");
         // A Claude run that got this far proves the worker's login works again.
         if (loginWorker && isClaudeIntent(parseJson(row.intent_json, {}))) {
           this.clearClaudeLogin(loginWorker, { actor: "worker", reason: "Claude launch succeeded" });
@@ -4170,15 +4447,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
      */
     appendRemoteLaunchStream(launchId, events = [], { workerId = null, keep = 400 } = {}) {
       const id = String(launchId || "");
-      if (!id) throw Object.assign(new Error("launchId required"), { status: 400 });
-      const row = db.prepare("SELECT state, claimed_by FROM remote_launches WHERE id = ?").get(id);
-      if (!row) throw Object.assign(new Error("not found"), { status: 404 });
-      if (workerId && row.claimed_by && workerId !== row.claimed_by) {
-        throw Object.assign(new Error(`launch held by ${row.claimed_by}`), {
-          status: 409,
-          code: "stale_worker",
-        });
-      }
+      assertLaunchHolder(id, workerId);
       const list = Array.isArray(events) ? events : [];
       if (!list.length) {
         return { launchId: id, appended: 0, lastSeq: this.lastRemoteLaunchStreamSeq(id) };
@@ -4193,7 +4462,9 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       const run = db.transaction(() => {
         let n = 0;
         for (const ev of list) {
-          const text = String(ev?.text ?? ev?.line ?? "").slice(0, 2000);
+          // A `diff` line is one edit as a unified diff, already cut by the worker with a note.
+          const max = ev?.kind === "diff" ? 20_000 : 2000;
+          const text = String(ev?.text ?? ev?.line ?? "").slice(0, max);
           if (!text) continue;
           seq += 1;
           insert.run(id, seq, ev?.at || ts, String(ev?.kind || "log").slice(0, 40), text);
@@ -4210,6 +4481,39 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
       });
       const appended = run();
       return { launchId: id, appended, lastSeq: seq };
+    },
+
+    /** Replace a launch's whole-branch diff. Same holder rule as the transcript. */
+    saveRemoteLaunchChanges(launchId, changes, { workerId = null } = {}) {
+      const id = String(launchId || "");
+      assertLaunchHolder(id, workerId);
+      const json = JSON.stringify(changes);
+      const { files, added, removed } = changes.totals;
+      const row = db
+        .prepare(
+          `INSERT INTO remote_launch_changes(launch_id, rev, at, files, added, removed, changes_json)
+           VALUES (?, 1, ?, ?, ?, ?, ?)
+           ON CONFLICT(launch_id) DO UPDATE SET
+             rev = rev + 1, at = excluded.at, files = excluded.files,
+             added = excluded.added, removed = excluded.removed, changes_json = excluded.changes_json
+           RETURNING rev`
+        )
+        .get(id, now(), files, added, removed, json);
+      return { launchId: id, rev: row.rev };
+    },
+
+    getRemoteLaunchChanges(launchId) {
+      const row = db.prepare("SELECT * FROM remote_launch_changes WHERE launch_id = ?").get(String(launchId));
+      return row ? { rev: row.rev, at: row.at, changes: parseJson(row.changes_json, null) } : null;
+    },
+
+    /** Counts only, so the transcript poll can label the Changes tab without sending the diff. */
+    remoteLaunchChangesSummary(launchId) {
+      return (
+        db
+          .prepare("SELECT rev, at, files, added, removed FROM remote_launch_changes WHERE launch_id = ?")
+          .get(String(launchId)) || null
+      );
     },
 
     lastRemoteLaunchStreamSeq(launchId) {
@@ -4242,6 +4546,7 @@ export function createV2Store(dbPath, { orgId = "org_local", orgName = "Local" }
           text: r.text,
         })),
         lastSeq: this.lastRemoteLaunchStreamSeq(id),
+        changes: this.remoteLaunchChangesSummary(id),
       };
     },
 
@@ -4323,7 +4628,7 @@ function isAgentActor(actor = "") {
  * pausing, cancelling, routing and auto-merge stay human-only.
  */
 const STEWARD_ACTIONS = new Set(["resume", "allow_fixup", "widen_scope"]);
-const STEWARD_RESUME_REFUSED = new Set(["paused", "escalation_exhausted"]);
+const STEWARD_RESUME_REFUSED = new Set(["paused", "escalation_exhausted", "epic_reopened"]);
 /** Parks a cloud agent may resume: the run broke for a mechanical reason, not a decision. */
 const CLOUD_RESCUE_CODES = new Set(["launch_failures", "stale_worker", "launch_not_claimed", "claude_login", "verification_env"]);
 
@@ -4421,6 +4726,25 @@ function applyEnvSetting(env, spec, value) {
   else env[spec.envKey] = String(value);
 }
 
+/** How long OpenCode launches stay elsewhere after a limit hit: with no reset time, and at most. */
+const OPENCODE_RETRY_MS = 60 * 60_000;
+const OPENCODE_RETRY_MAX_MS = 24 * 60 * 60_000;
+
+/**
+ * An OpenCode Go launch that ended on its used-up limit, as a `rate_limited` result, else null.
+ * Reads the error text of a plain launch failure too: a worker on older code reports it that way.
+ */
+function opencodeLimitResult(intent, result) {
+  if (intent?.provider !== "OpenCode Go" || !result || result.ok !== false) return null;
+  if (result.code === "rate_limited") return result;
+  const hit = result.code === "launch_failed" ? opencodeLimitHit(result.message || result.error) : null;
+  return hit ? { ...result, code: "rate_limited", message: hit.message, ...(hit.resetsAt ? { resetsAt: hit.resetsAt } : {}) } : null;
+}
+
+function utcMinute(ms) {
+  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
 /** Launch intent that runs on Claude (the same test the rate-limit path uses). */
 function isClaudeIntent(intent = {}) {
   return intent.provider === "Claude Pro" || /sonnet|opus|claude/i.test(String(intent.label || ""));
@@ -4510,6 +4834,46 @@ function ensureRepo(db, orgId, fullName) {
     `INSERT INTO repositories(id, org_id, full_name, allowlisted) VALUES (?, ?, ?, 1)`
   ).run(id, orgId, fullName);
   return db.prepare("SELECT * FROM repositories WHERE id = ?").get(id);
+}
+
+/** Stream states a reopened epic returns to as they were: the scheduler starts nothing from them. */
+const REOPEN_AS_IS = new Set([
+  WorkstreamState.planned,
+  WorkstreamState.awaiting_approval,
+  WorkstreamState.waiting_human,
+  WorkstreamState.awaiting_merge,
+  WorkstreamState.completed,
+  WorkstreamState.failed,
+]);
+
+/** Work that has not landed: anything not merged or cancelled, including a finished run whose PR isn't merged. */
+function isOpenStream(w) {
+  if ([WorkstreamState.merged, WorkstreamState.cancelled].includes(w.state)) return false;
+  if (w.state !== WorkstreamState.completed) return true;
+  return Boolean(w.prRef) && String(w.role || "").toLowerCase() !== "reviewer";
+}
+
+const CLOSED_EPIC = new Set([EpicState.completed, EpicState.cancelled]);
+
+/** The newest "marked completed" or "closed" record of an epic, with the streams it cancelled. */
+function latestCompletion(db, epicId) {
+  const row = db
+    .prepare("SELECT payload_json, created_at FROM events WHERE epic_id = ? AND type IN ('epic_completed', 'epic_closed') ORDER BY sequence DESC LIMIT 1")
+    .get(epicId);
+  if (!row) return null;
+  const { summary, ...payload } = parseJson(row.payload_json, {});
+  return { at: row.created_at, ...payload };
+}
+
+/** Nothing starts in a completed or closed epic; the owner reopens it first. */
+export function assertEpicOpen(db, epicId, what) {
+  const state = db.prepare("SELECT state FROM epics WHERE id = ?").get(epicId)?.state;
+  if (!CLOSED_EPIC.has(state)) return;
+  const completed = state === EpicState.completed;
+  throw Object.assign(new Error(`can't ${what}: the epic is ${completed ? "marked completed" : "closed"}. Reopen it first.`), {
+    status: 409,
+    code: completed ? "epic_completed" : "epic_closed",
+  });
 }
 
 function serializeEpic(e) {

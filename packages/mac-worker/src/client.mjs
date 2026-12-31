@@ -104,6 +104,14 @@ export function createControlPlaneClient({
         body
       );
     },
+    /** Everything a launch has changed so far, as one bounded diff (best-effort). */
+    v2LaunchChanges(launchId, body) {
+      return request(
+        "POST",
+        `/v1/workers/v2/launches/${encodeURIComponent(launchId)}/changes`,
+        body
+      );
+    },
     v2BindGithub(workstreamId, body) {
       return request(
         "POST",

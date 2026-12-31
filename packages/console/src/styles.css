@@ -1068,32 +1068,157 @@ code {
   word-break: break-word;
 }
 
-/* Unified-diff coloring in Attach full output (git-style, no highlighter dep). */
-.attach-stream .diff-line {
-  display: block;
-  margin: 0 -0.25rem;
-  padding: 0 0.25rem;
-  border-radius: 2px;
+.attach-tabs {
+  display: inline-flex;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius);
+  overflow: hidden;
 }
 
-.attach-stream .diff-meta {
+.attach-tab {
+  padding: 0.35rem 0.75rem;
+  border: 0;
+  background: transparent;
   color: var(--on-surface-variant);
+  font: inherit;
+  font-size: 13px;
   font-weight: 600;
+  cursor: pointer;
+  transition: color var(--dur-state) var(--ease-state);
 }
 
-.attach-stream .diff-hunk {
+.attach-tab + .attach-tab {
+  border-left: 1px solid var(--outline-variant);
+}
+
+.attach-tab:hover {
+  color: var(--on-surface);
+}
+
+.attach-tab[aria-selected="true"] {
+  background: var(--surface-highest);
+  color: var(--on-surface);
+}
+
+.attach-tab:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Unified diffs in Attach: one block per file, old and new line numbers (no highlighter dep). */
+.diff-file {
+  margin: var(--gutter-xs) 0 var(--gutter-sm);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface);
+  font-family: var(--font-mono);
+}
+
+.diff-file > summary {
+  padding: 0.3rem 0.6rem;
+  background: var(--surface-high);
+  cursor: pointer;
+}
+
+.diff-file[open] > summary {
+  border-bottom: 1px solid var(--outline-variant);
+}
+
+.diff-path {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.diff-status {
+  margin-left: var(--gutter-sm);
+  padding: 0 0.35rem;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-sm);
+  color: var(--on-surface-variant);
+}
+
+.diff-counts {
+  margin-left: var(--gutter-sm);
+  white-space: nowrap;
+}
+
+.diff-plus {
+  color: var(--primary);
+}
+
+.diff-minus {
+  color: var(--error);
+}
+
+.diff-row {
+  display: grid;
+  grid-template-columns: 5ch 5ch 2ch minmax(0, 1fr);
+}
+
+.diff-no {
+  padding-right: 1ch;
+  color: var(--on-surface-variant);
+  text-align: right;
+  user-select: none;
+}
+
+.diff-sign {
+  text-align: center;
+  user-select: none;
+}
+
+.diff-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.diff-row.diff-add {
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+.diff-row.diff-del {
+  background: color-mix(in srgb, var(--error) 14%, transparent);
+}
+
+.diff-add .diff-no,
+.diff-add .diff-sign {
+  color: var(--primary);
+}
+
+.diff-del .diff-no,
+.diff-del .diff-sign {
+  color: var(--error);
+}
+
+.diff-row.diff-hunk,
+.diff-row.diff-note {
+  display: block;
+  padding: 0.15rem 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+.diff-row.diff-hunk {
   color: var(--info);
   background: color-mix(in srgb, var(--info) 10%, transparent);
 }
 
-.attach-stream .diff-add {
-  color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
+.diff-row.diff-note {
+  color: var(--on-surface-variant);
+  font-style: italic;
 }
 
-.attach-stream .diff-del {
-  color: var(--error);
-  background: color-mix(in srgb, var(--error) 14%, transparent);
+.changes-summary,
+.changes-empty {
+  margin: 0 0 var(--gutter-sm);
+  font-family: var(--font-body);
+  font-size: 13px;
+}
+
+@media (max-width: 720px) {
+  .diff-row {
+    grid-template-columns: 4ch 4ch 2ch minmax(0, 1fr);
+  }
 }
 
 .attach-lightbox {

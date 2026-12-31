@@ -16,7 +16,8 @@ import { editMilestoneText, listMilestoneIds, milestonesDigest, milestoneStatus,
 import { installPauseSupport } from "../ws1-pause/store.mjs";
 import { installWaitingSupport } from "../ws1-server/index.mjs";
 import { installScopeCardSupport } from "../ws2-scope/index.mjs";
-import { createV2Store, isCloudWorkerId } from "./store.mjs";
+import { assertEpicOpen, createV2Store, isCloudWorkerId } from "./store.mjs";
+import { cleanChanges, launchChangesView } from "./launch-changes.mjs";
 import { backupV2Db } from "./db.mjs";
 import { claimLimitMs, rosterBoard, workerBoard } from "./worker-board.mjs";
 
@@ -188,6 +189,19 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         const epic = store.getEpic(decodeURIComponent(epicMatch[1]));
         if (!epic) return send(res, 404, { error: "not found" });
         return send(res, 200, { epic });
+      }
+
+      // Mark an epic completed (a draft is closed instead), or undo it. dryRun lists what completing would cancel and what isn't done.
+      const completeMatch = pathname.match(/^\/v1\/epics\/([^/]+)\/complete$/);
+      if (req.method === "POST" && completeMatch) {
+        const epicId = decodeURIComponent(completeMatch[1]);
+        const body = await readBody(req);
+        if (body.dryRun) return send(res, 200, { dryRun: true, ...store.epicCompletionPreview(epicId) });
+        return send(res, 200, store.completeEpic(epicId, body));
+      }
+      const reopenMatch = pathname.match(/^\/v1\/epics\/([^/]+)\/reopen$/);
+      if (req.method === "POST" && reopenMatch) {
+        return send(res, 200, store.reopenEpic(decodeURIComponent(reopenMatch[1]), await readBody(req)));
       }
 
       const timelineMatch = pathname.match(/^\/v1\/epics\/([^/]+)\/timeline$/);
@@ -874,6 +888,23 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
         return send(res, 200, result);
       }
 
+      const launchChanges = pathname.match(/^\/v1\/workers\/v2\/launches\/([^/]+)\/changes$/);
+      if (req.method === "POST" && launchChanges) {
+        const body = await readBody(req);
+        return send(
+          res,
+          200,
+          store.saveRemoteLaunchChanges(decodeURIComponent(launchChanges[1]), cleanChanges(body.changes), {
+            workerId: body.workerId || null,
+          })
+        );
+      }
+
+      const changesView = pathname.match(/^\/v1\/remote-launches\/([^/]+)\/changes$/);
+      if (req.method === "GET" && changesView) {
+        return send(res, 200, launchChangesView(store, decodeURIComponent(changesView[1])));
+      }
+
       const launchStream = pathname.match(/^\/v1\/remote-launches\/([^/]+)\/events$/);
       if (req.method === "GET" && launchStream) {
         const url = new URL(req.url || "/", "http://localhost");
@@ -1154,6 +1185,7 @@ export function createV2Router({ dataDir, enabled = true, github } = {}) {
       return send(res, status, {
         error: err.message || "internal error",
         code: err.code || undefined,
+        open: err.open || undefined, // streams that keep an epic from being completed
         files: Array.isArray(err.files) ? err.files : undefined,
       });
     }
@@ -1268,6 +1300,7 @@ async function maybeRollForwardMilestone(store, github, mergeResult) {
 
   const epic = store.getEpic(resolvedEpicId);
   if (!epic) return { rolled: false, reason: "epic_missing" };
+  if (epic.state === "completed" || epic.state === "cancelled") return { rolled: false, reason: `epic_${epic.state}` };
 
   const usedKeys = store.listUsedWorkstreamKeys(resolvedEpicId);
   const lastSeeded = mc.milestone || store.getLatestApprovedSeed(resolvedEpicId)?.milestone;
@@ -1478,6 +1511,7 @@ export function restoreWorkstream(
     if (ws.state !== RESTORE_FROM) {
       throw restoreError(409, `cannot restore from ${ws.state}; only cancelled streams can be restored`);
     }
+    assertEpicOpen(db, ws.epic_id, `restore ${ws.key}`);
     const ts = clock();
     const update = db
       .prepare("UPDATE workstreams SET state = ?, updated_at = ? WHERE id = ? AND org_id = ? AND state = ?")
