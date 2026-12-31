@@ -125,6 +125,7 @@ export interface ScopeRequest {
   earlier?: string[];
   /** Named by the latest park, but the stream may already change them. */
   alreadyAllowed?: string[];
+  requiresInScopeDecision?: boolean;
   /** "review": a fix round follows. "worker": the stream resumes. */
   parkedBy?: "review" | "worker";
   heldBecause: string | null;

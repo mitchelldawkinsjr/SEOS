@@ -129,7 +129,8 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
         const mine = timeline.filter((e) => e.workstreamId === ws.id).slice(-events);
         const parked = findStuck([ws], new Map([[ws.id, mine]]), { now: now(), scopeRequests })[0];
         return {
-          ...(parked?.needsScope ? { needsScope: parked.needsScope, suggested: parked.suggested } : {}),
+          ...(parked?.needsScope ? { needsScope: parked.needsScope } : {}),
+          ...(parked?.suggested ? { suggested: parked.suggested } : {}),
           workstream: { ...summarizeWorkstream(ws), checkpoint: ws.checkpoint || null, session: ws.session || null },
           events: mine.map((e) => ({ at: e.createdAt, type: e.type, summary: e.payload?.summary || null, code: e.payload?.code || null, ...(eventFiles(e) ? { files: eventFiles(e) } : {}) })),
         };
@@ -275,7 +276,8 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
         const { ws } = await getWorkstream(input.workstreamId);
         check(ws, args);
         const token = confirmToken(name, ws, { ...args, reason });
-        const outside = input.confirm ? [] : (await loadScopeRequests()).get(ws.id)?.asked || [];
+        const scope = input.confirm ? null : (await loadScopeRequests()).get(ws.id);
+        const outside = scope?.asked || [];
         const left = args.globs ? outside.filter((f) => !args.globs.some((g) => covers(g, f))) : outside;
         if (runsAgain && left.length && !args.inScope) {
           return {
@@ -289,6 +291,19 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
             next: "Show the owner these files. If they allow them, use seos_widen_scope first. If they want a round without them, preview this again with inScope true.",
           };
         }
+        if (name === "seos_allow_fixup" && scope?.requiresInScopeDecision && !args.inScope) {
+          return {
+            preview: true,
+            action: name,
+            actor,
+            workstream: summarizeWorkstream(ws),
+            blockedBy: "scope",
+            filesOutsideScope: [],
+            ...(scope.alreadyAllowed?.length ? { alreadyAllowed: scope.alreadyAllowed } : {}),
+            warning: `${ws.key} has a scope-gap review but no named file left to add. This is not proof that its scope request is complete.`,
+            next: "Check the review for unnamed files. If the owner confirms an in-scope-only fix round, preview again with inScope true; otherwise identify the missing files and widen only with approval.",
+          };
+        }
         if (!input.confirm) {
           return {
             preview: true,
@@ -297,6 +312,7 @@ export function buildTools({ client, actor = "agent:steward", enableActions = fa
             workstream: summarizeWorkstream(ws),
             change: describe(ws, args),
             ...(left.length ? { filesOutsideScope: left, warning: `These files the stream asked for stay outside its scope: ${left.join(", ")}.` } : {}),
+            ...(scope?.requiresInScopeDecision && args.inScope ? { warning: "This grants an in-scope-only fix round, without widening the scope or assuming unnamed files are approved." } : {}),
             reason,
             confirmToken: token,
             next: "Show this to the person. Call again with the same arguments and confirm set to confirmToken only after they say yes.",
