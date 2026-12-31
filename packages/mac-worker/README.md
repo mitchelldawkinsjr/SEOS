@@ -26,7 +26,7 @@ Doctor check `execution_target` stays red until this worker heartbeats.
 SEOS_WORKER_SLOTS=3 bash scripts/start-mac-worker-v2.sh   # ids mac-<host>-1..3
 ```
 
-- Each launch runs in its own git worktree (`~/.seos/worktrees/<repo>/<branch>`, override `SEOS_WORKTREE_ROOT`), so workers never share a checkout. Retries resume the existing branch; dirty worktrees are kept, never deleted.
+- Each launch runs in its own git worktree (`~/.seos/worktrees/<repo>/<branch>`, override `SEOS_WORKTREE_ROOT`), so workers never share a checkout. Retries resume the existing branch; dirty worktrees are kept, never deleted. A retry is told which files an earlier run left on the branch, and uncommitted leftovers are committed before the base is merged in.
 - The worker sends the repos it has (`SEOS_WORKER_REPOS` / `SEOS_WORKER_REPO_ROOT`) with every claim and only gets matching launches. An unmapped repo fails with `repo_not_available`; the worker never falls back to its own cwd.
 - After the run the worker commits leftovers, pushes the branch and opens the draft PR, but only if the plane confirms it still holds the launch (`launchHeld`); a reclaimed run publishes nothing.
 - Claims are idempotent per worker id, and HTTP calls time out after `SEOS_WORKER_HTTP_TIMEOUT_MS` (default 15000).

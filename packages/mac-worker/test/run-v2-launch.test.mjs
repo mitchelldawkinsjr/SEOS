@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -18,6 +18,8 @@ import {
   readReviewVerdict,
   syncWithBase,
   branchHasWork,
+  unfinishedWork,
+  branchNote,
   leftoverConflicts,
   stageResolvedConflicts,
   readScopeGap,
@@ -651,5 +653,143 @@ if (process.argv[2] !== "run") {
   } finally {
     child.kill();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("unfinishedWork lists what an earlier run left, committed or not, and never the base's changes", () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    git(repo, "remote", "add", "origin", repo);
+    git(repo, "fetch", "-q", "origin");
+    const wt = prepareWorktree(repo, "seos/U", "main", env);
+    assert.deepEqual(unfinishedWork(wt, "main"), [], "a fresh branch has none");
+    writeFileSync(join(wt, "done.txt"), "x\n");
+    git(wt, "add", ".");
+    git(wt, "commit", "-qm", "part one");
+    writeFileSync(join(wt, "a.txt"), "edited\n");
+    writeFileSync(join(wt, "new file.txt"), "x\n");
+    mkdirSync(join(wt, ".seos"));
+    writeFileSync(join(wt, ".seos", "scope-gap.json"), "{}");
+    writeFileSync(join(repo, "sibling.txt"), "x\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "sibling");
+    git(repo, "fetch", "-q", "origin");
+    assert.deepEqual(unfinishedWork(wt, "main"), ["a.txt", "done.txt", "new file.txt"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("branchNote says nothing on a clean branch and shortens a long list", () => {
+  assert.equal(branchNote({}), null);
+  const note = branchNote({ unfinished: Array.from({ length: 32 }, (_, i) => `f${i}.txt`) });
+  assert.match(note, /^CONTINUE: /);
+  assert.match(note, /f29\.txt and 2 more\./);
+  assert.doesNotMatch(note, /f30\.txt/);
+});
+
+test("uncommitted work from a crashed run no longer blocks the merge of base or of origin's branch", () => {
+  const { dir, repo, env } = tempRepo();
+  try {
+    const origin = join(dir, "origin.git");
+    writeFileSync(join(repo, "a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    git(repo, "commit", "-qam", "lines");
+    git(dir, "clone", "-q", "--bare", repo, origin);
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "fetch", "-q", "origin");
+    const wt = prepareWorktree(repo, "seos/V", "main", env);
+    git(wt, "push", "-q", "-u", "origin", "seos/V");
+    writeFileSync(join(wt, "a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\nours\n"); // left by the crashed run
+
+    // The base moved in the same file.
+    writeFileSync(join(repo, "a.txt"), "main\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    git(repo, "commit", "-qam", "sibling");
+    git(repo, "push", "-q", "origin", "main");
+    assert.deepEqual(syncWithBase(wt, "main"), []);
+    assert.equal(readFileSync(join(wt, "a.txt"), "utf8"), "main\n2\n3\n4\n5\n6\n7\n8\nours\n");
+
+    // The branch itself moved on GitHub in the same file.
+    const other = join(dir, "other");
+    git(dir, "clone", "-q", "-b", "seos/V", origin, other);
+    git(other, "config", "user.email", "o@example.test");
+    git(other, "config", "user.name", "o");
+    writeFileSync(join(other, "a.txt"), "1\n2\n3\n4\nremote\n6\n7\n8\n9\n");
+    git(other, "commit", "-qam", "moved on origin");
+    git(other, "push", "-q", "origin", "seos/V");
+    writeFileSync(join(wt, "a.txt"), "main\n2\n3\n4\n5\n6\n7\n8\nours again\n");
+    assert.equal(prepareWorktree(repo, "seos/V", "main", env), wt);
+    assert.equal(readFileSync(join(wt, "a.txt"), "utf8"), "main\n2\n3\n4\nremote\n6\n7\n8\nours again\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Run one launch against a fake opencode CLI and return the argument list of each `run` call. */
+async function promptsSent({ dir, repo, env }, intent) {
+  const bin = join(dir, "fake-opencode-args");
+  const log = join(dir, "args.jsonl");
+  rmSync(log, { force: true });
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+if (process.argv[2] !== "run") console.log(process.argv[2] === "models" ? "opencode-go/glm-5.3\\nopencode-go/deepseek-v4.1-flash" : "1.0.0");
+else {
+  require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+  console.log(JSON.stringify({ type: "text", part: { text: "done" } }));
+}
+`
+  );
+  chmodSync(bin, 0o755);
+  const child = fork(new URL("../src/run-v2-launch.mjs", import.meta.url), [], {
+    env: { ...process.env, ...env, SEOS_WORKER_REPOS: `acme/widgets:${repo}`, SEOS_V2_MODE: "opencode", SEOS_V2_OPENCODE_LIVE: "1", SEOS_OPENCODE_BIN: bin, SEOS_V2_VERIFY: "0" },
+  });
+  try {
+    const result = await new Promise((resolve, reject) => {
+      child.on("message", (m) => m.result && resolve(m.result));
+      child.once("error", reject);
+      child.once("exit", (code) => reject(new Error(`exited ${code} without a result`)));
+      child.send({ workerId: "mac-1", launch: { id: "rl_p", correlationId: "c_p", intent: { repo: "acme/widgets", role: "implementer", ...intent } } });
+    });
+    assert.equal(result.ok, true, result.message);
+    return readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l).join("\n"));
+  } finally {
+    child.kill();
+  }
+}
+
+test("a retry is told about the work an earlier run left; a first run and a fix round are not", async () => {
+  const t = tempRepo();
+  try {
+    const intent = { branch: "seos/W", prompt: "the task" };
+    const [first] = await promptsSent(t, intent);
+    assert.match(first, /the task/);
+    assert.doesNotMatch(first, /CONTINUE/);
+    const wt = prepareWorktree(t.repo, "seos/W", "main", t.env);
+    writeFileSync(join(wt, "half.txt"), "half\n"); // a run that hit the time limit
+    const [retry] = await promptsSent(t, intent);
+    assert.match(retry, /CONTINUE: [^\n]*half\.txt[\s\S]*the task/);
+    const [fix] = await promptsSent(t, { ...intent, repair: true });
+    assert.doesNotMatch(fix, /CONTINUE/);
+  } finally {
+    rmSync(t.dir, { recursive: true, force: true });
+  }
+});
+
+test("a resumed session is told about merge conflicts too", async () => {
+  const t = tempRepo();
+  try {
+    conflictedWorktree(t.repo, t.env, { "index.md": ["ours\n", "theirs\n"] });
+    const sent = await promptsSent(t, {
+      branch: "seos/AB",
+      prompt: "full prompt",
+      repair: true,
+      resumeSession: { sessionRef: "ses_prev", workerId: "mac-1" },
+      resumePrompt: "FIXUP only",
+    });
+    assert.equal(sent.length, 1, "resumed, not started cold");
+    assert.match(sent[0], /ses_prev/);
+    assert.match(sent[0], /MERGE FIRST: [^\n]*index\.md[\s\S]*FIXUP only/);
+  } finally {
+    rmSync(t.dir, { recursive: true, force: true });
   }
 });

@@ -118,6 +118,7 @@ export function syncWithBase(worktree, base = "main") {
   const ref = `origin/${base}`;
   if (tryGit(worktree, ["rev-parse", "--verify", "--quiet", ref]) === null) return [];
   if (tryGit(worktree, ["merge-base", "--is-ancestor", ref, "HEAD"]) !== null) return [];
+  commitLocal(worktree, UNFINISHED_MSG); // git refuses to merge over uncommitted edits to the same files
   if (tryGit(worktree, ["merge", "--no-edit", "--quiet", ref]) !== null) return [];
   if (existsSync(join(worktree, "scripts", "resolve-index-conflicts.mjs"))) {
     try {
@@ -192,6 +193,43 @@ export function branchHasWork(worktree, base = "main") {
   return n === null ? true : Number(n) > 0;
 }
 
+const UNFINISHED_MSG = "seos: unfinished work from an earlier run";
+
+/**
+ * Files an earlier run of this stream left on the branch, committed or not, before this run starts
+ * (a timeout or a crash keeps them). Empty while a merge is open: its files are the base's too.
+ */
+export function unfinishedWork(worktree, base = "main") {
+  if (tryGit(worktree, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]) !== null) return [];
+  const ref = tryGit(worktree, ["rev-parse", "--verify", "--quiet", `origin/${base}`]) ? `origin/${base}` : base;
+  const from = tryGit(worktree, ["merge-base", ref, "HEAD"]);
+  if (!from) return [];
+  const paths = [
+    tryGit(worktree, ["diff", "--name-only", "-z", from]),
+    tryGit(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]),
+  ].flatMap((out) => (out || "").split("\0"));
+  return [...new Set(paths)].filter((p) => p && !p.startsWith(".seos/")).sort();
+}
+
+/** What the agent must know about the branch it starts on; only the worker can see it. Null when nothing. */
+export function branchNote({ base = "main", conflicts = [], unfinished = [] } = {}) {
+  const more = unfinished.length > 30 ? ` and ${unfinished.length - 30} more` : "";
+  return [
+    conflicts.length
+      ? [
+          `MERGE FIRST: origin/${base} was merged into this branch and left conflicts in: ${conflicts.join(", ")}.`,
+          "Resolve every conflict marker keeping both sides' additions (sibling workstreams add their own checks and docs entries), run the repo checks, then `git add` and `git commit --no-edit`. If your sandbox refuses those git commands, leave the resolved files in place: the worker stages and commits them. Do not rebase or force-push.",
+        ].join("\n")
+      : null,
+    unfinished.length
+      ? [
+          `CONTINUE: an earlier run of this task already changed files on this branch: ${unfinished.slice(0, 30).join(", ")}${more}.`,
+          `It may have stopped part way (for example at the time limit). Read \`git diff origin/${base}...HEAD\` and \`git status\` first, keep what is right, fix what is not, and finish what is missing instead of starting over.`,
+        ].join("\n")
+      : null,
+  ].filter(Boolean).join("\n\n") || null;
+}
+
 /** Gap file and HEAD before the agent runs, so readScopeGap counts only what this attempt wrote. */
 export function scopeGapBaseline(worktree) {
   if (!worktree) return null;
@@ -237,6 +275,7 @@ export function catchUpRemoteBranch(worktree, branch) {
   const ref = `origin/${branch}`;
   if (tryGit(worktree, ["rev-parse", "--verify", "--quiet", ref]) === null) return worktree;
   if (tryGit(worktree, ["merge-base", "--is-ancestor", ref, "HEAD"]) !== null) return worktree;
+  commitLocal(worktree, UNFINISHED_MSG);
   if (tryGit(worktree, ["merge", "--no-edit", "--quiet", ref]) !== null) return worktree;
   tryGit(worktree, ["merge", "--abort"]);
   throw new Error(`local ${branch} has diverged from ${ref} and they do not merge cleanly; resolve by hand`);
@@ -570,14 +609,15 @@ async function runLaunch(launch, env, opts, scope) {
       if (ci) intent.prompt = `${intent.prompt || ""}\n\n${ci}`;
     } else {
       intent.cwd = prepareWorktree(repoCwd, branch, intent.baseBranch || "main", env);
-      const conflicts = syncWithBase(intent.cwd, intent.baseBranch || "main");
-      if (conflicts.length) {
-        intent.prompt = [
-          `MERGE FIRST: origin/${intent.baseBranch || "main"} was merged into this branch and left conflicts in: ${conflicts.join(", ")}.`,
-          "Resolve every conflict marker keeping both sides' additions (sibling workstreams add their own checks and docs entries), run the repo checks, then `git add` and `git commit --no-edit`. If your sandbox refuses those git commands, leave the resolved files in place: the worker stages and commits them. Do not rebase or force-push.",
-          "",
-          intent.prompt || "",
-        ].join("\n");
+      const base = intent.baseBranch || "main";
+      // A fix round's prompt already says what is on the branch and what to change.
+      const unfinished = intent.repair ? [] : unfinishedWork(intent.cwd, base);
+      const conflicts = syncWithBase(intent.cwd, base);
+      const note = branchNote({ base, conflicts, unfinished });
+      if (note) {
+        intent.prompt = `${note}\n\n${intent.prompt || ""}`;
+        // A resumed session gets only this prompt, so it needs the note as well.
+        if (intent.resumePrompt) intent.resumePrompt = `${note}\n\n${intent.resumePrompt}`;
       }
     }
   } catch (err) {
