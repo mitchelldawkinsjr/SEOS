@@ -18,7 +18,7 @@
  *    whose earlier launches failed;
  * 2. a parked stream it may unstick (rescueParkedForCloud), when SEOS_V2_CLOUD_STEWARD_ACTOR
  *    names a configured steward and a scheduler slot is free; the fix launch then waits for this
- *    worker for a few minutes, and the worker rescues nothing else until it has claimed it;
+ *    worker for a few minutes, and until it has claimed that launch the worker takes nothing else;
  * 3. an eligible owner-directed improvement before a spontaneous evidence-selected improvement,
  *    sharing the opted-in repository, cadence and one global active improvement lease;
  * 4. only then, new work.
@@ -235,12 +235,27 @@ export function claimCloudLaunch(store, body = {}, { directedProof = null } = {}
   const heldImprovement = currentImprovement(store);
   if (heldImprovement?.workerId === workerId) return improvementAnswer(store, workerId, repos, prefix, directedProof);
   const canTake = (intent, ws) => !isReviewer(intent) && cloudBranch(intent, ws, prefix) !== null;
+  // A worker whose rescued stream is still waiting for its launch takes nothing else:
+  // not another parked stream, and not other queued fix or new work.
+  const pendingMine = store.pendingCloudRescues().find((r) => r.workerId === workerId) || null;
+  const forPendingRescue = (intent, info) =>
+    !pendingMine || Boolean(info?.rescuedForMe) || intent?.workstreamId === pendingMine.workstreamId;
   // Fix work first; then try to unstick a parked stream; new work only when neither applies.
   let launch = store.claimRemoteLaunch(workerId, {
     repos,
-    accept: (intent, ws) => canTake(intent, ws) && isFixWork(intent, ws),
+    accept: (intent, ws) => canTake(intent, ws) && forPendingRescue(intent, ws) && (pendingMine || isFixWork(intent, ws)),
     rank: cloudPriority,
   });
+  if (!launch && pendingMine) {
+    // Its earlier rescue has not reached the queue yet: wait for that one, take nothing else.
+    return {
+      workerId,
+      launch: null,
+      rescued: { ...pendingMine, pending: true },
+      retryAfterSeconds: 20,
+      note: `${pendingMine.key} is still waiting for its launch, which SEOS holds for you. Claim again shortly; nothing else was resumed.`,
+    };
+  }
   if (!launch) {
     const rescued = store.rescueParkedForCloud(workerId, { repos, actor: cloudStewardActor() });
     if (rescued?.pending) {

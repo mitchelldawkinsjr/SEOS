@@ -7,7 +7,7 @@ Cloud agents (Claude Code on the web, Cursor cloud agents, and any agent that ca
 A cloud worker is a fixer first. Each claim goes in this order:
 
 1. **A queued fix round.** Streams that came back from review (`changes_requested`) go first, the one with the most rejected reviews ahead of the rest, then streams whose earlier launches failed.
-2. **A parked stream it can unstick**, when rescues are on (below) and a scheduler slot is free. Streams with the most rejected review rounds go first. The fix launch the scheduler then queues is held for that cloud worker for `SEOS_V2_CLOUD_RESCUE_HOLD_S` (default 600 seconds). Until it claims that launch, the worker rescues nothing else: claiming again answers `rescued` with `pending: true`. A rescue that is still waiting for its launch counts as a busy slot for every cloud worker.
+2. **A parked stream it can unstick**, when rescues are on (below) and a scheduler slot is free. Streams with the most rejected review rounds go first. The fix launch the scheduler then queues is held for that cloud worker for `SEOS_V2_CLOUD_RESCUE_HOLD_S` (default 600 seconds). Until it claims that launch, the worker takes nothing else: claiming again answers `rescued` with `pending: true` and `retryAfterSeconds`, even if other fix or new work is already queued. A rescue that is still waiting for its launch counts as a busy slot for every cloud worker.
 3. **One SEOS improvement task**, when improvements are on (below) and the worker can push to the SEOS repository.
 4. **New work**, only when there is nothing to fix.
 
