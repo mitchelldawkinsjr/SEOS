@@ -323,6 +323,39 @@ test("claiming again before a rescued stream's launch arrives wakes no other par
   assert.equal(store.getWorkstream(parked.id).state, "waiting_human");
 });
 
+test("claiming again while a rescue waits takes no other queued fix or new work", (t) => {
+  const { store, epic, ready } = fixture(t, STEWARD);
+  const [parked, otherFix, fresh] = ready();
+  parkOnLaunchFailures(store, epic, parked);
+
+  const first = claimCloudLaunch(store, claimBody());
+  assert.equal(first.rescued.workstreamId, parked.id);
+  assert.equal(store.getWorkstream(parked.id).state, "ready");
+
+  // Other work is queued before the rescued stream's launch arrives.
+  queue(store, epic, otherFix, { repair: true });
+  queue(store, epic, fresh);
+
+  const again = claimCloudLaunch(store, claimBody());
+  assert.equal(again.launch, null);
+  assert.equal(again.rescued.pending, true);
+  assert.equal(again.rescued.workstreamId, parked.id);
+  assert.equal(again.retryAfterSeconds, 20);
+  assert.match(again.note, /nothing else was resumed/);
+  assert.deepEqual(
+    store.listRemoteLaunches({ state: "queued" }).map((l) => l.workstreamId).sort(),
+    [otherFix.id, fresh.id].sort()
+  );
+  assert.equal(rescueEvents(store), 1);
+
+  queue(store, epic, parked);
+  const got = claimCloudLaunch(store, claimBody());
+  assert.equal(got.launch.workstreamId, parked.id);
+  // The other queued work is still there for the next claim, after the rescue is held.
+  const later = claimCloudLaunch(store, claimBody({ session: "s2" }));
+  assert.equal(later.launch.workstreamId, otherFix.id);
+});
+
 test("a cloud claim rescues nothing while every scheduler slot is busy", (t) => {
   const { store, epic, ready } = fixture(t, STEWARD);
   const [parked, busy] = ready();
