@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A failed OpenCode run says why it failed**: when OpenCode exited early with nothing on stderr, the stream's "Launch failed" line was the last 1,500 characters of its raw JSON events. It now gives the error OpenCode reported and did not recover from, or stderr, or, when OpenCode gave no reason, the exit code, how many steps it finished and its last tool call. Failure codes, limit detection and retries are unchanged. Needs a Mac worker update, no deploy.
+
 - **A waiting cloud rescue takes no other launch**: after a cloud worker unsticks a parked stream, claiming again before that stream's launch is queued now returns the same stream with `rescued.pending` and `retryAfterSeconds`, even if other fix rounds or new work are already in the queue. The worker used to take that other launch, so the rescued stream sat held for it and then went to whoever claimed next. Needs a control-plane deploy.
 
 - **Owner-directed cloud improvement queue (issue #184)**: authorized owners can queue named, prioritized and explicitly scoped improvements, with dependencies on verified exact PR merges. Work enters the existing cloud lane after fix/recovery work, with the same opt-in, cadence and lease. Queue edits need a one-use preview confirmation; a running job cannot be cancelled from the queue. Completion verifies branch, exact head and full changed paths before accepting a draft PR. No automatic merge, deploy or scope widening. Control-plane, console and MCP rollout required; workers must report the exact head for directed completion.

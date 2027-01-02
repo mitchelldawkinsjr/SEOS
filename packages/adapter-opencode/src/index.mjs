@@ -230,7 +230,7 @@ export function createOpenCodeAdapter({
         return {
           ok: false,
           code: result.code || (result.timedOut ? "timeout" : "launch_failed"),
-          message: result.error,
+          message: (!result.timedOut && opencodeFailure(result)) || result.error,
           timedOut: Boolean(result.timedOut),
           launch_unknown: false,
         };
@@ -443,6 +443,50 @@ export function opencodeLimitHit(stdout = "", stderr = "", now = Date.now()) {
   return plain ? { message: plain.trim().slice(0, 2000), resetsAt: resetTime({}, plain, now) } : null;
 }
 
+const oneLine = (v, max) => {
+  const t = String(v ?? "").replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+};
+
+/**
+ * Why a run ended early, in words: the error OpenCode reported and did not get past, else what it
+ * wrote to stderr, else how far it got. `--format json` puts everything on stdout, so the plain tail
+ * of a run that just stopped is a slice of raw events that hides the cause from the owner.
+ * Null when stdout holds no events (the runner's own text is better then).
+ */
+export function opencodeFailure({ stdout = "", stderr = "", exit = "" } = {}) {
+  let events = 0;
+  let steps = 0;
+  let error = null;
+  let last = null;
+  for (const line of String(stdout || "").split("\n")) {
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!e || typeof e.type !== "string") continue;
+    events += 1;
+    if (e.type === "step_finish") {
+      steps += 1;
+      error = null; // it went on after that error
+    } else if (e.type === "error") {
+      const err = e.error && typeof e.error === "object" ? e.error : { message: e.error || e.message };
+      error = oneLine(err.data?.message || err.message || err.type || err.name, 1500) || "OpenCode reported an error without a message";
+    } else if (e.type === "tool_use") {
+      const { tool, state = {} } = e.part || {};
+      const what = oneLine(state.title || state.input?.description || state.input?.filePath || state.input?.command, 160);
+      last = `${tool || "tool"}${what ? ` · ${what}` : ""}${state.status === "error" ? " (failed)" : ""}`;
+    }
+  }
+  if (!events) return null;
+  if (error) return error;
+  const plain = String(stderr || "").trim();
+  if (plain) return plain.slice(0, 2000);
+  return `opencode ${exit || "stopped"} before the task was finished, after ${steps} step${steps === 1 ? "" : "s"}, without giving a reason${last ? `; last tool call: ${last}` : ""}`;
+}
+
 const UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
 
 /** When the provider says the limit resets, as ISO: a `resetsAt`, a retry-after in seconds, or "resets in 2 days 3 hours". */
@@ -470,17 +514,19 @@ async function defaultRunner({ bin, args, timeoutMs = 120_000, cwd } = {}) {
     const stderr = String(err?.stderr || "").trim();
     // opencode --format json reports errors on stdout; err.message is just argv + prompt.
     const stdoutTail = String(err?.stdout || "").trim().slice(-1500);
+    const exit = `exited ${err?.code ?? "?"}${err?.signal ? ` (${err.signal})` : ""}`;
     const base = timedOut
       ? `opencode timed out after ${timeoutMs}ms`
       : stderr ||
         stdoutTail ||
-        `opencode exited ${err?.code ?? "?"}${err?.signal ? ` (${err.signal})` : ""} with no output`;
+        `opencode ${exit} with no output`;
     return {
       ok: false,
       error: base.slice(0, 2000),
       timedOut,
       stdout: String(err?.stdout || ""),
       stderr,
+      exit,
       code: timedOut ? "timeout" : "launch_failed",
     };
   }

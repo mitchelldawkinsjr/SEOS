@@ -323,17 +323,19 @@ export function createOpenCodeStreamingRunner(onLine, { onToolDone, killGraceMs 
           return;
         }
         const stdoutTail = stdout.trim().slice(-1500);
+        const exit = `exited ${code ?? "?"}${signal ? ` (${signal})` : ""}`;
         const base = timedOut
           ? `opencode ${limitMessage(timeoutMs)}`
           : stderr.trim() ||
             stdoutTail ||
-            `opencode exited ${code ?? "?"}${signal ? ` (${signal})` : ""} with no output`;
+            `opencode ${exit} with no output`;
         resolve({
           ok: false,
           error: base.slice(0, 2000),
           timedOut,
           stdout,
           stderr,
+          exit,
           code: timedOut ? "timeout" : "launch_failed",
         });
       });
