@@ -188,3 +188,29 @@ setInterval(() => {}, 1000);
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an OpenCode run that just stops reports how far it got, not its raw events", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "seos-stop-"));
+  try {
+    const bin = join(dir, "opencode");
+    const events = [
+      { type: "tool_use", part: { tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "fail 1" } } },
+      { type: "step_finish", part: { reason: "tool-calls" } },
+      { type: "step_start", part: {} },
+    ].map((e) => JSON.stringify(e)).join("\n");
+    writeFileSync(bin, `#!/usr/bin/env node
+const a = process.argv[2];
+if (a === "--version") console.log("1.0.0");
+else if (a === "models") console.log("opencode/big-pickle");
+else { console.log(${JSON.stringify(events)}); process.exitCode = 1; }
+`, { mode: 0o755 });
+    const { createOpenCodeAdapter } = await import("@seos/adapter-opencode");
+    for (const runner of [createOpenCodeStreamingRunner(() => {}), undefined]) {
+      const r = await createOpenCodeAdapter({ live: true, bin, runner }).start({ prompt: "hi", model: "opencode/big-pickle" }, "c1");
+      assert.deepEqual([r.ok, r.code, r.message], [false, "launch_failed",
+        "opencode exited 1 before the task was finished, after 1 step, without giving a reason; last tool call: bash · npm test"]);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createOpenCodeAdapter, opencodeLimitHit, probeOpenCode } from "../src/index.mjs";
+import { createOpenCodeAdapter, opencodeFailure, opencodeLimitHit, probeOpenCode } from "../src/index.mjs";
 
 describe("adapter-opencode", () => {
   it("capabilities report probe and paid routes off", async () => {
@@ -192,6 +192,22 @@ describe("adapter-opencode", () => {
       START,
     ].join("\n");
     assert.equal((await start({ ...failed, error: talk, stdout: talk })).code, "launch_failed");
+  });
+
+  it("opencodeFailure: the unrecovered error, then stderr, then how far the run got", () => {
+    const out = (...events) => events.map((e) => JSON.stringify(e)).join("\n");
+    const error = { type: "error", error: { name: "ProviderError", data: { message: "Upstream\n connection reset" } } };
+    const step = { type: "step_finish", part: { reason: "tool-calls" } };
+    const edit = { type: "tool_use", part: { tool: "edit", state: { status: "error", input: { filePath: "src/a.ts" } } } };
+    assert.equal(opencodeFailure({ stdout: out(step, error), stderr: "warning: old config" }), "Upstream connection reset");
+    assert.equal(opencodeFailure({ stdout: out(error, step), stderr: "Killed: out of memory\n" }), "Killed: out of memory", "it got past the error");
+    assert.equal(
+      opencodeFailure({ stdout: `{"cut": \n${out(step, step, edit)}`, exit: "exited 137 (SIGKILL)" }),
+      "opencode exited 137 (SIGKILL) before the task was finished, after 2 steps, without giving a reason; last tool call: edit · src/a.ts (failed)"
+    );
+    assert.equal(opencodeFailure({ stdout: out({ type: "error" }) }), "OpenCode reported an error without a message");
+    assert.equal(opencodeFailure({ stdout: "plain text\nnull\n42" }), null, "no events: keep the runner's text");
+    assert.equal(opencodeFailure({}), null);
   });
 
   it("opencodeLimitHit: similar wordings, ordinary errors, limits the run got past, reset times", () => {
